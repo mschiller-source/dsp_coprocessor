@@ -1,0 +1,16 @@
+# Contributing
+
+- Contributions are accepted under the licence of the project, the [2-Clause BSD License](LICENSE).
+- Start every new file with a copyright line and `SPDX-License-Identifier: BSD-2-Clause`.
+- Do not add code under any other licence without asking first. Code under another BSD licence keeps its
+  own notice, and its licence text goes in `licenses/`.
+- FPGA code is VHDL-2008, without vendor IP.
+- Every block comes with a testbench. Before opening a merge request, run what CI runs:
+
+```
+ruff check .
+python scripts/check_testbenches.py
+VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)
+```
+
+What the design has to do is in [docs/requirements.md](docs/requirements.md).

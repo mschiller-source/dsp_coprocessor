@@ -1,0 +1,20 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""The VHDL sources of every block, for run.py"""
+from pathlib import Path
+
+SOURCES = [
+    "ip/pkg_dsp_coproc/hdl/*.vhd",
+    "ip/axis_skidbuffer/hdl/*.vhd",
+    "ip/fifo_sync/hdl/*.vhd",
+    "ip/pkt_settings/hdl/*.vhd",
+    "ip/pkt_router/hdl/*.vhd",
+    "ip/axil_decoder/hdl/*.vhd",
+    "ip/axi_sgdma/hdl/*.vhd",
+    "ip/dsp_coproc_loopback/hdl/*.vhd",
+]
+
+
+def add_sources(library, root: Path) -> None:
+    for pattern in SOURCES:
+        library.add_source_files(root / pattern)

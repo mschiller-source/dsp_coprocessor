@@ -1,0 +1,4 @@
+# For a virtual environment outside the fpga_docker image (scripts/create_venv.sh): the packages of
+# requirements_ci.txt, and what the image has besides them.
+-r requirements_ci.txt
+pytest==9.2.0

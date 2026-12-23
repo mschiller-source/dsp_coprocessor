@@ -1,0 +1,104 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""pkt_settings: a block finds its own settings, whatever other blocks have on the route"""
+import random
+
+import cocotb
+from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
+from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSink, AxiStreamSource
+from vcst.utils import set_top_level
+
+from dsp_coproc_python.coco_helpers_1_0 import (parameterize_test, random_header, random_pauses,
+                                                start_clock_and_reset)
+from dsp_coproc_python.packet_1_0 import COMMON_WORDS, Hop, PacketHeader, connect_in_order
+from dsp_coproc_python.tb_pkt_settings_1_0 import BLOCK_ID
+
+set_top_level("pkt_settings_1_0", "entity", "dsp_coproc")
+
+HEADER = 1  # TUSER of a header word
+
+
+async def make_bench(dut, rng, pause):
+    dut.s_axis_tvalid.value = 0
+    dut.s_axis_tready.value = 0
+    await start_clock_and_reset(dut)
+    # The block only listens, so the test is both ends of the stream
+    bus = AxiStreamBus.from_prefix(dut, "s_axis")
+    source = AxiStreamSource(bus, dut.i_clk, dut.i_reset, byte_lanes=1)
+    sink = AxiStreamSink(bus, dut.i_clk, dut.i_reset, byte_lanes=1)
+    source.set_pause_generator(random_pauses(pause, rng))
+    sink.set_pause_generator(random_pauses(pause, rng))
+    return source
+
+
+def settings_vector(settings) -> int:
+    return sum(word << (64 * index) for index, word in enumerate(settings))
+
+
+async def expect(dut, source, words, num_samples, expected, name=""):
+    """Send a packet, and check the outputs with every one of its samples. expected None: not valid."""
+    source.send_nowait(AxiStreamFrame(words + list(range(num_samples)),
+                                      tuser=[HEADER] * len(words) + [0] * num_samples))
+    seen = 0
+    while seen < num_samples:
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        # After the edge: the beat now on the bus, if it is a sample, has the settings with it
+        if dut.s_axis_tvalid.value == 1 and dut.s_axis_tuser.value.to_unsigned() & HEADER == 0:
+            assert dut.o_valid.value == (expected is not None), name
+            if expected is not None:
+                assert dut.o_settings.value.to_unsigned() == settings_vector(expected), name
+            seen += int(dut.s_axis_tready.value)
+
+
+async def random_packets(dut, pause):
+    rng = random.Random(cocotb.RANDOM_SEED)
+    source = await make_bench(dut, rng, pause)
+    count = len(dut.o_settings) // 64
+    for _ in range(80):
+        header = random_header(rng)
+        while BLOCK_ID in [hop.block_id for hop in header.hops]:
+            header = random_header(rng)
+        mine = None
+        if rng.random() < 0.8:
+            hop = rng.choice(header.hops)
+            hop.block_id = BLOCK_ID
+            hop.settings = mine = tuple(rng.getrandbits(64) for _ in range(count))
+        await expect(dut, source, header.to_words(), rng.randint(1, 20), mine)
+
+
+async def bad_packets(dut):
+    """Not valid for a packet it cannot use, and right again for the next good one"""
+    rng = random.Random(cocotb.RANDOM_SEED)
+    source = await make_bench(dut, rng, 0.2)
+    count = len(dut.o_settings) // 64
+    mine = tuple(rng.getrandbits(64) for _ in range(count))
+
+    def words(settings=mine, block=BLOCK_ID):
+        hops = [Hop(100, settings=(1, 2)), Hop(block, settings=settings), Hop(102, settings=(3,))]
+        return PacketHeader(hops=connect_in_order(hops)).to_words()
+
+    def changed(index, mask):
+        result = words()
+        result[index] ^= mask
+        return result
+
+    twice = words()
+    twice[COMMON_WORDS + 2] = twice[COMMON_WORDS + 1]
+    for name, header in (("magic", changed(0, 1)),
+                         ("one setting too many", words(settings=mine + (0,))),
+                         ("one setting too few", words(settings=mine[1:])),
+                         ("not on the route", words(block=101)),
+                         ("on the route twice", twice),
+                         ("pointer into the list of hops", changed(COMMON_WORDS + 1, 1 << 34)),
+                         ("header cut off before the settings", words()[:COMMON_WORDS + 3 + 2]),
+                         ("no header", [])):
+        await expect(dut, source, words(), 5, mine, f"good packet before: {name}")
+        await expect(dut, source, header, 5, None, name)
+    await expect(dut, source, words(), 5, mine, "good packet at the end")
+    await ClockCycles(dut.i_clk, 5)
+
+
+parameterize_test(random_packets, "no_stalls", 0)
+parameterize_test(random_packets, "stalls", 0.4)
+parameterize_test(bad_packets, "unusable_packets")

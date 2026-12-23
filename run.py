@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""Runs the testbenches with VUnit and VCST, see "Running the testbenches" in README.md"""
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+# For this script, and for the cocotb tests, which Python runs inside the simulator
+sys.path.insert(0, str(ROOT))
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))
+
+from vcst import VCST  # noqa: E402
+from vunit import VUnitCLI  # noqa: E402
+
+from dsp_coproc_python import (tb_dsp_coproc_loopback_1_0, tb_fifo_sync_1_0,  # noqa: E402
+                               tb_pkt_settings_1_0)
+from dsp_coproc_python.compile_dsp_coproc import add_sources  # noqa: E402
+
+cli = VUnitCLI()
+cli.parser.add_argument("--long", action="store_true", help="also run the long variants of testbenches")
+cli.parser.add_argument("--known-failures", action="store_true",
+                        help="also run the tests that show a known, open problem of a design")
+args = cli.parse_args()
+args.without_attributes = list(args.without_attributes or [])
+if not args.known_failures:
+    args.without_attributes.append(".known_failure")
+if not args.long:
+    args.without_attributes.append(".long_only")
+# The cocotb tests run in the simulator and cannot see the options
+os.environ["DSP_COPROC_LONG_TESTS"] = "1" if args.long else "0"
+
+vu = VCST.from_args(args=args)
+lib = vu.add_library("dsp_coproc")
+add_sources(lib, ROOT)
+
+
+def add_tb(pattern: str) -> None:
+    """VHDL testbenches, and VHDL wrappers of cocotb tests"""
+    lib.add_source_files(ROOT / pattern)
+
+
+def add_cocotb(module: str) -> None:
+    """The cocotb tests in dsp_coproc_python/<module>.py"""
+    vu.add_cocotb_testbench(str(ROOT / "dsp_coproc_python" / module))  # VCST wants no .py here
+
+
+add_tb("ip/pkg_dsp_coproc/testbench/*.vhd")
+add_tb("ip/pkt_router/testbench/*.vhd")
+add_tb("ip/axi_sgdma/testbench/*.vhd")
+add_cocotb("cocotb_pkg_dsp_coproc_1_0")
+add_cocotb("cocotb_axis_skidbuffer_1_0")
+add_cocotb("cocotb_fifo_sync_1_0")
+tb_fifo_sync_1_0.setup(lib)
+add_cocotb("cocotb_pkt_router_1_0")
+add_cocotb("cocotb_pkt_settings_1_0")
+tb_pkt_settings_1_0.setup(lib)
+add_cocotb("cocotb_axi_sgdma_pack_1_0")
+add_cocotb("cocotb_dsp_coproc_loopback_1_0")
+tb_dsp_coproc_loopback_1_0.setup(lib)
+
+lib.set_sim_option("disable_ieee_warnings", True)
+
+vu.main()

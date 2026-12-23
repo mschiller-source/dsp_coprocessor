@@ -1,0 +1,135 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# After changing this file run scripts/generate_registers.py
+memory-map:
+  name: axi_sgdma_channel_regs_1_0
+  bus: axi4-lite-32
+  description: Registers of one DMA channel, the same for both directions
+  comment: |
+    The descriptors of a channel are in a ring in memory, see pkg_axi_sgdma_1_0.vhd. To start a channel
+    write ring_base, ring_size and tail, then set enable. Write descriptors, then advance tail; the
+    channel advances head when it is done with a descriptor. To stop a channel clear enable and wait
+    until active is 0. head is then 0 again, and the ring starts from its first descriptor. A channel
+    that stopped with an error keeps head until enable is cleared.
+  x-hdl:
+    busgroup: False
+  children:
+  - reg:
+      name: control
+      description: Start and stop the channel
+      width: 32
+      access: rw
+      children:
+      - field:
+          name: enable
+          description: The channel runs. Clearing it stops the channel, also in the middle of a packet
+          range: 0
+      - field:
+          name: discard
+          description: Only to software, while enable is 0. Packets are thrown away instead of waiting
+          range: 1
+  - reg:
+      name: status
+      description: State of the channel
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: active
+          description: The channel runs, or has not finished stopping
+          range: 0
+      - field:
+          name: waiting
+          description: Only from software. A packet waits for its blocks, or for its partner
+          range: 1
+      - field:
+          name: busy
+          description: |
+            From software, some of the packets have not left completely yet. To software, there is data
+            that is not in memory yet. To stop without losing data wait until it is 0.
+          range: 2
+      - field:
+          name: error
+          description: |
+            Why the channel stopped by itself. 0 no error, 1 bus error on a read, 2 bus error on a write,
+            3 descriptor not allowed, 4 tail outside of the ring. Clear enable to reset it.
+          range: 6-4
+  - reg:
+      name: ring_base
+      description: Address of the first descriptor, a multiple of 32. Change it only while active is 0
+      width: 64
+      access: rw
+  - reg:
+      name: ring_size
+      description: Number of descriptors in the ring, 2 to 65535. Change it only while active is 0
+      width: 32
+      access: rw
+      children:
+      - field:
+          name: count
+          range: 15-0
+  - reg:
+      name: tail
+      description: The channel may use the descriptors before this one. Equal to head when it has none
+      width: 32
+      access: rw
+      children:
+      - field:
+          name: index
+          range: 15-0
+  - reg:
+      name: head
+      description: The channel is done with the descriptors before this one
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: index
+          range: 15-0
+  - reg:
+      name: irq_enable
+      description: Which events raise the interrupt
+      width: 32
+      access: rw
+      children:
+      - field:
+          name: events
+          description: The same bits as irq_pending
+          range: 2-0
+  - reg:
+      name: irq_pending
+      description: What has happened. Writing 1 to a bit clears it
+      width: 32
+      access: rw
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: events
+          description: |
+            Bit 0 a descriptor with its interrupt bit is done, or to software the end of a packet.
+            Bit 1 the channel stopped with an error. Bit 2 a packet was dropped, only from software.
+          range: 2-0
+  - reg:
+      name: drop_count
+      description: Only from software. Packets that were dropped since reset, modulo 2**16
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: count
+          range: 15-0
+  - reg:
+      name: drop_reason
+      description: Only from software. Why the last packet was dropped
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: reason
+          description: |
+            1 not a header this version understands, 2 ended inside the header, 3 unknown block,
+            4 route not possible, 5 channel was stopped
+          range: 2-0

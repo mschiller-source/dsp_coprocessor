@@ -1,0 +1,9 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""Configurations of the fifo_sync testbench: the smallest FIFO and a usual one"""
+
+
+def setup(library) -> None:
+    testbench = library.test_bench("fifo_sync_1_0")
+    for depth_log2 in (1, 5):
+        testbench.add_config(name=f"depth_{2 ** depth_log2}", generics=dict(g_width=32, g_depth_log2=depth_log2))

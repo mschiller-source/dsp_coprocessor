@@ -1,0 +1,70 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# lint          Python checks, no file left out of run.py or vhdl_ls.toml, register maps up to date, all VHDL
+#               analyzed by NVC and GHDL
+# nvc_sim       every testbench with NVC, after lint
+# ghdl_sim      the same with GHDL, started by hand
+# nvc_long_sim  the long variants of testbenches with NVC, started by hand
+#
+# To run only some tests, start a pipeline or a manual job with the variable TEST_PATTERN set, for
+# example TEST_PATTERN="*skidbuffer*".
+
+variables:
+  TEST_PATTERN: ""
+
+stages:
+  - lint
+  - sim
+
+default:
+  image: ghcr.io/mschiller-source/fpga_docker:latest
+  tags:
+    - fpga
+  before_script:
+    - pip install --quiet -r requirements_ci.txt
+
+lint:
+  stage: lint
+  script:
+    - ruff check .
+    - python scripts/check_testbenches.py
+    - python scripts/generate_registers.py --check
+    - VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
+    - VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl
+
+.sim:
+  stage: sim
+  variables:
+    RUN_ARGS: ""
+  script:
+    - python run.py --xunit-xml "$CI_JOB_NAME.xml" --num-threads "$(nproc)" $RUN_ARGS ${TEST_PATTERN:+"$TEST_PATTERN"}
+  artifacts:
+    when: always
+    paths:
+      - $CI_JOB_NAME.xml
+      - vunit_out/**/output.txt
+    expire_in: 1 week
+    reports:
+      junit: $CI_JOB_NAME.xml
+
+nvc_sim:
+  extends: .sim
+  variables:
+    VUNIT_SIMULATOR: nvc
+
+ghdl_sim:
+  extends: .sim
+  when: manual
+  allow_failure: true
+  variables:
+    VUNIT_SIMULATOR: ghdl
+    RUN_ARGS: "--without-attributes .noghdl"
+
+nvc_long_sim:
+  extends: .sim
+  when: manual
+  allow_failure: true
+  variables:
+    VUNIT_SIMULATOR: nvc
+    RUN_ARGS: "--long --with-attributes .long"

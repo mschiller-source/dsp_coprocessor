@@ -1,0 +1,45 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# After changing this file run scripts/generate_registers.py
+memory-map:
+  name: axi_sgdma_global_regs_1_0
+  bus: axi4-lite-32
+  description: Registers of the DMA that are not for one channel
+  x-hdl:
+    busgroup: False
+  children:
+  - reg:
+      name: id
+      description: Always 0x44535044, to check that this is the DMA
+      width: 32
+      access: ro
+  - reg:
+      name: version
+      description: Changes when software for the version before no longer works
+      width: 32
+      access: ro
+  - reg:
+      name: channels
+      description: Number of channels
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: from_software
+          range: 7-0
+      - field:
+          name: to_software
+          range: 15-8
+  - reg:
+      name: irq
+      description: Which channels raise the interrupt
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: from_software
+          range: 7-0
+      - field:
+          name: to_software
+          range: 15-8

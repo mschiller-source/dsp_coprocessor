@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsp_coproc_python"
+version = "0.1.0"
+description = "Testbenches, models and driver code of the DSP coprocessor"
+requires-python = ">=3.10"
+license = "BSD-2-Clause"
+
+[tool.setuptools]
+packages = ["dsp_coproc_python"]

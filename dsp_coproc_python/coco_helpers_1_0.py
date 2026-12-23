@@ -1,0 +1,102 @@
+# parameterize_test and output_file_path are adapted from SiriusHDL:
+#   Copyright (C) 2024 Associated Universities, Inc. Washington DC, USA.
+#   SPDX-License-Identifier: BSD-3-Clause, see licenses/siriushdl-BSD-3-Clause.txt
+# The rest:
+#   Copyright (c) 2026, Matthew Schiller
+#   SPDX-License-Identifier: BSD-2-Clause
+"""Helpers for the cocotb testbenches"""
+import asyncio
+import os
+import random
+import sys
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, Timer
+
+from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, PacketHeader, Tsf, Tsi
+
+CLOCK_NS = 4  # 250 MHz, the clock the design is for
+
+
+def parameterize_test(coroutine, test_name, *args, **kwargs):
+    """Make a cocotb test named test_name of coroutine(dut, *args, **kwargs), in the calling module.
+
+    Use this in place of vcst.utils.parameterize_test. It does the same and also ends every test on
+    a timer: GHDL ignores a request to finish that cocotb makes from a value change callback, which
+    is where a test ends whose last await was for a clock edge. The simulation then never returns.
+    """
+    module_globals = sys._getframe(1).f_globals
+    if test_name in module_globals:
+        raise ValueError(f"{test_name} is already defined in {module_globals['__name__']}")
+
+    async def test_helper(dut):
+        result = None
+        try:
+            await coroutine(dut, *args, **kwargs)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:  # a failure, or the exception of cocotb.pass_test
+            result = exc
+        await Timer(1, unit="ns")
+        if result is not None:
+            raise result
+
+    # cocotb reports __qualname__ and selects by name: make them the same
+    test_helper.__name__ = test_name
+    test_helper.__qualname__ = test_name
+    test_helper.__module__ = module_globals["__name__"]
+    test = cocotb.test()(test_helper)
+    module_globals[test_name] = test
+    return test
+
+
+def output_file_path(filename) -> str:
+    """The path for a file a test writes: VUnit runs each test in its own output folder"""
+    return os.path.join(os.getcwd(), filename)
+
+
+async def start_clock_and_reset(dut, cycles: int = 5) -> None:
+    """Start i_clk and hold i_reset for some cycles. Call it before making AXI bus objects."""
+    dut.i_reset.value = 1
+    Clock(dut.i_clk, CLOCK_NS, unit="ns").start()
+    await ClockCycles(dut.i_clk, cycles)
+    dut.i_reset.value = 0
+
+
+def random_pauses(probability: float, rng: random.Random):
+    """A pause generator for the AXI stream models of cocotbext-axi"""
+    while True:
+        yield rng.random() < probability
+
+
+def random_header(rng: random.Random, max_settings: int = 6, **fields) -> PacketHeader:
+    """A header with random content that is valid for the hardware. fields replace random ones."""
+    num_hops = rng.randint(1, MAX_HOPS)
+    hops = [Hop(block_id, settings=tuple(rng.getrandbits(64) for _ in range(rng.randint(0, max_settings))))
+            for block_id in rng.sample(range(256), num_hops)]
+    entry = Destination(rng.randrange(num_hops), bool(rng.getrandbits(1)))
+    # Connect random outputs to inputs of later hops, each input at most once
+    inputs = [Destination(hop, second) for hop in range(num_hops) for second in (False, True)]
+    inputs.remove(entry)
+    rng.shuffle(inputs)
+    for index, hop in enumerate(hops):
+        for output in ("first_output", "second_output"):
+            later = [destination for destination in inputs if destination.hop > index]
+            if later and rng.random() < 0.7:
+                setattr(hop, output, later[0])
+                inputs.remove(later[0])
+    values = dict(hops=hops,
+                  entry=entry,
+                  memory_sc32=bool(rng.getrandbits(1)),
+                  source_is_beam=bool(rng.getrandbits(1)),
+                  source_id=rng.getrandbits(16),
+                  tag=rng.getrandbits(32),
+                  tsi=Tsi(rng.getrandbits(2)),
+                  tsf=Tsf(rng.getrandbits(2)),
+                  time_integer=rng.getrandbits(32),
+                  time_fraction=rng.getrandbits(64),
+                  frequency=rng.getrandbits(64) - (1 << 63),
+                  sample_rate=rng.getrandbits(64) - (1 << 63),
+                  num_samples=rng.getrandbits(64))
+    return PacketHeader(**{**values, **fields})

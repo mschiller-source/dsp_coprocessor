@@ -1,0 +1,22 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Project file of the VHDL LS language server (VS Code extension hbohlin.vhdl-ls, which the dev
+# container installs). It gives the editor the same library that run.py compiles for simulation.
+# scripts/check_testbenches.py, which CI runs, fails if a VHDL file in ip/ is not in it.
+#
+# After changing this file run "VHDL LS: Restart VHDL LS language server" from the command palette.
+standard = "2008"
+
+[lint]
+# Shown as a hint, not as a problem: the register files that cheby generates have AXI ports they
+# do not use
+unused = "hint"
+
+[libraries]
+
+# A new block that follows the ip/<block>/hdl and ip/<block>/testbench layout needs no change here
+dsp_coproc.files = [
+  "ip/*/hdl/*.vhd",
+  "ip/*/testbench/*.vhd",
+]

@@ -1,0 +1,12 @@
+__pycache__/
+*.egg-info/
+build/
+.venv*/
+vunit_out/
+*.vcd
+*.fst
+*.ghw
+# Vivado
+*.jou
+*.log
+.Xil/

@@ -1,0 +1,6 @@
+# Only the rules that find real mistakes: syntax errors, and what pyflakes finds
+line-length = 110
+extend-exclude = ["external_ip", "vunit_out"]
+
+[lint]
+select = ["E9", "F"]
