@@ -57,8 +57,12 @@ def parameterize_test(coroutine, test_name, *args, **kwargs):
 
 
 def output_file_path(filename) -> str:
-    """The path for a file a test writes: VUnit runs each test in its own output folder"""
-    return os.path.join(os.getcwd(), filename)
+    """The path for a file a test writes: in the folder of the test that is running
+
+    All simulators run in the folder that run.py was started from. VCST puts the results file of cocotb
+    in the folder of the test.
+    """
+    return os.path.join(os.path.dirname(os.environ.get("COCOTB_RESULTS_FILE", "")), filename)
 
 
 async def start_clock_and_reset(dut, cycles: int = 5) -> None:

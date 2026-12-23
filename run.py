@@ -76,4 +76,4 @@ tb_dsp_coproc_1_0.setup(lib)
 
 lib.set_sim_option("disable_ieee_warnings", True)
 
-vu.main()
+vu.main(post_run=tb_dsp_coproc_1_0.draw_results)

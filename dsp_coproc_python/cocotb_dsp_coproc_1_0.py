@@ -14,6 +14,7 @@ from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, Coe
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
+from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
 from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, PacketHeader
 from dsp_coproc_python.sgdma_1_0 import DropReason
@@ -344,3 +345,7 @@ parameterize_test(correlator, "correlation")
 parameterize_test(two_ffts_at_once, "two_ffts")
 parameterize_test(throughput, "one_sample_per_clock")
 parameterize_test(real_sizes, "default_sizes")
+# The correlator of full size. Three tests, so that they can run at the same time.
+parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(True,))
+parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(True, False))
+parameterize_test(echoes_in_noise, "lfm_echoes_in_noise")

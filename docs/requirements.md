@@ -321,6 +321,24 @@ With an 8K FFT and a reference of L samples, each FFT frame yields 8192 - L + 1 
 | 2048 | 188 MSPS |
 | 4096 | 125 MSPS |
 
+The simulation of the complete design, from memory to memory, with an LFM pulse of 4096 samples over
+100 MHz at 125 MSPS:
+
+![Pulse compression in the simulated design](correlator.png)
+
+| | Simulated | In theory |
+| --- | --- | --- |
+| Largest sidelobe, reference as it is | -13.28 dB | -13.28 dB |
+| Largest sidelobe, reference with a Hamming window | -42.69 dB | -42.69 dB |
+| Echoes of -10, -15 and -20 dB to the noise come out at (Hamming window) | 25.2, 20.4 and 13.8 dB | 24.8, 19.8 and 14.8 dB |
+| Largest error next to double precision, 32 bit samples | -100 dB | |
+| The same with 16 bit samples in memory | -83 dB | |
+| Input rate | 125.0 MSPS | 125.0 MSPS |
+
+The echoes differ from the theory because of the noise at the peak itself. All FFT stages shift by one, so
+nothing can overflow, and the gain at the end makes up for it. `run.py` draws this plot after the
+tests, also in CI. The driver for it is `dsp_coproc_python/correlator_1_0.py`.
+
 What exists has been routed for the KR260 part, without the processor block, at 250 MHz:
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
@@ -385,7 +403,8 @@ bits would need all of one port, so 16+16 is the normal format in memory.
    simulation.*
 3. **Block shell** with gain control, the coefficient memory and the multiplier. *Done in simulation.*
 4. **FFT**, forward and inverse, 8K. *Done in simulation.*
-5. **Correlator** from end to end against a numpy model. *A small one, with frames of 128, works in simulation.*
+5. **Correlator** from end to end against a numpy model. *Done in simulation, with
+   a reference of 4096 samples and frames of 8192.*
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
 7. **Down converter**: NCO and decimating FIR. Then the resampler and CFAR.
 

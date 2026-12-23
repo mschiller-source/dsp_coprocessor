@@ -1,10 +1,11 @@
-# Python packages the testbenches need. The fpga_docker image already has them, apart from ruff.
+# Python packages the testbenches need. The fpga_docker image already has them, apart from ruff
+# and matplotlib.
 #
 # The versions are pinned, so that these packages only change when this repository does. The
 # simulators and pytest come from the image, which the dev container takes as :latest, so those
 # can change when the container is rebuilt.
 #
-# These are the versions in the image: with them, "pip install -r" only adds ruff. When the image
+# These are the versions in the image: with them, "pip install -r" only adds those two. When the image
 # moves to newer versions, this brings back the ones below. To upgrade, change them here in a
 # commit of its own, so that a run that breaks points at the upgrade.
 #
@@ -21,6 +22,9 @@ vcst-ng @ git+https://github.com/joshrsmith/vcst@356dbbd921214ead933326279afca3d
 
 # Register map generator (the "cheby" command). On PyPI plain "cheby" is something else.
 cheby-hdl==1.8.0
+
+# Draws the results of the correlator tests, see draw_results in dsp_coproc_python/tb_dsp_coproc_1_0.py
+matplotlib==3.11.2
 
 # Static checks of the Python sources
 ruff==0.17.8
