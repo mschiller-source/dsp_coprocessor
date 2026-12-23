@@ -1,0 +1,26 @@
+# Python packages the testbenches need. The fpga_docker image already has them, apart from ruff.
+#
+# The versions are pinned, so that these packages only change when this repository does. The
+# simulators and pytest come from the image, which the dev container takes as :latest, so those
+# can change when the container is rebuilt.
+#
+# These are the versions in the image: with them, "pip install -r" only adds ruff. When the image
+# moves to newer versions, this brings back the ones below. To upgrade, change them here in a
+# commit of its own, so that a run that breaks points at the upgrade.
+#
+# VUnit 5 is only on PyPI as pre-releases so far.
+vunit_hdl==5.0.0.dev16
+cocotb==2.1.0
+cocotbext-axi==0.1.28
+numpy==2.5.5
+scipy==1.18.1
+
+# VCST has no releases on PyPI: pinned to a commit. The image installs the main branch as it was
+# when the image was built.
+vcst-ng @ git+https://github.com/joshrsmith/vcst@356dbbd921214ead933326279afca3da8056d7ef
+
+# Register map generator (the "cheby" command). On PyPI plain "cheby" is something else.
+cheby-hdl==1.8.0
+
+# Static checks of the Python sources
+ruff==0.17.8

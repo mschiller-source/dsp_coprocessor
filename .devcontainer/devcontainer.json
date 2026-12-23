@@ -1,0 +1,73 @@
+{
+    "name": "DSP Coprocessor",
+    // Public image built from https://github.com/mschiller-source/fpga_docker; no login needed.
+    // This file follows .devcontainer/devcontainer.json of that project, and is the same as the one
+    // in siriushdl apart from the name; keep them in step.
+    "image": "ghcr.io/mschiller-source/fpga_docker:latest",
+    // Run on the host before the container is created or started.
+    "initializeCommand": {
+        // VS Code only pulls an image that is missing; this fetches a newer :latest on every
+        // (re)build of the container. If the registry is unreachable the local copy is used.
+        "pull": "docker pull ghcr.io/mschiller-source/fpga_docker:latest || echo 'Could not pull the image, using the local copy if there is one'",
+        // The network of this project's container, see --network below
+        "network": "docker network inspect ${localWorkspaceFolderBasename}-dev >/dev/null 2>&1 || docker network create ${localWorkspaceFolderBasename}-dev"
+    },
+    "remoteUser": "ubuntu",
+    "init": true,
+    "mounts": [
+        // Vivado / Quartus installs on the host. Set FPGA_TOOLS_DIR on the host to use another location.
+        "source=${localEnv:FPGA_TOOLS_DIR:/tools},target=/tools,type=bind",
+        // Host Claude Code login, settings and history, shared with the Claude extension in the container.
+        "source=${localEnv:HOME}/.claude,target=/home/ubuntu/.claude,type=bind",
+        // Chrome profile (logins, cookies, bookmarks) in a named volume, so it survives container rebuilds.
+        "source=fpga-dev-chrome-profile,target=/home/ubuntu/.config/google-chrome,type=volume"
+    ],
+    "runArgs": [
+        // Host runs SELinux in enforcing mode; without this the bind mounts are unreadable.
+        "--security-opt", "label=disable",
+        // XRDP passes screen contents through shared memory; Docker's 64 MB default is tight.
+        "--shm-size=512m",
+        // Chrome's sandbox needs user namespaces, which Docker's default seccomp profile blocks.
+        "--security-opt", "seccomp=unconfined",
+        // A Docker network per project, named after its folder. The dev containers all have the MAC
+        // address below, and two containers with the same address on one network lose packets.
+        "--network", "${localWorkspaceFolderBasename}-dev",
+        // Fixed MAC address the node-locked licenses are tied to, the same as the fpga_docker dev
+        // container. Set FPGA_MAC_ADDRESS on the host.
+        "--mac-address", "${localEnv:FPGA_MAC_ADDRESS}"
+    ],
+    "containerEnv": {
+        // Keeps all Claude Code state, including .claude.json, inside the mounted directory.
+        "CLAUDE_CONFIG_DIR": "/home/ubuntu/.claude",
+        // RDP login is "ubuntu" with this password. Set RDP_PASSWORD on the host to change it.
+        "RDP_PASSWORD": "${localEnv:RDP_PASSWORD:ubuntu}",
+        // Token for gh (GitHub Actions runs and logs), set on the host; never stored in the repo.
+        "GH_TOKEN": "${localEnv:GH_TOKEN}"
+    },
+    // XFCE desktop: connect an RDP client on the host to localhost:33890
+    "forwardPorts": [33890],
+    "portsAttributes": {
+        "33890": {
+            "label": "RDP desktop",
+            "onAutoForward": "silent",
+            "requireLocalPort": false
+        }
+    },
+    // A lock left by the previous container would make Chrome refuse the profile.
+    "postStartCommand": "rm -f /home/ubuntu/.config/google-chrome/Singleton*; start-xrdp",
+    // Submodules and the project's Python packages, see the script.
+    "postCreateCommand": "bash .devcontainer/post-create.sh",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "anthropic.claude-code",
+                "ms-python.python",
+                "hbohlin.vhdl-ls"
+            ],
+            "settings": {
+                "python.defaultInterpreterPath": "/opt/venv/bin/python",
+                "terminal.integrated.defaultProfile.linux": "bash"
+            }
+        }
+    }
+}
