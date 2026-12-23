@@ -5,6 +5,7 @@ from pathlib import Path
 
 SOURCES = [
     "ip/pkg_dsp_coproc/hdl/*.vhd",
+    "ip/pkg_sine/hdl/*.vhd",
     "ip/axis_skidbuffer/hdl/*.vhd",
     "ip/fifo_sync/hdl/*.vhd",
     "ip/pkt_settings/hdl/*.vhd",
@@ -17,6 +18,7 @@ SOURCES = [
     "ip/pkt_complex_mult/hdl/*.vhd",
     "ip/pkt_coeff_memory/hdl/*.vhd",
     "ip/pkt_fft/hdl/*.vhd",
+    "ip/pkt_nco/hdl/*.vhd",
     "ip/dsp_coproc/hdl/*.vhd",
 ]
 

@@ -23,7 +23,7 @@ vcst-ng @ git+https://github.com/joshrsmith/vcst@356dbbd921214ead933326279afca3d
 # Register map generator (the "cheby" command). On PyPI plain "cheby" is something else.
 cheby-hdl==1.8.0
 
-# Draws the results of the correlator tests, see draw_results in dsp_coproc_python/tb_dsp_coproc_1_0.py
+# Draws the results of some tests, see dsp_coproc_python/plot_results_1_0.py
 matplotlib==3.11.2
 
 # Static checks of the Python sources

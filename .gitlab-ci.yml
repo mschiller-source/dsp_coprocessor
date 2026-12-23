@@ -45,7 +45,7 @@ lint:
     paths:
       - $CI_JOB_NAME.xml
       - vunit_out/**/output.txt
-      - vunit_out/*.png  # run.py draws the correlator after its tests
+      - vunit_out/*.png  # plots of results, see plot_results_1_0.py
     expire_in: 1 week
     reports:
       junit: $CI_JOB_NAME.xml

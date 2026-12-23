@@ -36,6 +36,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D21 | Reference length | Up to 4096 samples |
 | D22 | Packet header | The layout of section 4 |
 | D23 | Editor | The repository has the project file of the VHDL LS extension, kept up to date with the library |
+| D24 | NCO | 48-bit tuning word and starting phase, programmable phase dither, at least 18-bit I and Q from one quarter-sine table in a dual-port RAM. SFDR of at least 80 dB, preferably more than 100 dB |
 
 ## 3. Overview (proposed)
 
@@ -81,17 +82,17 @@ The header has three parts, in 64-bit words:
 
 The hop word has no settings in it, only where they start and how many there are. The header grows with
 what the blocks on the route need, up to 65,535 words in all. For example, a route through an NCO with
-3 words of settings, a block with 8, and a DMA output with none has a header of 22 words:
+5 words of settings, a block with 8, and a DMA output with none has a header of 24 words:
 
 | Word | Content |
 | --- | --- |
 | 0 to 7 | Common |
-| 8 | Hop 0: NCO, settings start at word 11, 3 words |
-| 9 | Hop 1: the block with 8, settings start at word 14, 8 words |
+| 8 | Hop 0: NCO, settings start at word 11, 5 words |
+| 9 | Hop 1: the block with 8, settings start at word 16, 8 words |
 | 10 | Hop 2: DMA output, no settings |
-| 11 to 13 | The 3 settings of the NCO |
-| 14 to 21 | The 8 settings of the other block |
-| 22 on | Samples |
+| 11 to 15 | The 5 settings of the NCO |
+| 16 to 23 | The 8 settings of the other block |
+| 24 on | Samples |
 
 The fields in detail:
 
@@ -233,7 +234,7 @@ The first settings word of such a block is its gain word:
 | FFT | correlator | `pkt_fft`, two of them, each forward or inverse. One input, one output, see below |
 | Complex multiplier | correlator | `pkt_complex_mult`. Two inputs, sample by sample. The second is rounded to 18 bits. The product has one bit to spare inside, so a sum up to twice full scale can be brought back with the output shift |
 | Coefficient memory | correlator | `pkt_coeff_memory`. One input, two outputs, see below |
-| NCO | down converter | One input, two outputs, see below |
+| NCO | down converter | `pkt_nco`. One input, two outputs, see below |
 | Decimating FIR | down converter | Real 18-bit coefficients, the same for I and Q, loaded over AXI-Lite. The delay line starts with zeros in each packet, so the first output samples, until it has filled, are wrong. They are not removed. Sizes to be agreed before its design starts |
 | Arbitrary resampler | later | Sizes to be agreed |
 | CFAR detector | later | Detections as a packet to a DMA channel |
@@ -247,6 +248,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 8 | Coefficient memory | [0x1000](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) |
 | 9 | Complex multiplier | none |
 | 10, 11 | FFT | none |
+| 12 | NCO | none |
 
 The **DMA** has 1 to 8 channels each way, set by generics, with one 128-bit AXI master and 40-bit
 addresses. Its registers are described in [ip/axi_sgdma/docs](../ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md).
@@ -298,10 +300,32 @@ have another size and direction. Its settings, in the two words after the gain w
   results. That memory holds 3 frames of 8192 points, which full speed needs; with 2 (a generic) it takes 2
   UltraRAMs less, and frames of 8192 are 1 % slower.
 
-Settings of the **NCO**: phase step per sample (frequency), starting phase, and change of the phase step
-per sample (linear chirp), each 48 bits, where 2^48 is a full turn. Every packet starts at the starting
-phase given in its header, and the phase only moves when a sample does. To go on from the packet before,
-software works out the phase that follows from it.
+The **NCO** makes exp(2j * pi * phase) for each sample, with the cosine in I and the sine in Q, 18 bits each.
+Its settings, in the four words after the gain word, where 2^48 is a full turn:
+
+| Word | Bits | Field |
+| --- | --- | --- |
+| 1 | 47:0 | Phase step for each sample: frequency / sample rate * 2^48. Negative for a negative frequency |
+| 2 | 47:0 | Phase of the first sample |
+| 3 | 47:0 | What the phase step grows by with each sample, for a linear chirp. Can be negative |
+| 4 | 5:0 | Dither: 0 for none, or the number of random bits, 1 to 48, added to the phase of each sample |
+| 4 | 63:32 | Seed of the random numbers |
+
+- **Resolution:** 0.44 µHz at 125 MSPS.
+- **Start:** every packet starts at the phase in its header, and the phase only moves when a sample does. To
+  go on from the packet before, software works out the settings that follow: `Nco.after` in `blocks_1_0.py`.
+- **Table:** a quarter of a sine, 1024 values of 18 bits, in one RAMB18. Its two ports read the sine and the
+  cosine in the same clock. Each is the slope of the other, so 17 more bits of the phase correct both to the
+  first order, with 3 DSPs. Without that the same table would have spurs at -72 dB, and dither alone would
+  leave noise at -60 dB.
+- **SFDR:** no spur can be above -101.9 dB at any frequency, because no sample is further than that from the
+  exact one. The worst case found is 104.4 dB, at 1/8 of the sample rate. A frequency that does not repeat
+  after a few samples has about 130 dB.
+- **Dither** helps at the frequencies that do repeat. 29 bits are the best choice: the worst cases found go
+  from 104.4 dB to 111 dB or more, for 1 dB more noise. From 31 on each bit adds 6 dB of noise. The same seed
+  gives the same random numbers in every packet, so software that adds up packets should give each another one.
+
+![Spectrum of the simulated NCO](nco.png)
 
 Settings of the **coefficient memory**, in the word after the gain word: the set in bits 15:0, and the
 block length from 1 to the size of a set in bits 47:32. The
@@ -348,6 +372,8 @@ What exists has been routed for the KR260 part, without the processor block, at 
 | `dsp_coproc`: 2 + 1 channels, coefficient memory and multiplier | 6,080 (5.2 %) | 6 | 4 | 8 | 0.46 ns |
 | `pkt_fft`: one FFT of up to 8192 points | 8,632 (7.4 %) | 9 | 9 | 26 | 0.57 ns |
 | `dsp_coproc`: 2 + 1 channels, coefficient memory, multiplier and two FFTs | 23,844 (20 %) | 24 | 22 | 60 | 0.44 ns |
+| `pkt_nco` | 1,250 (1.1 %) | 0.5 | | 5 | 0.90 ns |
+| `dsp_coproc`: the same and the NCO | 25,850 (22 %) | 24.5 | 22 | 65 | 0.41 ns |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.
@@ -406,7 +432,7 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 5. **Correlator** from end to end against a numpy model. *Done in simulation, with
    a reference of 4096 samples and frames of 8192.*
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
-7. **Down converter**: NCO and decimating FIR. Then the resampler and CFAR.
+7. **Down converter**: NCO, *done in simulation*, and decimating FIR. Then the resampler and CFAR.
 
 ## 14. Still to be decided
 

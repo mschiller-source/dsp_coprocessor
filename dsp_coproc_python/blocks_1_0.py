@@ -7,7 +7,8 @@
     hops = route(coeff_memory_hop(0, 8192), complex_mult_hop(), to_software_hop(0))
     channel.send(PacketHeader(hops=hops).to_bytes() + samples)
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from fractions import Fraction
 from typing import Optional
 
 from dsp_coproc_python.packet_1_0 import Gain, Hop, connect_in_order, put_bits
@@ -19,7 +20,8 @@ COEFF_MEMORY = 8
 COMPLEX_MULT = 9
 FFT_0 = 10
 FFT_1 = 11
-TWO_OUTPUTS = (COEFF_MEMORY,)
+NCO = 12
+TWO_OUTPUTS = (COEFF_MEMORY, NCO)
 
 COEFF_MEMORY_WINDOW = 0x1000
 
@@ -85,6 +87,47 @@ class Fft:
 
 def fft_hop(fft: Fft, gain: Gain = Gain(), block_id: int = FFT_0) -> Hop:
     return Hop(block_id, settings=(gain.to_word(), *fft.to_words()))
+
+
+TURN = 1 << 48  # a full turn of the phase of the NCO
+
+
+@dataclass
+class Nco:
+    """What the NCO makes for a packet: exp(2j * pi * phase / TURN) for each sample
+
+    Sample n has the phase start_phase + n * phase_step + n * (n - 1) / 2 * step_growth. All of them are
+    taken modulo TURN, so they can be negative.
+    """
+    phase_step: int = 0
+    start_phase: int = 0
+    step_growth: int = 0  # for a chirp
+    # 0: none. n: a random number of n bits is added to the phase of each sample, which turns spurs into
+    # noise. 29 is a good value: it helps where spurs are largest, and adds only 1 dB of noise.
+    dither: int = 0
+    seed: int = 0         # of the random numbers, 32 bits
+
+    @classmethod
+    def tuned(cls, frequency, sample_rate, start_phase=0, chirp_rate=0, **others) -> "Nco":
+        """From Hz, turns, and Hz per second. Give a Fraction or an int where a float is not exact."""
+        rate = Fraction(sample_rate)
+        return cls(round(Fraction(frequency) / rate * TURN), round(Fraction(start_phase) * TURN),
+                   round(Fraction(chirp_rate) / rate ** 2 * TURN), **others)
+
+    def after(self, count: int, **others) -> "Nco":
+        """For the next packet, to go on where one with this many samples ends. Give it another seed too."""
+        return replace(self, start_phase=(self.start_phase + count * self.phase_step
+                                          + count * (count - 1) // 2 * self.step_growth) % TURN,
+                       phase_step=(self.phase_step + count * self.step_growth) % TURN, **others)
+
+    def to_words(self) -> tuple:
+        return (self.phase_step % TURN, self.start_phase % TURN, self.step_growth % TURN,
+                put_bits("dither", self.dither, 0, 6) | put_bits("seed", self.seed, 32, 32))
+
+
+def nco_hop(nco: Nco, gain: Gain = Gain(), block_id: int = NCO) -> Hop:
+    """The gain is for the output of the oscillator"""
+    return Hop(block_id, settings=(gain.to_word(), *nco.to_words()))
 
 
 def route(*hops) -> list:

@@ -9,13 +9,13 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, CoeffMemory, Fft, coeff_memory_hop,
-                                          complex_mult_hop, fft_hop, route, to_software_hop)
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, CoeffMemory, Fft, Nco, coeff_memory_hop,
+                                          complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
-from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, quantize
+from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, nco, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, PacketHeader
 from dsp_coproc_python.sgdma_1_0 import DropReason
 
@@ -178,7 +178,7 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, 12, 255)):  # numbers that no block has, also between others
+        for number, block in enumerate((2, 7, 13, 255)):  # no block has them: between others, and after the last
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1
@@ -236,6 +236,59 @@ async def correlator(dut):
             assert peak == start + length - 1
             magnitude[peak] = 0
             assert np.max(magnitude) < 0.6 * np.hypot(result.i[peak], result.q[peak])
+
+    await bridge(run)()
+
+
+async def mixer(dut):
+    """The NCO and the multiplier shift a tone to zero, with a phase that goes on from packet to packet"""
+    bench = await Bench(dut).start(latency=70)
+    rate, frequency = 125e6, 17.3e6
+
+    def run():
+        to_software = bench.dma.to_software(0)
+        from_software = bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        oscillator = Nco.tuned(-frequency, rate, dither=29)
+        first, outputs = 0, []
+        for seed, count in enumerate((700, 1, 1024, 333)):
+            tone = 0.5 * np.exp(2j * np.pi * (frequency / rate * np.arange(first, first + count) + 0.1))
+            data = np.rint(np.stack([tone.real, tone.imag], axis=1) * (1 << 31)).astype("<i4").tobytes()
+            header = PacketHeader(hops=route(nco_hop(oscillator), complex_mult_hop(), to_software_hop(0)),
+                                  memory_sc32=True, tag=seed).to_bytes()
+            from_software.send(header + data)
+            samples = Stream.from_sc32(data)
+            result = complex_mult(samples, nco(samples, oscillator, Gain()), Gain())
+            received = to_software.receive()
+            check(received, header + result.to_sc32())
+            outputs.append(Stream.from_sc32(received.data[len(header):]))
+            first += count
+            oscillator = oscillator.after(count, seed=seed + 1)
+        output = np.concatenate([part.i + 1j * part.q for part in outputs]) / (1 << 31)
+        assert np.max(np.abs(output - 0.5 * np.exp(0.2j * np.pi))) < 1e-5
+
+    await bridge(run)()
+
+
+async def signal_generator(dut):
+    """The oscillator alone goes to software, while the samples of the packet go nowhere"""
+    bench = await Bench(dut).start(latency=70)
+
+    def run():
+        to_software = bench.dma.to_software(0)
+        from_software = bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        for sc32 in (True, False):
+            chirp = Nco.tuned(-20e6, 125e6, chirp_rate=1e12)
+            hop = nco_hop(chirp, Gain(out_shift=1))
+            hop.second_output = Destination(1)
+            header = PacketHeader(hops=[hop, to_software_hop(0)], memory_sc32=sc32).to_bytes()
+            data, samples = random_memory(bench.rng, 1500, sc32)
+            from_software.send(header + data)
+            data_out, saturated = in_memory(nco(samples, chirp, Gain(out_shift=1)), sc32)
+            check(to_software.receive(), header + data_out, saturated=saturated)
 
     await bridge(run)()
 
@@ -343,6 +396,8 @@ parameterize_test(both_outputs_to_software, "coefficients_to_software")
 parameterize_test(bad_packets, "unusable_packets")
 parameterize_test(correlator, "correlation")
 parameterize_test(two_ffts_at_once, "two_ffts")
+parameterize_test(mixer, "shift_to_zero")
+parameterize_test(signal_generator, "chirp_to_software")
 parameterize_test(throughput, "one_sample_per_clock")
 parameterize_test(real_sizes, "default_sizes")
 # The correlator of full size. Three tests, so that they can run at the same time.

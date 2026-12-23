@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from dsp_coproc_python.blocks_1_0 import Fft
+from dsp_coproc_python.blocks_1_0 import TURN, Fft, Nco
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain
 
 DATA_WIDTH = 27         # inside the blocks
@@ -98,6 +98,58 @@ def coeff_memory(samples: Stream, coefficients: tuple, block_length: int, gain: 
     index = np.arange(len(samples)) % block_length
     return _gain_out(Stream(np.asarray(coefficients[0])[index], np.asarray(coefficients[1])[index],
                             samples.saturated), COEFFICIENT_WIDTH, 0, gain)
+
+
+def _random_numbers(seed: int, count: int) -> np.ndarray:
+    """Of the dither: a xorshift generator of 64 bits, see pkg_nco_1_0"""
+    mask = (1 << 64) - 1
+    state = (seed ^ 0x9E3779B9) << 32 | (seed ^ 0x7F4A7C15)
+    numbers = np.empty(count, np.uint64)
+    for k in range(count):
+        numbers[k] = state
+        state ^= state << 13 & mask
+        state ^= state >> 7
+        state ^= state << 17 & mask
+    return numbers
+
+
+def nco_phases(settings: Nco, count: int) -> np.ndarray:
+    """The phase of each sample, with its dither, as uint64 modulo TURN"""
+    n = np.arange(count, dtype=np.uint64)
+    # Modulo 2**64, of which TURN is a divisor. One of n and n - 1 is even.
+    pairs = np.where(n % 2 == 0, n // 2 * (n - np.uint64(1)), (n - np.uint64(1)) // 2 * n)
+    start, step, growth = (np.uint64(value % TURN) for value in (settings.start_phase, settings.phase_step,
+                                                                 settings.step_growth))
+    phases = start + n * step + pairs * growth
+    if settings.dither:
+        numbers = _random_numbers(settings.seed, count) >> np.uint64(16)
+        phases += (numbers & np.uint64((1 << settings.dither) - 1)) - np.uint64(1 << (settings.dither - 1))
+    return phases % np.uint64(TURN)
+
+
+_NCO_TABLE_LOG2 = 10
+_NCO_FINE_BITS = 17
+_NCO_TABLE = np.rint(2 * ((1 << (COEFFICIENT_WIDTH - 1)) - 1)
+                     * np.sin((np.arange(1 << _NCO_TABLE_LOG2) + 0.5) * np.pi / 2 / (1 << _NCO_TABLE_LOG2))).astype(np.int64)
+
+
+def nco_sincos(phases) -> tuple:
+    """(cosine, sine) of 18 bits, as nco_sincos makes them"""
+    used = (phases >> np.uint64(48 - 2 - _NCO_TABLE_LOG2 - _NCO_FINE_BITS)).astype(np.int64)
+    quadrant, rest = used >> (_NCO_TABLE_LOG2 + _NCO_FINE_BITS), used % (1 << (_NCO_TABLE_LOG2 + _NCO_FINE_BITS))
+    step, fine = rest >> _NCO_FINE_BITS, rest % (1 << _NCO_FINE_BITS)
+    sine, cosine = _NCO_TABLE[step], _NCO_TABLE[(1 << _NCO_TABLE_LOG2) - 1 - step]
+    # The distance from the middle of the step, in radians with 27 bits behind the point
+    distance = ((2 * fine + 1 - (1 << _NCO_FINE_BITS)) * round(np.pi * (1 << 15)) + (1 << 16)) >> 17
+    sine, cosine = ((((value + 1) << 27) + change) >> 28 for value, change in ((sine, cosine * distance),
+                                                                               (cosine, -sine * distance)))
+    return (np.choose(quadrant, (cosine, -sine, -cosine, sine)), np.choose(quadrant, (sine, cosine, -sine, -cosine)))
+
+
+def nco(samples: Stream, settings: Nco, gain: Gain) -> Stream:
+    """The second output of pkt_nco; the first one is the input"""
+    return _gain_out(Stream(*nco_sincos(nco_phases(settings, len(samples))), samples.saturated),
+                     COEFFICIENT_WIDTH, 0, gain)
 
 
 def fft_frames(samples: Stream, settings: Fft) -> tuple:

@@ -78,7 +78,7 @@ python run.py --seed <seed> <test>                            # repeat a run wit
 
 Things to know:
 
-- After the correlator tests (`python run.py "*.lfm_*"`, or a run of everything) `run.py` draws their results in `vunit_out/correlator.png`. In CI it is among the artifacts of the job.
+- `run.py` draws the results of some tests: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, and `vunit_out/nco.png` after `python run.py "*tone_quality*"`, or both after a run of everything. In CI they are among the artifacts of the job.
 - Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too.
 - Testbenches that a simulator cannot run in reasonable time carry an attribute: `.noghdl` (very slow in GHDL, or not possible in it), `.noquestafree` (not with the free Questa Altera Starter edition). Leave them out with `--without-attributes .noghdl`.
 - Tests with the attribute `.long_only` take hours and only run with `--long`. Tests with `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
@@ -119,13 +119,14 @@ One line per block. "Tests" is the number of tests `run.py` runs for it without 
 | `axi_sgdma` | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 3, and those of `dsp_coproc_loopback` |
 | `axil_decoder` | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | `axis_skidbuffer` | Registers an AXI stream in both directions at one beat per clock | 6 |
-| `dsp_coproc` | The coprocessor: DMA, router and all processing blocks | 12 |
+| `dsp_coproc` | The coprocessor: DMA, router and all processing blocks | 14 |
 | `dsp_coproc_loopback` | DMA and router without signal processing | 23 |
 | `fifo_sync` | FIFO with one clock, in distributed, block or UltraRAM | 10 |
 | `pkg_dsp_coproc` | Stream width and packet header, shared by every block | 3 |
 | `pkt_coeff_memory` | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |
 | `pkt_complex_mult` | Processing block: multiplies two streams | 7 |
 | `pkt_fft` | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 22 |
+| `pkt_nco` | Processing block: gives each sample a value of an oscillator, with a 48 bit phase and dither | 8 |
 | `pkt_router` | Sends each packet through the blocks that its header lists | 14 |
 | `pkt_settings` | Finds the settings of a block in the header of each packet | 9 |
 | `pkt_shell` | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |

@@ -1,24 +1,12 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
-"""Draws the pulse compression that the lfm_ tests of dsp_coproc simulated. run.py does so after those tests."""
+"""Draws the pulse compression that the lfm_ tests of dsp_coproc simulated"""
 from pathlib import Path
 
-import matplotlib
 import numpy as np
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-BLUE, ORANGE, AQUA, YELLOW = "#257de0", "#f47230", "#00b894", "#f2a600"
-INK, SECONDARY, GRID, BAND = "#191919", "#666666", "#e6e6e6", "#f0f0f0"
-
-
-def db(values, reference=1.0):
-    return 20 * np.log10(np.maximum(np.abs(values) / reference, 1e-12))
-
-
-def number(value: float) -> str:
-    return f"{value:.1f}".replace("-", "\N{MINUS SIGN}")
+from dsp_coproc_python.plot_style_1_0 import (AQUA, BAND, BLUE, INK, ORANGE, SECONDARY, YELLOW, db, legend, new_figure,
+                                              number, prepare, reference_line, save)
 
 
 def interpolate(values, factor: int):
@@ -27,24 +15,6 @@ def interpolate(values, factor: int):
     middle = (len(values) + 1) // 2
     return factor * np.fft.ifft(np.concatenate([spectrum[:middle], np.zeros((factor - 1) * len(values)),
                                                 spectrum[middle:]]))
-
-
-def prepare(axes, title: str, subtitle: str, ylabel: str, xlabel: str = "") -> None:
-    axes.set_title(title, loc="left", color=INK, fontsize=11.5, fontweight="bold", pad=22)
-    axes.text(0, 1.03, subtitle, transform=axes.transAxes, color=SECONDARY, fontsize=9, va="bottom")
-    axes.set_ylabel(ylabel, color=SECONDARY, fontsize=9)
-    axes.set_xlabel(xlabel, color=SECONDARY, fontsize=9)
-    axes.grid(axis="y", color=GRID, linewidth=0.8)
-    axes.set_axisbelow(True)
-    axes.tick_params(colors=SECONDARY, labelsize=9, length=0)
-    for side in ("top", "right", "left"):
-        axes.spines[side].set_visible(False)
-    axes.spines["bottom"].set_color(GRID)
-
-
-def legend(axes, columns: int) -> None:
-    axes.legend(loc="upper left", bbox_to_anchor=(-0.01, -0.17), ncols=columns, frameon=False, fontsize=9,
-                labelcolor=INK, handlelength=1.4, columnspacing=1.6, borderaxespad=0)
 
 
 def draw_echoes(before, after, noisy) -> None:
@@ -89,9 +59,7 @@ def draw_peak(axes, matched, hamming) -> None:
                   markeredgecolor="white", markeredgewidth=0.8)
         # The largest sidelobe that the theory allows
         level = float(data["sidelobe"])
-        axes.axhline(level, color=SECONDARY, linewidth=1.1, dashes=(6, 4), zorder=1)
-        axes.text(1.01, level, f"{number(level)} dB", transform=axes.get_yaxis_transform(), color=SECONDARY,
-                  fontsize=8.5, va="center")
+        reference_line(axes, level, f"{number(level)} dB")
     axes.set_ylim(-80, 5)
     axes.set_xlim(-reach * to_ns, reach * to_ns)
     legend(axes, 2)
@@ -118,18 +86,15 @@ def draw_errors(axes, hamming) -> None:
     legend(axes, 1)
 
 
-def draw(matched: Path, hamming: Path, noisy: Path, output: Path) -> None:
-    """From the files that the three tests wrote"""
-    data = [np.load(path) for path in (matched, hamming, noisy)]
-    plt.rcParams["font.family"] = ["Liberation Sans", "DejaVu Sans"]
-    figure = plt.figure(figsize=(11, 11.2), facecolor="white")
-    figure.text(0.07, 0.968, "Pulse compression in the simulated FPGA design", fontsize=16, fontweight="bold", color=INK)
-    figure.text(0.07, 0.949, "LFM pulse of 4096 samples, 100 MHz in 32.8 µs, at 125 MSPS. FFT and inverse FFT of 8192 points, "
-                             "from memory to memory through dsp_coproc_1_0.", fontsize=9.5, color=SECONDARY)
+def draw(files: list, output: Path) -> None:
+    """From the files of lfm_matched, lfm_hamming and lfm_echoes_in_noise"""
+    data = [np.load(path) for path in files]
+    figure = new_figure(11.2, "Pulse compression in the simulated FPGA design",
+                        "LFM pulse of 4096 samples, 100 MHz in 32.8 µs, at 125 MSPS. FFT and inverse FFT of 8192 points, "
+                        "from memory to memory through dsp_coproc_1_0.")
     wide = figure.add_gridspec(2, 1, hspace=0.42, left=0.07, right=0.975, top=0.89, bottom=0.475)
     pair = figure.add_gridspec(1, 2, wspace=0.26, left=0.07, right=0.975, top=0.365, bottom=0.115)
     draw_echoes(figure.add_subplot(wide[0]), figure.add_subplot(wide[1]), data[2])
     draw_peak(figure.add_subplot(pair[0]), data[0], data[1])
     draw_errors(figure.add_subplot(pair[1]), data[1])
-    figure.savefig(output, dpi=140)
-    plt.close(figure)
+    save(figure, output)

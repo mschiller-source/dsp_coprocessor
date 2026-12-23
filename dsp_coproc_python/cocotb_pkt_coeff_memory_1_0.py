@@ -3,8 +3,6 @@
 """pkt_coeff_memory, and with it pkt_shell for a block with two outputs, against model_1_0"""
 import numpy as np
 from cocotb.task import bridge
-from cocotb.triggers import FallingEdge
-from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 from vcst.utils import set_top_level
 
@@ -12,7 +10,7 @@ from dsp_coproc_python.blocks_1_0 import CoeffMemory, coeff_memory_hop
 from dsp_coproc_python.coco_block_bench_1_0 import (ERROR, SATURATED, BlockBench, StreamPacket, header_with,
                                                     random_bad_gain, random_gain, random_samples)
 from dsp_coproc_python.coco_hardware_1_0 import SimHardware
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.model_1_0 import Stream, coeff_memory, quantize
 from dsp_coproc_python.packet_1_0 import Gain
 from dsp_coproc_python.registers import pkt_coeff_memory_regs_1_0 as regs
@@ -103,39 +101,18 @@ async def known_numbers(dut):
 
 
 async def full_rate(dut):
-    """One sample in every clock on both outputs, and the two are never far apart"""
     bench = await Bench(dut).start()
     await bench.load(0)
-    count = 1500
-    packet, result = bench.packet(0, bench.memory.set_size, Gain(), count)
+    packet, result = bench.packet(0, bench.memory.set_size, Gain(), 1500)
     bench.send(packet)
-    times = {}
-    while len(times) < 4:
-        await FallingEdge(dut.i_clk)
-        for output in ("m1_axis", "m2_axis"):
-            if getattr(dut, f"{output}_tvalid").value == 1 and getattr(dut, f"{output}_tuser").value == 0:
-                times.setdefault((output, "first"), get_sim_time("ns"))
-                if getattr(dut, f"{output}_tlast").value == 1:
-                    times[output, "last"] = get_sim_time("ns")
-    for output in ("m1_axis", "m2_axis"):
-        assert round((times[output, "last"] - times[output, "first"]) / CLOCK_NS) == count - 1
-    assert 0 <= times["m2_axis", "first"] - times["m1_axis", "first"] <= 20 * CLOCK_NS
-    await bench.expect(packet, result)
+    await bench.expect_two_at_full_rate(packet, result)
 
 
 async def one_output_waits(dut):
-    """Either output can stop for long. The other one then waits too, and nothing is lost."""
     bench = await Bench(dut).start()
     await bench.load(0)
     packet, result = bench.packet(0, 7, Gain(), 400)
-    for sink in bench.sinks:
-        sink.pause = True
-        sink.clear_pause_generator()
-        bench.send(packet)
-        for _ in range(600):
-            await FallingEdge(dut.i_clk)
-        sink.pause = False
-        await bench.expect(packet, result)
+    await bench.expect_with_stops(packet, packet, result)
 
 
 async def write_while_used(dut):

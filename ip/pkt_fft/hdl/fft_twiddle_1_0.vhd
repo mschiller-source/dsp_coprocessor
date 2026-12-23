@@ -21,6 +21,7 @@ use ieee.math_real.all;
 library dsp_coproc;
 use dsp_coproc.pkg_pkt_shell_1_0.all;
 use dsp_coproc.pkg_fft_1_0.all;
+use dsp_coproc.pkg_sine_1_0.all;
 
 entity fft_twiddle_1_0 is
   generic (

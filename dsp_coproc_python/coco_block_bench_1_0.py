@@ -6,10 +6,11 @@ from dataclasses import dataclass
 
 import cocotb
 import numpy as np
-from cocotb.triggers import Timer
+from cocotb.triggers import FallingEdge, Timer
+from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSink, AxiStreamSource
 
-from dsp_coproc_python.coco_helpers_1_0 import random_header, random_pauses, start_clock_and_reset
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, random_header, random_pauses, start_clock_and_reset
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Gain
 
@@ -124,6 +125,34 @@ class BlockBench:
                                      f"{len(packet.samples)} is {got:#018x}, not {want:#018x}")
             assert len(data) == len(wanted.tdata), f"{name} {output}: {len(data)} words, not {len(wanted.tdata)}"
             assert list(frame.tuser) == wanted.tuser, f"{name} {output}: flags {frame.tuser[-1]}, not {wanted.tuser[-1]}"
+
+    async def expect_two_at_full_rate(self, *packets) -> None:
+        """expect, for the only packet: a sample in every clock on both outputs, and the two never far apart"""
+        times = {}
+        while len(times) < 4:
+            await FallingEdge(self.dut.i_clk)
+            for output in self.outputs:
+                valid, user, last = (getattr(self.dut, f"{output}_{name}").value for name in ("tvalid", "tuser", "tlast"))
+                if valid == 1 and user == 0:
+                    times.setdefault((output, "first"), get_sim_time("ns"))
+                    if last == 1:
+                        times[output, "last"] = get_sim_time("ns")
+        for output, packet in zip(self.outputs, packets, strict=True):
+            assert round((times[output, "last"] - times[output, "first"]) / CLOCK_NS) == len(packet.samples) - 1
+        first, second = (times[output, "first"] for output in self.outputs)
+        assert 0 <= second - first <= 20 * CLOCK_NS
+        await self.expect(*packets)
+
+    async def expect_with_stops(self, packet, *results) -> None:
+        """Sends the packet once for each output, which stops for long. The other one waits, and nothing is lost."""
+        for sink in self.sinks:
+            sink.clear_pause_generator()
+            sink.pause = True
+            self.send(packet)
+            for _ in range(600):
+                await FallingEdge(self.dut.i_clk)
+            sink.pause = False
+            await self.expect(*results)
 
     async def nothing_more(self) -> None:
         await Timer(1, unit="us")
