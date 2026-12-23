@@ -1,0 +1,124 @@
+<!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
+# pkt_shell
+
+What every processing block has around its core. The shell sends the header on, reads the settings of the block, applies
+the gain control, and handles stalls, errors and flags. The core sees only samples and its settings, so a new block is
+its mathematics and one shell.
+
+## Block diagram
+
+```mermaid
+flowchart LR
+  in1(["i_in_1"]) --> ctl["Packet<br/>control"]
+  in2(["i_in_2"]) --> ctl
+  in1 -.-> set["pkt_settings"]
+  ctl -- "samples" --> shin["Input shift<br/>shift_round"]
+  set -- "o_settings" --> core
+  shin --> core[["Core, not part<br/>of the shell"]]
+  core -- "results" --> gain["Output gain, 2 DSPs<br/>and shift, shift_round"]
+  gain --> fifo["FIFO<br/>64 words"]
+  ctl -- "header" --> fifo
+  fifo --> out(["o_out_1 (*)"])
+```
+
+(\*) With `g_two_outputs` this is `o_out_2`. A second FIFO then gives `o_out_1` a copy of the whole input packet. `i_in_2` is there
+with `g_two_inputs`.
+
+## The gain word
+
+Settings word 0 of every block with this shell:
+
+| Bits | Field | Effect |
+| --- | --- | --- |
+| 7:0 | input shift | First input times 2^-shift, then rounded to the width of the core |
+| 15:8 | second input shift | The same for the second input |
+| 23:16 | output shift | Result times 2^-shift, then rounded to 32 bits |
+| 49:32 | output gain | Result times gain / 65536, before the output shift: -2 to almost 2 |
+
+- Shifts are -16 to 15, and a negative one makes the samples larger. All of them round to even and saturate.
+- With shifts of 0 and a gain of 65536 full scale stays full scale.
+- With `g_two_outputs` the first output is the input, bit for bit. Gain and output shift are for the second one.
+
+## Timing
+
+![Timing between shell and core](pkt_shell_timing.svg)
+
+- **`o_start`** comes 5 clocks before the first sample. The settings are stable from then on until `o_active` falls.
+- **The core never stops.** It takes a sample whenever `o_valid` is high, and gives each result with `i_valid` at most
+  `g_core_latency` clocks later. The shell takes samples only while its FIFO has room for all results on their way.
+- **One `i_last` for each `o_last`.**
+- **Latency of a block:** 14 clocks and that of its core. Here a sample goes in during clock 18 and its result
+  comes out in clock 40.
+- **`g_buffered`** is for a core with memory of its own, like the FFT. It can give more or fewer results than it
+  gets samples. It gets samples while `i_ready` is high, and up to 9 more after that. It gives results while `o_room` is
+  high, and the last one at most `g_core_latency` clocks after that.
+
+## Errors
+
+| What | What happens |
+| --- | --- |
+| Settings missing, of another length, or refused with `i_settings_ok` | The header goes on, then one empty word with `last` and the error flag |
+| Two inputs of different length | Cut to the shorter one, with the error flag |
+| A shift or a result saturates | The packet goes on. The flag is set in its last word |
+| The input packet has a flag | It is passed on |
+
+## Generics
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `g_block_id` | `natural range 0 to 255` |  | Number of the block in the packet header |
+| `g_settings_words` | `positive` | `1` | Number of settings words, with the gain word |
+| `g_two_inputs` | `boolean` | `false` | The block has a second input |
+| `g_two_outputs` | `boolean` | `false` | The first output is a copy of the input, and the results go to the second one |
+| `g_buffered` | `boolean` | `false` | The core has memory of its own, see above |
+| `g_core_latency` | `positive` |  | Clocks from `o_valid` to `i_valid`, at most 40 |
+| `g_first_width` | `positive` | `c_data_width` | Bits of I and of Q for the first input of the core |
+| `g_second_width` | `positive` | `c_coefficient_width` | The same for the second input |
+| `g_result_width` | `positive` | `c_data_width` | Bits of I and of Q of a result |
+| `g_result_headroom` | `natural` | `0` | Bits at the top of a result that are above full scale, for a core whose results can be larger than its inputs |
+
+## Inputs and outputs
+
+| Name | Direction | Type | Description |
+| --- | --- | --- | --- |
+| `i_clk` | in | `std_logic` | Clock |
+| `i_reset` | in | `std_logic` | Synchronous reset, active high |
+| `i_in_1` | in | `t_stream` | First input stream. Its header has the settings |
+| `o_in_1_ready` | out | `std_logic` | Its ready |
+| `i_in_2` | in | `t_stream` | Second input stream |
+| `o_in_2_ready` | out | `std_logic` | Its ready |
+| `o_out_1` | out | `t_stream` | First output stream |
+| `i_out_1_ready` | in | `std_logic` | Its ready |
+| `o_out_2` | out | `t_stream` | Second output stream |
+| `i_out_2_ready` | in | `std_logic` | Its ready |
+| `o_settings` | out | `t_word_array(0 to g_settings_words-1)` | To the core: its settings. Word 0 is the gain word |
+| `i_settings_ok` | in | `std_logic` | From the core: it can work with these settings |
+| `o_active` | out | `std_logic` | To the core: high from `o_start` to the last result |
+| `o_start` | out | `std_logic` | To the core: a packet starts. One clock |
+| `o_valid` | out | `std_logic` | To the core: there is a sample |
+| `o_last` | out | `std_logic` | To the core: it is the last one of the packet |
+| `o_first_i` | out | `signed(g_first_width-1 downto 0)` | To the core: first input, I |
+| `o_first_q` | out | `signed(g_first_width-1 downto 0)` | To the core: first input, Q |
+| `o_second_i` | out | `signed(g_second_width-1 downto 0)` | To the core: second input, I |
+| `o_second_q` | out | `signed(g_second_width-1 downto 0)` | To the core: second input, Q |
+| `i_ready` | in | `std_logic` | From the core: it can take samples. Only for `g_buffered` |
+| `o_room` | out | `std_logic` | To the core: there is room for results. Only for `g_buffered` |
+| `i_valid` | in | `std_logic` | From the core: there is a result |
+| `i_last` | in | `std_logic` | From the core: it is the last one of the packet |
+| `i_result_i` | in | `signed(g_result_width-1 downto 0)` | From the core: result, I |
+| `i_result_q` | in | `signed(g_result_width-1 downto 0)` | From the core: result, Q |
+| `i_saturated` | in | `std_logic` | From the core: this result is saturated |
+
+## Known issues
+
+- **One packet at a time.** The next packet comes in only when the last result of the one before is in the output FIFO.
+  So between two packets a block is idle for its latency. That is 22 clocks for the NCO and the multiplier, but two
+  frames for the [FFT](../../pkt_fft/docs/pkt_fft_1_0.md#known-issues).
+- The flags come with the last word. The samples before it have left by then.
+- The header of the second input is thrown away. If two packets meet in a block, only the settings in the first
+  one count.
+- `g_buffered` and `g_two_outputs` cannot be used together.
+
+## Test
+
+It has no testbench of its own. The tests of all processing blocks run through it.

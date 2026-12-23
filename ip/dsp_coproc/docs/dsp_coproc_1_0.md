@@ -1,0 +1,96 @@
+<!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
+# dsp_coproc
+
+The coprocessor: the DMA, the router and all processing blocks. Software sends packets from memory, each one goes through
+the blocks that its header lists, and the result comes back to memory.
+
+## Block diagram
+
+```mermaid
+flowchart LR
+  mem(["m_axi<br/>memory"]) <--> dma["axi_sgdma<br/>DMA"]
+  dma <--> router["pkt_router"]
+  router <--> coeff["8: pkt_coeff_memory"]
+  router <--> mult["9: pkt_complex_mult"]
+  router <--> fft0["10: pkt_fft"]
+  router <--> fft1["11: pkt_fft"]
+  router <--> nco["12: pkt_nco"]
+  axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
+  decoder --> dma
+  decoder --> coeff
+  dma --> irq(["o_irq"])
+```
+
+The numbers are those that packet headers use. The router connects them to a chain for each packet. The correlator:
+
+```mermaid
+flowchart LR
+  a["DMA"] --> b["10: FFT"] --> c["8: coefficient<br/>memory"]
+  c -- "samples" --> d["9: multiplier"]
+  c -- "coefficients" --> d
+  d --> e["11: inverse FFT"] --> f["0: DMA"]
+```
+
+## Blocks and registers
+
+Both stay the same when a DMA channel or a block is added.
+
+| Block number | Block | Registers |
+| --- | --- | --- |
+| 0 to 7 | [DMA](../../axi_sgdma/docs/axi_sgdma_1_0.md) channels to software, as many as there are | from 0x0000 |
+| 8 | [Coefficient memory](../../pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | from 0x1000 |
+| 9 | [Complex multiplier](../../pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | none |
+| 10, 11 | [FFT](../../pkt_fft/docs/pkt_fft_1_0.md), each of them forward or inverse | none |
+| 12 | [NCO](../../pkt_nco/docs/pkt_nco_1_0.md) | none |
+
+## Adding a block
+
+1. Write its core and put a [pkt_shell](../../pkt_shell/docs/pkt_shell_1_0.md) around it.
+2. Give it the next block number, and its router ports in `f_blocks`.
+3. Give it a window of the decoder if it has registers.
+4. Add it to `blocks_1_0.py`, and its arithmetic to `model_1_0.py`.
+
+## Generics
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `g_num_from_software` | `positive range 1 to 8` | `2` | DMA channels from software |
+| `g_num_to_software` | `positive range 1 to 8` | `1` | DMA channels to software |
+| `g_coeff_sets` | `positive` | `4` | Sets in the coefficient memory |
+| `g_coeff_set_log2` | `positive` | `13` | A set has 2\*\*g_coeff_set_log2 coefficients |
+| `g_fft_max_log2` | `positive` | `13` | The largest FFT has 2\*\*g_fft_max_log2 points |
+
+## Inputs and outputs
+
+| Name | Direction | Type | Description |
+| --- | --- | --- | --- |
+| `i_clk` | in | `std_logic` | The one clock of the design, 250 MHz. Both AXI ports use it |
+| `i_reset` | in | `std_logic` | Synchronous reset, active high. See the known issues |
+| `o_irq` | out | `std_logic` | Interrupt, active high, as long as an enabled event is pending |
+| `s_axil_*` | bus | | Registers, AXI4-Lite slave with 16 bit addresses and 32 bit data |
+| `m_axi_aw*` | bus | | Memory, AXI4 master, write address: 40 bits, INCR bursts of up to 16 beats |
+| `m_axi_w*` | bus | | Memory, write data: 128 bits |
+| `m_axi_b*` | bus | | Memory, write response |
+| `m_axi_ar*` | bus | | Memory, read address |
+| `m_axi_r*` | bus | | Memory, read data: 128 bits |
+
+## Known issues
+
+- **It has not run on a board yet**, only in simulation.
+- **Software cannot reset it.** If a route hangs, see [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues), only `i_reset`
+  helps. The board design has to give software a way to set it.
+- **Reset only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
+- There is one NCO, one multiplier and one coefficient memory. So only one correlator or one down converter can run at a time.
+- The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
+
+The documents of the blocks have their own lists.
+
+## Size
+
+Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 25,850 LUTs (22 %),
+29,863 registers (13 %), 24.5 of 144 block RAMs, 22 of 64 UltraRAMs and 65 of 1,248 DSPs, with 0.41 ns to spare.
+
+## Test
+
+`python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model. The tests `lfm_*` run the
+[correlator at full size](../../../docs/requirements.md#9-the-correlator).

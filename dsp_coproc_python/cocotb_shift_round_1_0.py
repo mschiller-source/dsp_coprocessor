@@ -6,10 +6,11 @@ from fractions import Fraction
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.coco_timing_1_0 import Timing
 from dsp_coproc_python.model_1_0 import shift_round
 
 set_top_level("shift_round_1_0", "entity", "dsp_coproc")
@@ -71,4 +72,32 @@ async def every_shift(dut):
     assert saturated or shift >= in_width - out_width
 
 
+async def record_timing(dut):
+    """Records docs/shift_round_timing.json: divide by 2, then multiply by 2"""
+    Clock(dut.i_clk, CLOCK_NS, unit="ns").start()
+    #         i_shift, i_data
+    clocks = [(1, None), (1, 10), (1, 11), (1, 13), (-1, None), (-1, 50), (-1, 100)]
+    known = [False] * LATENCY  # for each number on its way: whether it is one of these
+    dut.i_data.value = 0
+    dut.i_shift.value = 1
+    await ClockCycles(dut.i_clk, 10)
+    now = {"i_data": None}
+    wave = Timing(dut.i_clk, {
+        "i_shift": lambda: str(dut.i_shift.value.to_signed()),
+        "i_data": lambda: now["i_data"],
+        " ": None,
+        "o_data": lambda: str(dut.o_data.value.to_signed()) if known[0] else None,
+        "o_saturated": lambda: int(dut.o_saturated.value) if known[0] else None})
+    while wave.clocks < 12:
+        await RisingEdge(dut.i_clk)
+        shift, data = clocks[wave.clocks] if wave.clocks < len(clocks) else (-1, None)
+        known.append(now["i_data"] is not None)
+        known.pop(0)
+        dut.i_shift.value = shift
+        dut.i_data.value = data or 0
+        now["i_data"] = None if data is None else str(data)
+    wave.finish("shift_round", "shift_round_timing", "8 bits to 8 bits: i_data / 2, then i_data * 2")
+
+
 parameterize_test(every_shift, "all_shifts")
+parameterize_test(record_timing, "timing")

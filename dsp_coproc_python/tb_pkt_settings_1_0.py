@@ -5,6 +5,6 @@ BLOCK_ID = 37
 
 
 def setup(library) -> None:
-    testbench = library.test_bench("pkt_settings_1_0")
-    for words in (1, 3, 20):
-        testbench.add_config(name=f"words_{words}", generics=dict(g_block_id=BLOCK_ID, g_settings_words=words))
+    for test in library.test_bench("pkt_settings_1_0").get_tests():
+        for words in (3,) if test.name.split(".")[-1] == "timing" else (1, 3, 20):
+            test.add_config(name=f"words_{words}", generics=dict(g_block_id=BLOCK_ID, g_settings_words=words))

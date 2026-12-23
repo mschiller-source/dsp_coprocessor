@@ -24,6 +24,8 @@ cli = VUnitCLI()
 cli.parser.add_argument("--long", action="store_true", help="also run the long variants of testbenches")
 cli.parser.add_argument("--known-failures", action="store_true",
                         help="also run the tests that show a known, open problem of a design")
+cli.parser.add_argument("--update-timing", action="store_true",
+                        help='with "*.timing": write the timing diagrams of the documentation and do not compare them')
 args = cli.parse_args()
 args.without_attributes = list(args.without_attributes or [])
 if not args.known_failures:
@@ -32,6 +34,7 @@ if not args.long:
     args.without_attributes.append(".long_only")
 # The cocotb tests run in the simulator and cannot see the options
 os.environ["DSP_COPROC_LONG_TESTS"] = "1" if args.long else "0"
+os.environ["DSP_COPROC_UPDATE_TIMING"] = "1" if args.update_timing else "0"
 
 vu = VCST.from_args(args=args)
 lib = vu.add_library("dsp_coproc")

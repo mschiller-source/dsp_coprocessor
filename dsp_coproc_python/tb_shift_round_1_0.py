@@ -13,8 +13,8 @@ CONFIGS = ((32, 27, 5, True),    # input, data
 
 
 def setup(library) -> None:
-    testbench = library.test_bench("shift_round_1_0")
-    for in_width, out_width, base_shift, variable in CONFIGS:
-        name = f"{in_width}_to_{out_width}_by_{base_shift}{'_variable' if variable else ''}".replace("-", "minus_")
-        testbench.add_config(name=name, generics=dict(g_in_width=in_width, g_out_width=out_width,
-                                                      g_base_shift=base_shift, g_variable=variable))
+    for test in library.test_bench("shift_round_1_0").get_tests():
+        for in_width, out_width, base_shift, variable in CONFIGS[-1:] if test.name.split(".")[-1] == "timing" else CONFIGS:
+            name = f"{in_width}_to_{out_width}_by_{base_shift}{'_variable' if variable else ''}".replace("-", "minus_")
+            test.add_config(name=name, generics=dict(g_in_width=in_width, g_out_width=out_width,
+                                                     g_base_shift=base_shift, g_variable=variable))

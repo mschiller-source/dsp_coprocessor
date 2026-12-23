@@ -5,11 +5,13 @@
 - Do not add code under any other licence without asking first. Code under another BSD licence keeps its
   own notice, and its licence text goes in `licenses/`.
 - FPGA code is VHDL-2008, without vendor IP.
-- Every block comes with a testbench. Before opening a merge request, run what CI runs:
+- Every block comes with a testbench and a document, see "Documenting a block" in the [README](README.md). Before opening a merge request, run what CI runs:
 
 ```
 ruff check .
 python scripts/check_testbenches.py
+python scripts/check_docs.py
+python scripts/generate_timing.py --check
 VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)
 ```
 

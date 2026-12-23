@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """pkt_nco against model_1_0, bit for bit, and the model against exact sines"""
 import numpy as np
+from cocotb.triggers import ClockCycles
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.blocks_1_0 import TURN, Nco, nco_hop
 from dsp_coproc_python.coco_block_bench_1_0 import (ERROR, SATURATED, BlockBench, StreamPacket, header_with,
                                                     random_bad_gain, random_gain, random_samples)
 from dsp_coproc_python.coco_helpers_1_0 import output_file_path, parameterize_test
+from dsp_coproc_python.coco_timing_1_0 import Timing, bit
 from dsp_coproc_python.model_1_0 import Stream, nco, nco_phases, nco_sincos
-from dsp_coproc_python.packet_1_0 import Gain
+from dsp_coproc_python.packet_1_0 import Gain, PacketHeader
 from dsp_coproc_python.spectrum_1_0 import noise, sfdr, spectrum
 from dsp_coproc_python.tb_pkt_nco_1_0 import BLOCK_ID
 
@@ -157,6 +159,58 @@ async def spurs(dut):
     assert least > 102
 
 
+async def record_timing(dut):
+    """Records docs/pkt_nco_timing.json, and docs/pkt_shell_timing.json with the signals between shell and core"""
+    bench = await Bench(dut).start()
+    shell = dut.dut.shell
+
+    def stream(prefix):
+        """The lines of a stream: header words, then samples by their number"""
+        valid, ready = (bit(getattr(dut, f"{prefix}_{name}")) for name in ("tvalid", "tready"))
+        last = bit(getattr(dut, f"{prefix}_tlast"), when=valid)
+        header = bit(getattr(dut, f"{prefix}_tuser"), 0)
+        count = [0]
+
+        def word():
+            if valid() != 1:
+                return None
+            if header() == 1:
+                return "header"
+            count[0] += ready()
+            return f"D{count[0] - ready()}"
+        return {f"{prefix}_tvalid": valid, f"{prefix}_tdata": word, f"{prefix}_tlast": last, f"{prefix}_tready": ready}
+
+    def numbered(valid, name):
+        """A bus that has a new value in each clock with valid"""
+        count = [0]
+
+        def value():
+            if valid() != 1:
+                return None
+            count[0] += 1
+            return f"{name}{count[0] - 1}"
+        return value
+
+    start, active, valid = (bit(getattr(shell, f"o_{name}")) for name in ("start", "active", "valid"))
+    result_valid = bit(shell.i_valid)
+    last, result_last = bit(shell.o_last, when=valid), bit(shell.i_last, when=result_valid)
+    waves = [Timing(dut.i_clk, {**stream("s1_axis"), " ": None, **stream("m1_axis"), "  ": None, **stream("m2_axis")}),
+             Timing(dut.i_clk, {
+                 **{name.replace("s1_axis_t", "i_in_1."): line for name, line in stream("s1_axis").items()}, " ": None,
+                 "o_start": start, "o_active": active, "o_valid": valid, "o_first_i, _q": numbered(valid, "S"),
+                 "o_last": last, "  ": None,
+                 "i_valid": result_valid, "i_result_i, _q": numbered(result_valid, "R"), "i_last": result_last, "   ": None,
+                 **{name.replace("m2_axis_t", "o_out_2."): line for name, line in stream("m2_axis").items()}})]
+    header = PacketHeader(hops=[nco_hop(Nco(1))]).to_words()
+    header = [word if at != 8 else word & ~0xFF | BLOCK_ID for at, word in enumerate(header)]
+    bench.send(StreamPacket(header, zeros(4)))
+    await ClockCycles(dut.i_clk, 46)
+    for wave, block, cuts, title in zip(waves, ("pkt_nco", "pkt_shell"), ([(3, 13), (26, 36)], [(3, 13)]), (
+            "A packet of 4 samples through the NCO. Both outputs have the same samples, but not at the same time",
+            "The shell around the NCO, a core with a latency of 8 clocks")):
+        wave.finish(block, f"{block}_timing", title, cuts)
+
+
 parameterize_test(random_packets, "no_stalls", 0, 0)
 parameterize_test(random_packets, "slow_source", 0.5, 0.1)
 parameterize_test(random_packets, "slow_sinks", 0.1, 0.6)
@@ -165,3 +219,4 @@ parameterize_test(whole_circle, "every_table_entry")
 parameterize_test(full_rate, "one_sample_per_clock")
 parameterize_test(one_output_waits, "one_output_stops")
 parameterize_test(spurs, "tone_quality")
+parameterize_test(record_timing, "timing")

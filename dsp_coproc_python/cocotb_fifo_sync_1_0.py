@@ -5,10 +5,11 @@ import random
 from collections import deque
 
 import cocotb
-from cocotb.triggers import FallingEdge
+from cocotb.triggers import FallingEdge, RisingEdge
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test, start_clock_and_reset
+from dsp_coproc_python.coco_timing_1_0 import Timing, bit, label
 
 set_top_level("fifo_sync_1_0", "entity", "dsp_coproc")
 
@@ -93,7 +94,36 @@ async def reset_empties(dut):
         await bench.clock(bench.rng.random() < 0.5, bench.rng.random() < 0.5)
 
 
+async def record_timing(dut):
+    """Records docs/fifo_sync_timing.json: from empty to full and back to empty"""
+    dut.i_valid.value = 0
+    dut.i_ready.value = 0
+    dut.i_data.value = 0
+    await start_clock_and_reset(dut)
+    wave = Timing(dut.i_clk, {
+        "i_valid": bit(dut.i_valid),
+        "i_data": label(dut.i_data, lambda value: f"D{value.to_unsigned()}", bit(dut.i_valid)),
+        "o_ready (not full)": bit(dut.o_ready),
+        " ": None,
+        "o_valid (not empty)": bit(dut.o_valid),
+        "o_data": label(dut.o_data, lambda value: f"D{value.to_unsigned()}", bit(dut.o_valid)),
+        "i_ready": bit(dut.i_ready),
+        "  ": None,
+        "o_count": label(dut.o_count, lambda value: str(value.to_unsigned()))})
+    word, words = 0, 6
+    while wave.clocks < 19:
+        await FallingEdge(dut.i_clk)
+        accepted = dut.i_valid.value == 1 and dut.o_ready.value == 1
+        await RisingEdge(dut.i_clk)
+        word += accepted
+        dut.i_valid.value = int(word < words)
+        dut.i_data.value = word
+        dut.i_ready.value = int(wave.clocks >= 9)
+    wave.finish("fifo_sync", "fifo_sync_timing", "Filling and emptying a FIFO with g_depth_log2 = 2: 4 words and one more")
+
+
 for name, probabilities in {"balanced": (0.5, 0.5), "mostly_full": (0.9, 0.3), "mostly_empty": (0.3, 0.9)}.items():
     parameterize_test(random_traffic, name, *probabilities)
 parameterize_test(capacity_and_rate, "capacity_and_full_rate")
 parameterize_test(reset_empties, "reset")
+parameterize_test(record_timing, "timing")

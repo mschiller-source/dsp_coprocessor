@@ -1,0 +1,14 @@
+{"head": {"text": "Filling and emptying a FIFO with g_depth_log2 = 2: 4 words and one more"},
+ "clocks": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+ "signal": [
+  {"name": "i_clk", "wave": "p.................."},
+  {"name": "i_valid", "wave": "01.........0......."},
+  {"name": "i_data", "wave": "x======....x.......", "data": ["D0", "D1", "D2", "D3", "D4", "D5"]},
+  {"name": "o_ready (not full)", "wave": "1.....0...1........"},
+  {},
+  {"name": "o_valid (not empty)", "wave": "0..1...........0..."},
+  {"name": "o_data", "wave": "x..=......=====x...", "data": ["D0", "D1", "D2", "D3", "D4", "D5"]},
+  {"name": "i_ready", "wave": "0........1........."},
+  {},
+  {"name": "o_count", "wave": "=.=====...=.====...", "data": ["0", "1", "2", "3", "4", "5", "4", "3", "2", "1", "0"]}
+ ]}

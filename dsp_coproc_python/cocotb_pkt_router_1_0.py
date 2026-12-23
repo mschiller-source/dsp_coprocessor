@@ -13,6 +13,7 @@ from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSink, AxiStream
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test, random_pauses, start_clock_and_reset
+from dsp_coproc_python.coco_timing_1_0 import Timing, bit
 from dsp_coproc_python.packet_1_0 import COMMON_WORDS, Destination, Hop, PacketHeader, connect_in_order
 
 set_top_level("pkt_router_cocotb_1_0", "entity", "dsp_coproc")
@@ -434,6 +435,37 @@ async def next_packet_waits(dut, with_partner):
         await bench.finish()
 
 
+async def record_timing(dut):
+    """Records docs/pkt_router_timing.json: two packets from different streams to the same block"""
+    bench = await Bench(dut).start()
+    for model in bench.sources + bench.sinks:
+        model.clear_pause_generator()
+
+    def stream(prefix):
+        valid, ready = (bit(getattr(dut, f"{prefix}_axis_{name}")) for name in ("tvalid", "tready"))
+        last = bit(getattr(dut, f"{prefix}_axis_tlast"), when=valid)
+        data, user = getattr(dut, f"{prefix}_axis_tdata"), bit(getattr(dut, f"{prefix}_axis_tuser"), 0)
+
+        def word():
+            if valid() != 1:
+                return None
+            return "header" if user() == 1 else chr(data.value.to_unsigned())
+        return {f"{prefix}_axis_tvalid": valid, f"{prefix}_axis_tdata": word, f"{prefix}_axis_tlast": last,
+                f"{prefix}_axis_tready": ready}
+
+    wave = Timing(dut.i_clk, {**stream("s0"), "o_waiting(0)": bit(dut.o_waiting, 0), " ": None,
+                              **stream("s1"), "o_waiting(1)": bit(dut.o_waiting, 1), "  ": None,
+                              **stream("m0")})
+    for tag, samples in enumerate(("ABC", "XYZ")):
+        packet = Packet.make(PacketHeader(hops=[Hop(0)], tag=tag), [ord(sample) for sample in samples])
+        bench.expected[0, tag] = packet
+        bench.sources[tag].send_nowait(packet.frame())
+        await ClockCycles(dut.i_clk, 3)
+    await ClockCycles(dut.i_clk, 49)
+    wave.finish("pkt_router", "pkt_router_timing", "Two packets for the same block. The second one waits until the first one has left",
+                cuts=[(5, 8), (14, 20), (28, 31), (41, 45)])
+
+
 for name, pauses in {"no_stalls": (0, 0), "slow_input": (0.6, 0.1), "slow_output": (0.1, 0.6),
                      "both_stall": (0.4, 0.4)}.items():
     parameterize_test(random_routes, f"random_routes_{name}", *pauses)
@@ -447,3 +479,4 @@ parameterize_test(next_packet_waits, "end_of_packet_stuck_with_partner", True)
 parameterize_test(ends_in_settings, "packet_ends_in_settings")
 parameterize_test(cancel, "cancel_waiting_packet")
 parameterize_test(not_partners, "different_routes_do_not_meet")
+parameterize_test(record_timing, "timing")

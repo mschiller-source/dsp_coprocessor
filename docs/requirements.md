@@ -37,6 +37,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D22 | Packet header | The layout of section 4 |
 | D23 | Editor | The repository has the project file of the VHDL LS extension, kept up to date with the library |
 | D24 | NCO | 48-bit tuning word and starting phase, programmable phase dither, at least 18-bit I and Q from one quarter-sine table in a dual-port RAM. SFDR of at least 80 dB, preferably more than 100 dB |
+| D25 | Documents | Every block has one in its `docs` folder, with a description, a block diagram, inputs and outputs, and known issues. A timing diagram where the timing is tricky |
 
 ## 3. Overview (proposed)
 
@@ -164,7 +165,7 @@ ADC, stalling loses nothing.
 
 ## 6. Routes (proposed)
 
-A long packet occupies every block on its route at once. This has two consequences:
+A long packet occupies every block on its route at once. This has three consequences:
 
 1. **A route cannot use the same block twice.** The front of the packet would wait for a block that
    the rest of the same packet still occupies. The correlator therefore has two FFT instances.
@@ -175,6 +176,7 @@ A long packet occupies every block on its route at once. This has two consequenc
    to the multiplier directly and the other through an FFT, the multiplier waits for the FFT, the direct
    path fills up, the NCO stops, and the FFT never gets the rest of its frame. Both outputs going
    straight to the same block is always safe, and so is each going somewhere that never meets the other.
+   Nothing rejects such a route yet, and only a reset ends the hang.
 
 Packets with no block in common run at the same time. Software can abort one route without disturbing
 the others.
@@ -182,64 +184,41 @@ the others.
 Two packets from software can also meet in one block, one on each input. Both then have the same tag and
 the same list of hops, each with its own entry, and they start only when both are there.
 
-How the route controller of `pkt_router` works, beyond that:
-
-- **Block numbers** are positions in a table that the design gives the router. Block n is DMA channel n
-  to software; the processing blocks come after those.
-- **Bad packets** are dropped before they reach a block, up to their TLAST: a header this version does
-  not understand, a packet that ends inside its header, an unknown block, or a route that is not possible.
-  The channel's registers count them and give the reason of the last one.
-- **No starvation:** the first packet that has to wait for a block claims all the blocks it needs. Nothing
-  else can start on those until it did.
-- **Two packets that meet** must come on two different DMA channels. If there are several such pairs, all
-  channels must have them in the same order; otherwise each waits for the other's partner. Stopping one of
-  the channels resolves that.
-- Between two packets a block is idle while the route of the next one is checked and connected: roughly
-  30 clocks, and 8 more for each block on it (counted from the design, not measured). This does not
-  matter for long packets.
+How the route controller does this, how long it takes and why it drops a packet is in the document of
+[pkt_router](../ip/pkt_router/docs/pkt_router_1_0.md).
 
 ## 7. What all blocks share
 
 A common shell, `pkt_shell`, around each block sends the header on, picks out the settings of this
 block, handles stalls and flags, and adds gain control. The block inside sees only samples and settings.
 
-The first settings word of such a block is its gain word:
-
-| Bits | Field | Effect |
-| --- | --- | --- |
-| 7:0 | input shift | First input times 2^-shift, then rounded to the width the block works at |
-| 15:8 | second input shift | The same for the second input |
-| 23:16 | output shift | Result times 2^-shift, then rounded to 32 bits |
-| 49:32 | output gain | Result times gain / 65536, before the output shift: -2 to almost 2 |
-
-- Shifts are -16 to 15; a negative one makes the samples larger. All of them round to the nearest, to
-  even in the middle, and saturate. Saturation anywhere sets the flag at the end of the packet.
-- With shifts of 0 and a gain of 65536 full scale stays full scale.
+- The first settings word of such a block is its [gain word](../ip/pkt_shell/docs/pkt_shell_1_0.md#the-gain-word):
+  shifts at the inputs, and gain and shift at the output. All of them round to even and saturate.
 - Up to 27-bit data with 18-bit coefficients fits one DSP48E2 per real multiplication, so blocks work
   with 27-bit data and 18-bit coefficients.
 - The first output of a block with two outputs is the input bit for bit: no shift, gain or rounding.
-  Its output gain and shift apply to the generated stream on the second output. That stream has its 18
-  bits at the top of the 32, where the multiplier takes them from without loss.
 - A packet whose settings for a block are missing, of another length or not allowed is not processed. Its
   header goes on, followed by one empty word with the error flag, so software hears about it.
 - Two inputs of different length are cut to the shorter one, with the error flag.
 
 ## 8. Blocks
 
-| Block | Needed for | Notes |
+The document of each block has its settings, inputs and outputs, timing, known issues and size.
+
+| Block | Needed for | What it has to do |
 | --- | --- | --- |
-| Scatter gather DMA | correlator | `axi_sgdma`, see below |
-| Router and route controller | correlator | `pkt_router`, sections 3 and 6 |
-| Block shell with gain control | correlator | `pkt_shell`, section 7 |
-| FFT | correlator | `pkt_fft`, two of them, each forward or inverse. One input, one output, see below |
-| Complex multiplier | correlator | `pkt_complex_mult`. Two inputs, sample by sample. The second is rounded to 18 bits. The product has one bit to spare inside, so a sum up to twice full scale can be brought back with the output shift |
-| Coefficient memory | correlator | `pkt_coeff_memory`. One input, two outputs, see below |
-| NCO | down converter | `pkt_nco`. One input, two outputs, see below |
+| [axi_sgdma](../ip/axi_sgdma/docs/axi_sgdma_1_0.md) | correlator | Scatter gather DMA with 1 to 8 channels each way, set by generics. One 128-bit AXI master with 40-bit addresses. A stalled channel does not hold up another, and without buffers a packet waits |
+| [pkt_router](../ip/pkt_router/docs/pkt_router_1_0.md) | correlator | Router and route controller, sections 3 and 6 |
+| [pkt_shell](../ip/pkt_shell/docs/pkt_shell_1_0.md) | correlator | Block shell with gain control, section 7 |
+| [pkt_fft](../ip/pkt_fft/docs/pkt_fft_1_0.md) | correlator | 8 to 8192 points, one sample per clock. Size, direction, a shift behind each stage, output order and overlap/save can change with each packet. Two of them, each forward or inverse |
+| [pkt_complex_mult](../ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | correlator | Multiplies two inputs, sample by sample. The second is rounded to 18 bits |
+| [pkt_coeff_memory](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | correlator | 4 sets of 8192 coefficients of 18+18 bits (generics). The header chooses the set and the block length after which it repeats. Software cannot write a set that a packet is using |
+| [pkt_nco](../ip/pkt_nco/docs/pkt_nco_1_0.md) | down converter | 48-bit phase step and starting phase, programmable dither, 18+18 bits, spurs at least 80 dB down and preferably 100 dB. Every packet starts at the phase in its header |
 | Decimating FIR | down converter | Real 18-bit coefficients, the same for I and Q, loaded over AXI-Lite. The delay line starts with zeros in each packet, so the first output samples, until it has filled, are wrong. They are not removed. Sizes to be agreed before its design starts |
 | Arbitrary resampler | later | Sizes to be agreed |
 | CFAR detector | later | Detections as a packet to a DMA channel |
 
-All of them come together in `dsp_coproc`. The numbers that packet headers use for the blocks, and the
+All of them come together in [dsp_coproc](../ip/dsp_coproc/docs/dsp_coproc_1_0.md). The numbers that packet headers use for the blocks, and the
 registers, stay where they are when a DMA channel or a block is added:
 
 | Block number | Block | Registers |
@@ -249,91 +228,6 @@ registers, stay where they are when a DMA channel or a block is added:
 | 9 | Complex multiplier | none |
 | 10, 11 | FFT | none |
 | 12 | NCO | none |
-
-The **DMA** has 1 to 8 channels each way, set by generics, with one 128-bit AXI master and 40-bit
-addresses. Its registers are described in [ip/axi_sgdma/docs](../ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md).
-
-- Each channel has a ring of descriptors in DDR. A descriptor is 32 bytes: buffer address; length and
-  flags; status, written by the hardware; one word for software.
-- From software, buffers start at a multiple of 16 bytes and are a multiple of 16 long; the last one of a
-  packet can be any multiple of 4. The header can have a buffer of its own if it is a multiple of 16
-  bytes long, for which `to_bytes(align=16)` adds an unused word if needed.
-- To software, buffers start at and are a multiple of 256 bytes, and every packet starts in a new one. The
-  status tells the bytes, start and end of packet, saturation and error. It is written only when all of the
-  data is in memory.
-- A burst is requested only when its channel has room for all of it, or has all of its data. A channel that
-  is stalled cannot hold up another, and without buffers a packet waits; nothing is lost.
-- Samples of 16+16 bits go to the top of the 32+32 on the way in. On the way out they are rounded to even
-  and saturated, and saturation sets the flag.
-- Clearing a channel's enable bit stops it at once, also in the middle of a packet. The packet then ends
-  with the error flag, so that the blocks on its route become free. To lose nothing, wait for the `busy`
-  bit first. Bus errors and descriptors that are not allowed stop the channel in the same way.
-
-The **FFT** takes 8 to 8192 points, one sample per clock, in frames that follow each other. Every packet can
-have another size and direction. Its settings, in the two words after the gain word:
-
-| Word | Bits | Field |
-| --- | --- | --- |
-| 1 | 7:0 | Size as a power of 2: 3 to 13 |
-| 1 | 8 | Inverse transform |
-| 1 | 9 | The output starts at the most negative frequency instead of 0 |
-| 1 | 10 | The input starts at the most negative frequency instead of 0, for an inverse transform |
-| 1 | 31:16 | Overlap: each frame starts with this many samples of the one before. Up to 4096, and less than the size |
-| 1 | 47:32 | First output of each frame that is sent |
-| 1 | 63:48 | Number of outputs of each frame that are sent |
-| 2 | 25:0 | Right shift behind each stage, 2 bits each: 0 to 3. Bits 1:0 are for the last stage, bits 25:24 for the first one of 8192 points |
-
-- **Width:** 27-bit data and 18-bit twiddle factors, one DSP48E2 for each real multiplication. In the fixed
-  point model of 8192 points the noise is 105 dB below the signal and the spurs of a tone are more than
-  110 dB below it. The twiddle factors set this limit; the data path alone would reach 133 dB.
-- **Scaling:** each stage can double the values. A shift of 1 in every stage cannot overflow, as long as no
-  sample has a magnitude above full scale, and gives 1/N of the sum. For signals like noise a shift in every
-  second stage keeps more bits. Every shift rounds to even and saturates, and saturation sets the flag.
-- **Stages:** 13 butterflies in pairs (radix 2^2) with 6 complex multipliers. A smaller size bypasses the first
-  ones. The inverse is the same transform with I and Q exchanged at both ends.
-- **Order:** the input is in normal order. A memory puts the output in normal order too.
-- **Ends of a packet:** the overlap of the first frame is zeros, and zeros fill up the last frame. The output
-  is always whole frames, so it can be longer than the input.
-- **Overlap/save** with a reference of L samples: overlap = L - 1 in the forward transform, and first output =
-  L - 1, number = N - L + 1 in the inverse one.
-- **Stalls:** the stages never stop. The last sample of a frame waits until there is memory for all of its
-  results. That memory holds 3 frames of 8192 points, which full speed needs; with 2 (a generic) it takes 2
-  UltraRAMs less, and frames of 8192 are 1 % slower.
-
-The **NCO** makes exp(2j * pi * phase) for each sample, with the cosine in I and the sine in Q, 18 bits each.
-Its settings, in the four words after the gain word, where 2^48 is a full turn:
-
-| Word | Bits | Field |
-| --- | --- | --- |
-| 1 | 47:0 | Phase step for each sample: frequency / sample rate * 2^48. Negative for a negative frequency |
-| 2 | 47:0 | Phase of the first sample |
-| 3 | 47:0 | What the phase step grows by with each sample, for a linear chirp. Can be negative |
-| 4 | 5:0 | Dither: 0 for none, or the number of random bits, 1 to 48, added to the phase of each sample |
-| 4 | 63:32 | Seed of the random numbers |
-
-- **Resolution:** 0.44 µHz at 125 MSPS.
-- **Start:** every packet starts at the phase in its header, and the phase only moves when a sample does. To
-  go on from the packet before, software works out the settings that follow: `Nco.after` in `blocks_1_0.py`.
-- **Table:** a quarter of a sine, 1024 values of 18 bits, in one RAMB18. Its two ports read the sine and the
-  cosine in the same clock. Each is the slope of the other, so 17 more bits of the phase correct both to the
-  first order, with 3 DSPs. Without that the same table would have spurs at -72 dB, and dither alone would
-  leave noise at -60 dB.
-- **SFDR:** no spur can be above -101.9 dB at any frequency, because no sample is further than that from the
-  exact one. The worst case found is 104.4 dB, at 1/8 of the sample rate. A frequency that does not repeat
-  after a few samples has about 130 dB.
-- **Dither** helps at the frequencies that do repeat. 29 bits are the best choice: the worst cases found go
-  from 104.4 dB to 111 dB or more, for 1 dB more noise. From 31 on each bit adds 6 dB of noise. The same seed
-  gives the same random numbers in every packet, so software that adds up packets should give each another one.
-
-![Spectrum of the simulated NCO](nco.png)
-
-Settings of the **coefficient memory**, in the word after the gain word: the set in bits 15:0, and the
-block length from 1 to the size of a set in bits 47:32. The
-first sample of a packet gets coefficient 0; after a block length of samples it starts again at 0.
-Generics give the number of sets (4) and the size of a set (8192). A coefficient is 18+18 bits, two to
-a 72-bit UltraRAM word, and software writes it in two AXI-Lite accesses, I and then Q. Software must not
-write a set that a packet is using; a status register shows which one is, and a write to it is refused
-and reported.
 
 ## 9. The correlator
 
@@ -407,6 +301,8 @@ bits would need all of one port, so 16+16 is the normal format in memory.
   `cocotbext-axi` has no latency. Ours has the 280 ns of the board's DDR, many bursts open at a time, and
   random stalls. It reports an error if the hardware touches memory that software has not given to it.
 - The tests use the driver that is meant for the board, `sgdma_1_0.py`.
+- Timing diagrams in the documents are recorded in simulation. A test fails if a block no longer does what its
+  diagram shows.
 
 ## 12. Licences
 

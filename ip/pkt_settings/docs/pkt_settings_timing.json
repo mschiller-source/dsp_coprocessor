@@ -1,0 +1,12 @@
+{"head": {"text": "A header with two blocks. This block is the second one and has 3 settings"},
+ "clocks": [0, 1, 2, 3, null, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+ "signal": [
+  {"name": "i_clk", "wave": "p...|..........."},
+  {"name": "s_axis_tvalid", "wave": "01..|.........0."},
+  {"name": "s_axis_tdata", "wave": "x===|=========x.", "data": ["start", "C1", "C2", "H0", "H1", "A0", "B0", "B1", "B2", "D0", "D1", "D2"]},
+  {"name": "s_axis_tuser(0)", "wave": "x1..|......0..x."},
+  {"name": "s_axis_tlast", "wave": "x0..|........1x."},
+  {},
+  {"name": "o_valid", "wave": "0...|......1..0."},
+  {"name": "o_settings", "wave": "x...|......=..x.", "data": ["B0 to B2"]}
+ ]}

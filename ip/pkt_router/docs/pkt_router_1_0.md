@@ -1,0 +1,105 @@
+<!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
+# pkt_router
+
+Sends each packet from software through the blocks that its header lists. Packets that have no block in common run at the
+same time. The [requirements](../../../docs/requirements.md#6-routes-proposed) say what a route can be.
+
+## Block diagram
+
+```mermaid
+flowchart LR
+  packets(["i_packets<br/>from the DMA"]) --> ingress["Header readers<br/>pkt_router_ingress<br/>one for each stream"]
+  ingress --> xbar["Crossbar<br/>axis_crossbar"]
+  xbar --> to(["o_to_blocks"])
+  to -.-> blocks[["Blocks<br/>not part of the router"]]
+  blocks -.-> from(["i_from_blocks"])
+  from --> xbar
+  ingress -- "hops, tag" --> control["Route controller<br/>pkt_router_control"]
+  control -- "start, reject" --> ingress
+  control -- "connect" --> xbar
+  xbar -- "busy" --> control
+```
+
+| Part | What it does |
+| --- | --- |
+| `pkt_router_ingress` | Holds a packet at its list of hops until the controller starts it. Throws bad packets away up to their `tlast` |
+| `pkt_router_control` | Looks at the waiting packets in turn, checks each route, and connects all of it when all of its blocks are free |
+| `axis_crossbar` | Connects any input to any output, all at full rate at the same time. A connection ends by itself after `tlast`. Has a skid buffer at each input and output |
+| `pkg_pkt_router` | The table of blocks and their ports, and the reasons for a drop |
+
+## How a packet starts
+
+- **All or nothing.** A packet gets all blocks of its route at once, so two packets can never each hold a block that the
+  other one needs.
+- **Block numbers** are positions in the table `g_blocks`.
+- **Bad packets** are dropped before they reach a block. `o_drop` tells the DMA, whose registers count them and keep the reason.
+- **No starvation:** the first packet that has to wait for a block claims all blocks it needs. Nothing else can
+  start on those until it did.
+- **Two packets can meet in one block**, one at each input. They need the same tag and the same list of hops, must come on
+  two different streams, and start together.
+
+| Reason | Meaning |
+| --- | --- |
+| 1 | Not a header this version understands |
+| 2 | The packet ended inside its header |
+| 3 | There is no block with this number |
+| 4 | The route is not possible |
+| 5 | Software stopped the channel while the packet waited |
+
+## Timing
+
+![Timing of two packets](pkt_router_timing.svg)
+
+Both packets go to block 0, a DMA channel to software.
+
+- **Start:** the first header is complete in clock 10 and leaves from clock 27 on: 17 clocks for a route of one block. A longer
+  route takes longer, because the controller looks at one hop after the other.
+- **Between two packets:** the last word of the first packet leaves in clock 38, the second header from clock 51 on. The block
+  is idle for 12 clocks.
+- **After the start** a word passes the router in two clocks, one in each skid buffer.
+
+## Generics
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `g_num_packets` | `positive` |  | Number of streams from software |
+| `g_blocks` | `t_block_ports_array` |  | For each block number the router ports of its inputs and outputs. -1 for one that it does not have |
+
+## Inputs and outputs
+
+| Name | Direction | Type | Description |
+| --- | --- | --- | --- |
+| `i_clk` | in | `std_logic` | Clock |
+| `i_reset` | in | `std_logic` | Synchronous reset, active high |
+| `i_packets` | in | `t_stream_array(0 to g_num_packets-1)` | Packets from software |
+| `o_packets_ready` | out | `std_logic_vector(0 to g_num_packets-1)` | Their ready |
+| `o_to_blocks` | out | `t_stream_array(0 to f_num_to_blocks(g_blocks)-1)` | To the inputs of the blocks |
+| `i_to_blocks_ready` | in | `std_logic_vector(0 to f_num_to_blocks(g_blocks)-1)` | Their ready |
+| `i_from_blocks` | in | `t_stream_array(0 to f_num_from_blocks(g_blocks)-1)` | From the outputs of the blocks |
+| `o_from_blocks_ready` | out | `std_logic_vector(0 to f_num_from_blocks(g_blocks)-1)` | Their ready |
+| `i_cancel` | in | `std_logic_vector(0 to g_num_packets-1)` | Drop the packet that waits on this stream. It has no effect on one that has started |
+| `o_waiting` | out | `std_logic_vector(0 to g_num_packets-1)` | A packet waits on this stream, for its blocks or for its partner |
+| `o_drop` | out | `std_logic_vector(0 to g_num_packets-1)` | A packet was dropped. One clock for each |
+| `o_drop_reason` | out | `t_drop_reason_array(0 to g_num_packets-1)` | Why, see above |
+
+A block must take each packet up to its `tlast`, and end each packet it sends with one `tlast`.
+
+## Known issues
+
+- **Two outputs that meet again behind different delays can hang.** Example: one output of the NCO goes straight to the
+  multiplier, the other one through an FFT first. The direct path fills up while the FFT waits for the rest of its frame. In
+  simulation this works with 32 points, because the FIFOs hold that much, and hangs with 64. Neither the router nor
+  `packet_1_0.py` rejects such a route. Stopping the DMA channel does not help, as its packet cannot move on.
+  Only a reset does.
+- **Packets that meet must have the same order on all streams.** With several such pairs in different orders each one
+  waits for the partner of the other, until software stops one of the channels.
+- A route cannot use a block twice. Such a packet is dropped with reason 4.
+- A packet that ends inside its settings has started already. It goes on, with the error flag.
+
+## Size
+
+3,322 LUTs and 3,173 registers for 2 streams from software and the 6 blocks of the routed `dsp_coproc`.
+
+## Test
+
+`python run.py "*pkt_router*"`: random routes against a Python model, bad routes, stalls, cancelling and fairness.

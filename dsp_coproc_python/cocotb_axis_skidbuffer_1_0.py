@@ -4,12 +4,13 @@
 import random
 
 import cocotb
-from cocotb.triggers import ClockCycles, FallingEdge, with_timeout
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
 from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSink, AxiStreamSource
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_helpers_1_0 import (CLOCK_NS, parameterize_test, random_pauses,
                                                 start_clock_and_reset)
+from dsp_coproc_python.coco_timing_1_0 import Timing, bit, label
 
 set_top_level("axis_skidbuffer_1_0", "entity", "dsp_coproc")
 
@@ -83,8 +84,38 @@ async def reset_empties(dut):
     assert list(frame.tdata) == [5, 6]
 
 
+async def record_timing(dut):
+    """Records docs/axis_skidbuffer_timing.json: the output stalls for three clocks"""
+    dut.s_axis_tvalid.value = 0
+    dut.s_axis_tdata.value = 0
+    dut.s_axis_tuser.value = 0
+    dut.s_axis_tlast.value = 0
+    dut.m_axis_tready.value = 1
+    await start_clock_and_reset(dut)
+    lines = {}
+    for prefix in ("s_axis", "m_axis"):
+        valid = bit(getattr(dut, f"{prefix}_tvalid"))
+        lines |= {f"{prefix}_tvalid": valid,
+                  f"{prefix}_tdata": label(getattr(dut, f"{prefix}_tdata"), lambda value: f"D{value.to_unsigned()}", valid),
+                  f"{prefix}_tready": bit(getattr(dut, f"{prefix}_tready")),
+                  " " * len(lines): None}
+    lines.popitem()
+    wave = Timing(dut.i_clk, lines)
+    beat = 0
+    while wave.clocks < 14:
+        await FallingEdge(dut.i_clk)
+        accepted = dut.s_axis_tvalid.value == 1 and dut.s_axis_tready.value == 1
+        await RisingEdge(dut.i_clk)
+        beat += accepted
+        dut.s_axis_tvalid.value = int(beat < 7)
+        dut.s_axis_tdata.value = beat
+        dut.m_axis_tready.value = int(not 4 <= wave.clocks <= 6)
+    wave.finish("axis_skidbuffer", "axis_skidbuffer_timing", "The output stalls for three clocks")
+
+
 for name, pauses in {"no_stalls": (0, 0), "slow_input": (0.7, 0.1), "slow_output": (0.1, 0.7),
                      "both_stall": (0.5, 0.5)}.items():
     parameterize_test(random_stalls, name, *pauses)
 parameterize_test(full_rate, "one_beat_per_clock")
 parameterize_test(reset_empties, "reset")
+parameterize_test(record_timing, "timing")

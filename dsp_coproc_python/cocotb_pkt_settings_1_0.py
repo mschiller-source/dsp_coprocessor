@@ -10,6 +10,7 @@ from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_helpers_1_0 import (parameterize_test, random_header, random_pauses,
                                                 start_clock_and_reset)
+from dsp_coproc_python.coco_timing_1_0 import Timing, bit, label
 from dsp_coproc_python.packet_1_0 import COMMON_WORDS, Hop, PacketHeader, connect_in_order
 from dsp_coproc_python.tb_pkt_settings_1_0 import BLOCK_ID
 
@@ -99,6 +100,37 @@ async def bad_packets(dut):
     await ClockCycles(dut.i_clk, 5)
 
 
+async def record_timing(dut):
+    """Records docs/pkt_settings_timing.json: a route of two blocks, the second one is this block"""
+    source = await make_bench(dut, random.Random(0), 0)
+    hops = connect_in_order([Hop(100, settings=(0xA0,)), Hop(BLOCK_ID, settings=(0xB0, 0xB1, 0xB2))])
+    words = PacketHeader(hops=hops).to_words()
+    names = dict(enumerate(["start"] + [f"C{k}" for k in range(1, COMMON_WORDS)] + ["H0", "H1", "A0", "B0", "B1", "B2"]))
+    names |= {len(words) + k: f"D{k}" for k in range(3)}
+    taken = [0]
+    valid = bit(dut.s_axis_tvalid)
+
+    def word():
+        if valid() != 1:
+            return None
+        taken[0] += 1  # nothing stalls
+        return names[taken[0] - 1]
+
+    wave = Timing(dut.i_clk, {
+        "s_axis_tvalid": valid,
+        "s_axis_tdata": word,
+        "s_axis_tuser(0)": bit(dut.s_axis_tuser, 0, valid),
+        "s_axis_tlast": bit(dut.s_axis_tlast, when=valid),
+        " ": None,
+        "o_valid": bit(dut.o_valid),
+        "o_settings": label(dut.o_settings, lambda value: "B0 to B2", bit(dut.o_valid))})
+    source.send_nowait(AxiStreamFrame(words + [1, 2, 3], tuser=[HEADER] * len(words) + [0] * 3))
+    await ClockCycles(dut.i_clk, 20)
+    wave.finish("pkt_settings", "pkt_settings_timing", "A header with two blocks. This block is the second one and has 3 settings",
+                cuts=[(4, 8)])
+
+
 parameterize_test(random_packets, "no_stalls", 0)
 parameterize_test(random_packets, "stalls", 0.4)
 parameterize_test(bad_packets, "unusable_packets")
+parameterize_test(record_timing, "timing")
