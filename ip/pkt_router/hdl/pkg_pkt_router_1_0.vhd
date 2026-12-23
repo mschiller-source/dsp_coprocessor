@@ -28,6 +28,8 @@ package pkg_pkt_router_1_0 is
   end record;
   -- The index is the number of the block in the packet header, counted from 0
   type t_block_ports_array is array (natural range <>) of t_block_ports;
+  -- For a number that no block has
+  constant c_no_block : t_block_ports := (c_no_port, c_no_port, c_no_port, c_no_port);
 
   -- How many router ports the blocks need, at least 1 so that there is always an array
   function f_num_to_blocks(blocks : t_block_ports_array) return positive;

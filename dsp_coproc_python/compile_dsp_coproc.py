@@ -8,10 +8,15 @@ SOURCES = [
     "ip/axis_skidbuffer/hdl/*.vhd",
     "ip/fifo_sync/hdl/*.vhd",
     "ip/pkt_settings/hdl/*.vhd",
+    "ip/shift_round/hdl/*.vhd",
+    "ip/pkt_shell/hdl/*.vhd",
     "ip/pkt_router/hdl/*.vhd",
     "ip/axil_decoder/hdl/*.vhd",
     "ip/axi_sgdma/hdl/*.vhd",
     "ip/dsp_coproc_loopback/hdl/*.vhd",
+    "ip/pkt_complex_mult/hdl/*.vhd",
+    "ip/pkt_coeff_memory/hdl/*.vhd",
+    "ip/dsp_coproc/hdl/*.vhd",
 ]
 
 

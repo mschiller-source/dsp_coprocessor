@@ -1,0 +1,84 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# After changing this file run scripts/generate_registers.py
+memory-map:
+  name: pkt_coeff_memory_regs_1_0
+  bus: axi4-lite-32
+  description: Registers to load the coefficient memory
+  comment: |
+    Write the address of the first coefficient, then data_i and data_q for each one. The address moves on
+    by itself. Coefficient n of set s has the address s * set_size + n.
+  x-hdl:
+    busgroup: False
+  children:
+  - reg:
+      name: info
+      description: Size of the memory
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: num_sets
+          range: 15-0
+      - field:
+          name: set_size
+          description: Coefficients in a set
+          range: 31-16
+  - reg:
+      name: status
+      description: What a packet uses now
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: active
+          description: A packet is using the set below
+          range: 0
+      - field:
+          name: set
+          range: 31-16
+  - reg:
+      name: address
+      description: Of the coefficient that is written next
+      width: 32
+      access: rw
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: index
+          range: 23-0
+  - reg:
+      name: data_i
+      description: Real part, 18 bits signed, 131071 is full scale. Kept until data_q is written
+      width: 32
+      access: rw
+      children:
+      - field:
+          name: value
+          range: 17-0
+  - reg:
+      name: data_q
+      description: Imaginary part, the same format. Writes the coefficient and moves the address on
+      width: 32
+      access: wo
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: value
+          range: 17-0
+  - reg:
+      name: refused
+      description: |
+        Coefficients that were not written since reset, modulo 2**16, because a packet was using their set
+        or because the address is outside of the memory
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: count
+          range: 15-0

@@ -1,0 +1,266 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""dsp_coproc: packets from software through the processing blocks and back, bit for bit as in model_1_0"""
+import cocotb
+import numpy as np
+from cocotb.task import bridge
+from cocotb.triggers import FallingEdge
+from cocotb.utils import get_sim_time
+from cocotbext.axi import AxiResp
+from vcst.utils import set_top_level
+
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, CoeffMemory, coeff_memory_hop, complex_mult_hop,
+                                          route, to_software_hop)
+from dsp_coproc_python.coco_block_bench_1_0 import random_gain
+from dsp_coproc_python.coco_dma_bench_1_0 import LONG, Bench, check
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, quantize
+from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, PacketHeader
+from dsp_coproc_python.sgdma_1_0 import DropReason
+
+set_top_level("dsp_coproc_1_0", "entity", "dsp_coproc")
+
+
+def random_coefficients(rng, count) -> tuple:
+    return tuple(np.array([rng.randrange(-1 << 17, 1 << 17) for _ in range(count)]) for _ in "iq")
+
+
+def random_memory(rng, count, sc32) -> tuple:
+    """(samples as they are in memory, the same as a stream)"""
+    data = rng.randbytes(count * (8 if sc32 else 4))
+    return data, Stream.from_sc32(data) if sc32 else Stream.from_sc16(data)
+
+
+def in_memory(stream: Stream, sc32: bool) -> tuple:
+    """(samples as the DMA writes them, saturated)"""
+    return (stream.to_sc32(), stream.saturated) if sc32 else stream.to_sc16()
+
+
+async def random_correlations(dut, latency, stall, packets):
+    """Samples times coefficients, from two channels that share the blocks, while a third one goes past them"""
+    bench = await Bench(dut).start(latency=latency, stall=stall)
+    rng = bench.rng
+    memory = await bridge(CoeffMemory)(bench.hardware)
+    sets = [random_coefficients(rng, memory.set_size) for _ in range(memory.num_sets)]
+    expected = [{}, {}]
+    queues = []
+
+    def multiplied(to):
+        sc32 = rng.random() < 0.5
+        number, block_length = rng.randrange(len(sets)), rng.randint(1, memory.set_size)
+        gains = random_gain(rng), random_gain(rng)
+        bench.tag += 1
+        header = PacketHeader(hops=route(coeff_memory_hop(number, block_length, gains[0]), complex_mult_hop(gains[1]),
+                                         to_software_hop(to)), memory_sc32=sc32, tag=bench.tag).to_bytes()
+        data, samples = random_memory(rng, rng.choice((1, 2, 3, rng.randint(4, 900))), sc32)
+        result = complex_mult(samples, coeff_memory(samples, sets[number], block_length, gains[0]), gains[1])
+        data_out, saturated = in_memory(result, sc32)
+        expected[to][bench.tag] = header + data_out, saturated
+        return header + data
+
+    for _ in range(2):
+        queues.append([multiplied(rng.randrange(2)) for _ in range(packets)])
+    queues.append([])
+    for _ in range(packets):
+        queues[2].append(bench.packet(1))
+        expected[1][bench.tag] = queues[2][-1], False
+
+    def sender(number):
+        channel = bench.dma.from_software(number, descriptors=5, buffer_bytes=1024)
+        channel.start()
+        for packet in queues[number]:
+            channel.send(packet)
+        channel.flush()
+
+    def receiver(number):
+        channel = bench.dma.to_software(number, descriptors=5, buffer_bytes=1024)
+        channel.start()
+        while expected[number]:
+            received = channel.receive()
+            packet, saturated = expected[number].pop(received.header.tag)
+            check(received, packet, saturated=saturated)
+
+    for number, coefficients in enumerate(sets):
+        await bridge(memory.load)(number, *coefficients)
+    tasks = [cocotb.start_soon(bridge(receiver)(k)) for k in range(2)]
+    tasks += [cocotb.start_soon(bridge(sender)(k)) for k in range(3)]
+    for task in tasks:
+        await task
+
+
+async def two_packets_multiplied(dut):
+    """Two packets from two channels meet in the multiplier"""
+    bench = await Bench(dut).start(latency=30)
+    rng = bench.rng
+
+    def run():
+        channels = [bench.dma.from_software(k) for k in range(2)]
+        to_software = bench.dma.to_software(0)
+        for channel in (*channels, to_software):
+            channel.start()
+        for _ in range(12):
+            gain = random_gain(rng)
+            count = rng.randint(1, 600)
+            hops = route(complex_mult_hop(gain), to_software_hop(0))
+            tag = rng.getrandbits(32)
+            headers, data, samples = [], [], []
+            for second in (False, True):
+                sc32 = rng.random() < 0.5
+                headers.append(PacketHeader(hops=hops, memory_sc32=sc32, tag=tag, entry=Destination(0, second)))
+                memory, stream = random_memory(rng, count, sc32)
+                data.append(memory)
+                samples.append(stream)
+            order = [0, 1]
+            rng.shuffle(order)
+            for k in order:
+                channels[k].send(headers[k].to_bytes() + data[k])
+            data_out, saturated = in_memory(complex_mult(*samples, gain), headers[0].memory_sc32)
+            check(to_software.receive(), headers[0].to_bytes() + data_out, saturated=saturated)
+
+    await bridge(run)()
+
+
+async def both_outputs_to_software(dut):
+    """The two outputs of the coefficient memory go to different channels"""
+    bench = await Bench(dut).start(latency=30)
+    rng = bench.rng
+
+    def run():
+        memory = CoeffMemory(bench.hardware)
+        coefficients = random_coefficients(rng, memory.set_size)
+        memory.load(1, *coefficients)
+        from_software = bench.dma.from_software(0)
+        channels = [bench.dma.to_software(k) for k in range(2)]
+        for channel in (from_software, *channels):
+            channel.start()
+        for block_length in (1, 5, memory.set_size):
+            hop = coeff_memory_hop(1, block_length)
+            hop.first_output, hop.second_output = Destination(1), Destination(2)
+            header = PacketHeader(hops=[hop, Hop(0), Hop(1)], memory_sc32=True).to_bytes()
+            data, samples = random_memory(rng, 300, True)
+            from_software.send(header + data)
+            check(channels[0].receive(), header + data)
+            check(channels[1].receive(),
+                  header + coeff_memory(samples, coefficients, block_length, Gain()).to_sc32())
+
+    await bridge(run)()
+
+
+async def bad_packets(dut):
+    """Software hears about a packet that a block or the router cannot process, and the next one is right"""
+    bench = await Bench(dut).start(latency=30)
+
+    def run():
+        memory = CoeffMemory(bench.hardware)
+        memory.load(0, *quantize(np.ones(memory.set_size)))
+        from_software = bench.dma.from_software(0)
+        to_software = bench.dma.to_software(0)
+        from_software.start()
+        to_software.start()
+        data = bench.rng.randbytes(400)
+
+        def packet(coeff_set=0, gain=Gain(), block=None):
+            hops = [coeff_memory_hop(coeff_set, 4), complex_mult_hop(gain), to_software_hop(0)]
+            if block is not None:
+                hops[1].block_id = block
+            return PacketHeader(hops=route(*hops), memory_sc32=True).to_bytes()
+
+        def good():
+            samples = Stream.from_sc32(data)
+            ones = tuple(np.full(4, value) for value in ((1 << 17) - 1, 0))
+            result = complex_mult(samples, coeff_memory(samples, ones, 4, Gain()), Gain())
+            from_software.send(packet() + data)
+            check(to_software.receive(), packet() + result.to_sc32())
+
+        good()
+        for header in (packet(coeff_set=memory.num_sets), packet(gain=Gain(in_shift=16))):
+            from_software.send(header + data)
+            check(to_software.receive(), header + bytes(8), error=True)
+            good()
+        for number, block in enumerate((2, 7, 10, 255)):  # numbers that no block has, also between others
+            from_software.send(packet(block=block) + data)
+            from_software.flush()
+            assert from_software.dropped == number + 1
+            assert from_software.drop_reason == DropReason.UNKNOWN_BLOCK
+            good()
+
+    await bridge(run)()
+
+
+async def throughput(dut):
+    """A long packet moves through the blocks at close to one sample per clock"""
+    bench = await Bench(dut).start(latency=70)  # 280 ns
+    count = 10000
+    times = []
+
+    def run():
+        memory = CoeffMemory(bench.hardware)
+        coefficients = random_coefficients(bench.rng, memory.set_size)
+        memory.load(0, *coefficients)
+        header = PacketHeader(hops=route(coeff_memory_hop(0, 50), complex_mult_hop(Gain(1)), to_software_hop(0)))
+        data, samples = random_memory(bench.rng, count, False)
+        result = complex_mult(samples, coeff_memory(samples, coefficients, 50, Gain()), Gain(1))
+        to_software = bench.dma.to_software(0, buffer_bytes=8192)
+        from_software = bench.dma.from_software(0, buffer_bytes=8192)
+        to_software.start()
+        from_software.start()
+        from_software.send(header.to_bytes() + data)
+        data_out, saturated = in_memory(result, False)
+        check(to_software.receive(), header.to_bytes() + data_out, saturated=saturated)
+
+    async def watch():
+        while True:
+            await FallingEdge(dut.i_clk)
+            if dut.m_axi_wvalid.value == 1 and dut.m_axi_wstrb.value == 0xFFFF:
+                times.append(get_sim_time("ns"))
+
+    watcher = cocotb.start_soon(watch())
+    await bridge(run)()
+    watcher.cancel()
+    clocks = (times[-1] - times[0]) / CLOCK_NS
+    dut._log.info(f"{count} samples in {clocks:.0f} clocks")
+    assert count / clocks > 0.97
+
+
+async def real_sizes(dut):
+    """The sizes of the real design: the last coefficients of the last set, and what the registers say"""
+    bench = await Bench(dut).start()
+    assert (await bench.registers.read(0x2000, 4)).resp == AxiResp.DECERR
+    assert (await bench.registers.read(COEFF_MEMORY_WINDOW, 4)).resp == AxiResp.OKAY
+
+    def run():
+        memory = CoeffMemory(bench.hardware)
+        assert (memory.num_sets, memory.set_size) == (4, 8192)
+        coefficients = [np.zeros(8192, np.int64) for _ in "iq"]
+        some = random_coefficients(bench.rng, 40)
+        for start, part in ((0, slice(0, 20)), (8172, slice(20, 40))):
+            memory.load(3, some[0][part], some[1][part], start=start)
+            for whole, few in zip(coefficients, some):
+                whole[start:start + 20] = few[part]
+        # Blocks of the whole set, and only parts of the memory that have been written are compared
+        header = PacketHeader(hops=route(coeff_memory_hop(3, 8192), complex_mult_hop(), to_software_hop(0)),
+                              memory_sc32=True).to_bytes()
+        count = 8192 + 20
+        data, samples = random_memory(bench.rng, count, True)
+        result = complex_mult(samples, coeff_memory(samples, coefficients, 8192, Gain()), Gain()).to_sc32()
+        to_software = bench.dma.to_software(0)
+        from_software = bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        from_software.send(header + data)
+        received = to_software.receive().data
+        assert len(received) == len(header) + len(result)
+        for part in (slice(0, 20), slice(8172, 8212)):
+            begin, end = part.start * 8, part.stop * 8
+            assert received[len(header):][begin:end] == result[begin:end]
+
+    await bridge(run)()
+
+
+parameterize_test(random_correlations, "random_packets_ddr", latency=70, stall=0.0, packets=30 if LONG else 12)
+parameterize_test(random_correlations, "random_packets_slow_memory", latency=150, stall=0.6, packets=20 if LONG else 6)
+parameterize_test(two_packets_multiplied, "two_channels_multiplied")
+parameterize_test(both_outputs_to_software, "coefficients_to_software")
+parameterize_test(bad_packets, "unusable_packets")
+parameterize_test(throughput, "one_sample_per_clock")
+parameterize_test(real_sizes, "default_sizes")

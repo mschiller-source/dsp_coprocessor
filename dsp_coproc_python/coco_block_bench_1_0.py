@@ -1,0 +1,130 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""What the testbenches of single processing blocks share: packets on streams, and random ones of them"""
+import random
+from dataclasses import dataclass
+
+import cocotb
+import numpy as np
+from cocotb.triggers import Timer
+from cocotbext.axi import AxiStreamBus, AxiStreamFrame, AxiStreamSink, AxiStreamSource
+
+from dsp_coproc_python.coco_helpers_1_0 import random_header, random_pauses, start_clock_and_reset
+from dsp_coproc_python.model_1_0 import Stream
+from dsp_coproc_python.packet_1_0 import Gain
+
+HEADER, SATURATED, ERROR = 1, 2, 4  # TUSER
+
+
+@dataclass
+class StreamPacket:
+    """A packet between blocks. flags is TUSER of the last word, in addition to HEADER if it is one."""
+    header: list    # words
+    samples: Stream
+    flags: int = 0
+
+    def frame(self) -> AxiStreamFrame:
+        words = self.header + pack(self.samples)
+        user = [HEADER] * len(self.header) + [0] * len(self.samples)
+        user[-1] |= self.flags
+        return AxiStreamFrame(words, tuser=user)
+
+    @classmethod
+    def failed(cls, header: list) -> "StreamPacket":
+        """What a block makes of a packet it cannot process"""
+        return cls(header, Stream(np.zeros(1, np.int64), np.zeros(1, np.int64)), ERROR)
+
+
+def pack(stream: Stream) -> list:
+    return [int(i) & 0xFFFFFFFF | (int(q) & 0xFFFFFFFF) << 32 for i, q in zip(stream.i, stream.q)]
+
+
+def random_samples(rng: random.Random, count: int) -> Stream:
+    """Of any size, with some at the ends of the range"""
+    size = rng.choice((1, 1, 2, 4, 1 << 10))
+    limit = 1 << 31
+    choices = (-limit, limit - 1, -limit // size, 0)
+
+    def part():
+        return np.array([rng.choice(choices) if rng.random() < 0.05 else rng.randrange(-limit, limit) // size
+                         for _ in range(count)], dtype=np.int64)
+    return Stream(part(), part())
+
+
+def random_gain(rng: random.Random) -> Gain:
+    """Often one that does not saturate"""
+    if rng.random() < 0.2:
+        return Gain(*(rng.randint(-16, 15) for _ in range(3)), out_gain=rng.randint(-1 << 17, (1 << 17) - 1))
+    return Gain(rng.randint(0, 3), rng.randint(0, 2), rng.randint(-1, 4), out_gain=rng.randint(-1 << 16, 1 << 16))
+
+
+def random_bad_gain(rng: random.Random) -> Gain:
+    gain = random_gain(rng)
+    setattr(gain, rng.choice(("in_shift", "in_shift_2", "out_shift")), rng.choice((-128, -17, 16, 127)))
+    return gain
+
+
+def header_with(rng: random.Random, block_id: int, settings) -> list:
+    """The words of a random header. settings None: the block is not on the route"""
+    while True:
+        header = random_header(rng, max_settings=3)
+        if block_id not in [hop.block_id for hop in header.hops]:
+            break
+    if settings is not None:
+        hop = rng.choice(header.hops)
+        hop.block_id = block_id
+        hop.settings = settings
+    return header.to_words()
+
+
+class BlockBench:
+    """Sends packets to the inputs of a block and compares all that comes out"""
+
+    def __init__(self, dut, inputs, outputs):
+        self.dut = dut
+        self.rng = random.Random(cocotb.RANDOM_SEED)
+        self.inputs = inputs
+        self.outputs = outputs
+
+    async def start(self, source_pause=0.0, sink_pause=0.0) -> "BlockBench":
+        dut = self.dut
+        for prefix in self.inputs:
+            for signal in ("tdata", "tuser", "tlast", "tvalid"):
+                getattr(dut, f"{prefix}_{signal}").value = 0
+        for prefix in self.outputs:
+            getattr(dut, f"{prefix}_tready").value = 0
+        await start_clock_and_reset(dut)
+
+        def model(kind, prefix):
+            return kind(AxiStreamBus.from_prefix(dut, prefix), dut.i_clk, dut.i_reset, byte_lanes=1)
+        self.sources = [model(AxiStreamSource, prefix) for prefix in self.inputs]
+        self.sinks = [model(AxiStreamSink, prefix) for prefix in self.outputs]
+        self.pause(source_pause, sink_pause)
+        return self
+
+    def pause(self, source_pause, sink_pause) -> None:
+        for source in self.sources:
+            source.set_pause_generator(random_pauses(source_pause, self.rng))
+        for sink in self.sinks:
+            sink.set_pause_generator(random_pauses(sink_pause, self.rng))
+
+    def send(self, *packets) -> None:
+        """One packet to each input"""
+        for source, packet in zip(self.sources, packets, strict=True):
+            source.send_nowait(packet.frame())
+
+    async def expect(self, *packets, name="") -> None:
+        """The next packet of each output"""
+        for output, sink, packet in zip(self.outputs, self.sinks, packets, strict=True):
+            frame = await sink.recv()
+            wanted = packet.frame()
+            data = [int(word) for word in frame.tdata]
+            for at, (got, want) in enumerate(zip(data, wanted.tdata)):
+                assert got == want, (f"{name} {output}: word {at - len(packet.header)} after the header of "
+                                     f"{len(packet.samples)} is {got:#018x}, not {want:#018x}")
+            assert len(data) == len(wanted.tdata), f"{name} {output}: {len(data)} words, not {len(wanted.tdata)}"
+            assert list(frame.tuser) == wanted.tuser, f"{name} {output}: flags {frame.tuser[-1]}, not {wanted.tuser[-1]}"
+
+    async def nothing_more(self) -> None:
+        await Timer(1, unit="us")
+        assert all(sink.empty() and sink.idle() for sink in self.sinks), "there is more than expected"

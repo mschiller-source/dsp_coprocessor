@@ -197,18 +197,31 @@ How the route controller of `pkt_router` works, beyond that:
   30 clocks, and 8 more for each block on it (counted from the design, not measured). This does not
   matter for long packets.
 
-## 7. What all blocks share (proposed)
+## 7. What all blocks share
 
-A common shell around each block takes the header off the stream, picks out the settings of this hop,
-sends the header on, and adds gain control. The block inside sees only samples and settings.
+A common shell, `pkt_shell`, around each block sends the header on, picks out the settings of this
+block, handles stalls and flags, and adds gain control. The block inside sees only samples and settings.
 
-- **Input:** shift, round and saturate from 32 bits to the width the block works at.
-- **Output:** 18-bit gain multiplier, shift, round and saturate back to 32 bits.
+The first settings word of such a block is its gain word:
+
+| Bits | Field | Effect |
+| --- | --- | --- |
+| 7:0 | input shift | First input times 2^-shift, then rounded to the width the block works at |
+| 15:8 | second input shift | The same for the second input |
+| 23:16 | output shift | Result times 2^-shift, then rounded to 32 bits |
+| 49:32 | output gain | Result times gain / 65536, before the output shift: -2 to almost 2 |
+
+- Shifts are -16 to 15; a negative one makes the samples larger. All of them round to the nearest, to
+  even in the middle, and saturate. Saturation anywhere sets the flag at the end of the packet.
+- With shifts of 0 and a gain of 65536 full scale stays full scale.
+- Up to 27-bit data with 18-bit coefficients fits one DSP48E2 per real multiplication, so blocks work
+  with 27-bit data and 18-bit coefficients.
 - The first output of a block with two outputs is the input bit for bit: no shift, gain or rounding.
   Its output gain and shift apply to the generated stream on the second output. That stream has its 18
   bits at the top of the 32, where the multiplier takes them from without loss.
-- Up to 27-bit data with 18-bit coefficients fits one DSP48E2 per real multiplication, so blocks work
-  with 27-bit data and 18-bit coefficients.
+- A packet whose settings for a block are missing, of another length or not allowed is not processed. Its
+  header goes on, followed by one empty word with the error flag, so software hears about it.
+- Two inputs of different length are cut to the shorter one, with the error flag.
 
 ## 8. Blocks
 
@@ -216,14 +229,23 @@ sends the header on, and adds gain control. The block inside sees only samples a
 | --- | --- | --- |
 | Scatter gather DMA | correlator | `axi_sgdma`, see below |
 | Router and route controller | correlator | `pkt_router`, sections 3 and 6 |
-| Block shell with gain control | correlator | Section 7 |
+| Block shell with gain control | correlator | `pkt_shell`, section 7 |
 | FFT | correlator | Up to 8K points, size and direction from the header, scaling per stage from the header, natural order out, overlap history at the input and discard at the output for overlap/save |
-| Complex multiplier | correlator | Two inputs, sample by sample. The second is rounded to 18 bits. Different packet lengths are an error |
-| Coefficient memory | correlator | One input, two outputs, see below |
+| Complex multiplier | correlator | `pkt_complex_mult`. Two inputs, sample by sample. The second is rounded to 18 bits. The product has one bit to spare inside, so a sum up to twice full scale can be brought back with the output shift |
+| Coefficient memory | correlator | `pkt_coeff_memory`. One input, two outputs, see below |
 | NCO | down converter | One input, two outputs, see below |
 | Decimating FIR | down converter | Real 18-bit coefficients, the same for I and Q, loaded over AXI-Lite. The delay line starts with zeros in each packet, so the first output samples, until it has filled, are wrong. They are not removed. Sizes to be agreed before its design starts |
 | Arbitrary resampler | later | Sizes to be agreed |
 | CFAR detector | later | Detections as a packet to a DMA channel |
+
+All of them come together in `dsp_coproc`. The numbers that packet headers use for the blocks, and the
+registers, stay where they are when a DMA channel or a block is added:
+
+| Block number | Block | Registers |
+| --- | --- | --- |
+| 0 to 7 | DMA channels to software, as many as there are | 0x0000 |
+| 8 | Coefficient memory | [0x1000](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) |
+| 9 | Complex multiplier | none |
 
 The **DMA** has 1 to 8 channels each way, set by generics, with one 128-bit AXI master and 40-bit
 addresses. Its registers are described in [ip/axi_sgdma/docs](../ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md).
@@ -249,7 +271,8 @@ per sample (linear chirp), each 48 bits, where 2^48 is a full turn. Every packet
 phase given in its header, and the phase only moves when a sample does. To go on from the packet before,
 software works out the phase that follows from it.
 
-Settings of the **coefficient memory**: the set, and the block length from 1 to the size of a set. The
+Settings of the **coefficient memory**, in the word after the gain word: the set in bits 15:0, and the
+block length from 1 to the size of a set in bits 47:32. The
 first sample of a packet gets coefficient 0; after a block length of samples it starts again at 0.
 Generics give the number of sets (4) and the size of a set (8192). A coefficient is 18+18 bits, two to
 a 72-bit UltraRAM word, and software writes it in two AXI-Lite accesses, I and then Q. Software must not
@@ -278,12 +301,13 @@ Estimated size, not yet synthesized, with 27-bit data and 18-bit coefficients:
 | DMA buffers, 3 channels | | 6 | |
 | **Total** | **11 of 64** | **24 of 144** | **58 of 1248** |
 
-The DMA and router are built and routed for the KR260 part, on their own, at 250 MHz:
+What exists has been routed for the KR260 part, without the processor block, at 250 MHz:
 
-| Channels from + to software | LUT | Block RAM | Slack |
-| --- | --- | --- | --- |
-| 2 + 1 | 2,968 (2.5 %) | 6 | 0.53 ns |
-| 8 + 8, the most there can be | 15,345 (13 %) | 32 | 0.22 ns |
+| | LUT | Block RAM | UltraRAM | DSP | Slack |
+| --- | --- | --- | --- | --- | --- |
+| DMA and router, 2 + 1 channels from + to software | 2,968 (2.5 %) | 6 | | | 0.53 ns |
+| DMA and router, 8 + 8 channels, the most there can be | 15,345 (13 %) | 32 | | | 0.22 ns |
+| `dsp_coproc`: 2 + 1 channels, coefficient memory and multiplier | 6,080 (5.2 %) | 6 | 4 | 8 | 0.46 ns |
 
 Both FFTs can be fully pipelined; there is no need for a smaller batch design.
 
@@ -335,7 +359,7 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 1. **Skeleton**: packet header, build and test flow, stream register and settings reader. *Done.*
 2. **Loopback**: DMA in → router → DMA out, with headers, several channels, stalls and aborts. *Done in
    simulation.*
-3. **Block shell** with gain control, the coefficient memory and the multiplier.
+3. **Block shell** with gain control, the coefficient memory and the multiplier. *Done in simulation.*
 4. **FFT**, forward and inverse, 8K.
 5. **Correlator** from end to end against a numpy model.
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.

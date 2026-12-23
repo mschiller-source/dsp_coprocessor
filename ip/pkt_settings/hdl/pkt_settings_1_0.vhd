@@ -51,7 +51,7 @@ architecture rtl of pkt_settings_1_0 is
   signal found        : std_logic := '0';                          -- the hop of this block
   signal first_word   : unsigned(15 downto 0);                     -- of its settings
   signal num_captured : natural range 0 to g_settings_words := 0;
-  signal settings     : t_word_array(0 to g_settings_words-1);
+  signal settings     : t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
 
 begin
 

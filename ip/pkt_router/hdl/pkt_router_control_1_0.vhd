@@ -99,10 +99,15 @@ architecture rtl of pkt_router_control_1_0 is
   end function;
 
   function f_block_rom return t_block_rom is
+    variable exists : std_logic;
     variable rom : t_block_rom := (others => ('0', 0, (others => ('0', 0)), (others => ('0', 0))));
   begin
     for b in 0 to c_num_blocks-1 loop
-      rom(b) := (exists => '1',
+      exists := '0';
+      if maximum(g_blocks(g_blocks'low + b).in_1, g_blocks(g_blocks'low + b).in_2) >= 0 then
+        exists := '1';
+      end if;
+      rom(b) := (exists => exists,
                  number => b,
                  inp    => (f_in_port(g_blocks(g_blocks'low + b).in_1),
                             f_in_port(g_blocks(g_blocks'low + b).in_2)),
