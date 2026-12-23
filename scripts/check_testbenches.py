@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
-"""Check that run.py takes in every source file and testbench, so that none is left out unnoticed,
-and that the editor knows the same VHDL files (vhdl_ls.toml)"""
+"""Check that run.py takes in every source file and testbench, so that none is left out unnoticed"""
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,15 +24,10 @@ def main() -> int:
     errors = [f"{name} is in no run: add it to run.py or dsp_coproc_python/compile_dsp_coproc.py"
               for name in names(vhdl - compiled) + names(cocotb)]
 
-    libraries = tomllib.loads((ROOT / "vhdl_ls.toml").read_text())["libraries"]
-    in_editor = {path for library in libraries.values() for pattern in library["files"]
-                 if pattern.startswith("ip/") for path in ROOT.glob(pattern)}
-    errors += [f"{name} is not in vhdl_ls.toml" for name in names(vhdl - in_editor)]
-
     for error in errors:
         print(f"ERROR: {error}")
     if not errors:
-        print("run.py takes in every VHDL file in ip/ and every cocotb testbench, vhdl_ls.toml every VHDL file")
+        print("run.py takes in every VHDL file in ip/ and every cocotb testbench")
     return 1 if errors else 0
 
 

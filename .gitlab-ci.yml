@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 #
-# lint          Python checks, no file left out of run.py or vhdl_ls.toml, register maps up to date, all VHDL
+# lint          Python checks, no file left out of run.py, vhdl_ls.toml and register maps up to date, all VHDL
 #               analyzed by NVC and GHDL
 # nvc_sim       every testbench with NVC, after lint
 # ghdl_sim      the same with GHDL, started by hand
@@ -29,6 +29,7 @@ lint:
   script:
     - ruff check .
     - python scripts/check_testbenches.py
+    - python scripts/generate_vhdl_ls.py --check
     - python scripts/generate_registers.py --check
     - VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
     - VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl

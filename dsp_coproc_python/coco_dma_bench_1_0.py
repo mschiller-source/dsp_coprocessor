@@ -1,12 +1,10 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """What the testbenches of designs with the DMA share: a memory, the registers, and the driver"""
-import os
 import random
 
 import cocotb
 from cocotb.task import bridge
-from cocotb.triggers import Timer
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 
 from dsp_coproc_python.coco_axi_memory_1_0 import AxiMemory
@@ -14,8 +12,6 @@ from dsp_coproc_python.coco_hardware_1_0 import SimHardware
 from dsp_coproc_python.coco_helpers_1_0 import start_clock_and_reset
 from dsp_coproc_python.packet_1_0 import Hop, PacketHeader
 from dsp_coproc_python.sgdma_1_0 import Sgdma
-
-LONG = os.environ.get("DSP_COPROC_LONG_TESTS") == "1"
 
 
 class Bench:
@@ -34,15 +30,9 @@ class Bench:
         await start_clock_and_reset(dut)
         self.registers = AxiLiteMaster(AxiLiteBus.from_prefix(dut, "s_axil"), dut.i_clk, dut.i_reset)
         cocotb.start_soon(self.memory.run())
-        cocotb.start_soon(self._watchdog())
         self.hardware = SimHardware(dut, self.memory, self.registers)
         self.dma = await bridge(Sgdma)(self.hardware)
         return self
-
-    async def _watchdog(self, milliseconds=5 if LONG else 2):
-        """The driver waits much longer than a test takes"""
-        await Timer(milliseconds, unit="ms")
-        raise TimeoutError("the test does not end")
 
     def packet(self, channel=0, samples=None, sc32=None, max_settings=5, **fields) -> bytes:
         """A packet to this channel to software, with random settings and samples"""

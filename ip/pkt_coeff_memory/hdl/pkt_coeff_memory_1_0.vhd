@@ -67,9 +67,7 @@ architecture rtl of pkt_coeff_memory_1_0 is
   constant c_latency      : positive := 5;
 
   type t_ram is array (0 to 2**c_address_log2-1) of std_logic_vector(2*c_half_width-1 downto 0);
-  signal ram              : t_ram := (others => (others => '0'));  -- as an UltraRAM starts
   attribute ram_style     : string;
-  attribute ram_style of ram : signal is g_ram_style;
 
   -- Writing
   signal reset_n          : std_logic;
@@ -176,23 +174,20 @@ begin
   -- Memory
   ------------------------------------------------------------------------------
   process (i_clk)
-  begin
-    if rising_edge(i_clk) then
-      for k in write_enable'range loop
-        if write_enable(k) = '1' then
-          ram(to_integer(write_word))((k + 1)*c_byte_width-1 downto k*c_byte_width) <=
-            write_data((k + 1)*c_byte_width-1 downto k*c_byte_width);
-        end if;
-      end loop;
-    end if;
-  end process;
-
-  process (i_clk)
+    -- Not a signal: large ones make a simulation slow. Zeros are what an UltraRAM starts with.
+    variable ram : t_ram := (others => (others => '0'));
+    attribute ram_style of ram : variable is g_ram_style;
   begin
     if rising_edge(i_clk) then
       read_data(2) <= ram(to_integer(read_word));
       read_data(3) <= read_data(2);
       read_data(4) <= read_data(3);
+      for k in write_enable'range loop
+        if write_enable(k) = '1' then
+          ram(to_integer(write_word))((k + 1)*c_byte_width-1 downto k*c_byte_width) :=
+            write_data((k + 1)*c_byte_width-1 downto k*c_byte_width);
+        end if;
+      end loop;
     end if;
   end process;
 
@@ -223,6 +218,7 @@ begin
       i_out_2_ready => i_out_2_ready,
       o_settings    => settings,
       i_settings_ok => settings_ok,
+      o_room        => open,
       o_active      => active,
       o_start       => start,
       o_valid       => valid,

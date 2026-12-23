@@ -230,7 +230,7 @@ The first settings word of such a block is its gain word:
 | Scatter gather DMA | correlator | `axi_sgdma`, see below |
 | Router and route controller | correlator | `pkt_router`, sections 3 and 6 |
 | Block shell with gain control | correlator | `pkt_shell`, section 7 |
-| FFT | correlator | Up to 8K points, size and direction from the header, scaling per stage from the header, natural order out, overlap history at the input and discard at the output for overlap/save |
+| FFT | correlator | `pkt_fft`, two of them, each forward or inverse. One input, one output, see below |
 | Complex multiplier | correlator | `pkt_complex_mult`. Two inputs, sample by sample. The second is rounded to 18 bits. The product has one bit to spare inside, so a sum up to twice full scale can be brought back with the output shift |
 | Coefficient memory | correlator | `pkt_coeff_memory`. One input, two outputs, see below |
 | NCO | down converter | One input, two outputs, see below |
@@ -246,6 +246,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 0 to 7 | DMA channels to software, as many as there are | 0x0000 |
 | 8 | Coefficient memory | [0x1000](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) |
 | 9 | Complex multiplier | none |
+| 10, 11 | FFT | none |
 
 The **DMA** has 1 to 8 channels each way, set by generics, with one 128-bit AXI master and 40-bit
 addresses. Its registers are described in [ip/axi_sgdma/docs](../ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md).
@@ -265,6 +266,37 @@ addresses. Its registers are described in [ip/axi_sgdma/docs](../ip/axi_sgdma/do
 - Clearing a channel's enable bit stops it at once, also in the middle of a packet. The packet then ends
   with the error flag, so that the blocks on its route become free. To lose nothing, wait for the `busy`
   bit first. Bus errors and descriptors that are not allowed stop the channel in the same way.
+
+The **FFT** takes 8 to 8192 points, one sample per clock, in frames that follow each other. Every packet can
+have another size and direction. Its settings, in the two words after the gain word:
+
+| Word | Bits | Field |
+| --- | --- | --- |
+| 1 | 7:0 | Size as a power of 2: 3 to 13 |
+| 1 | 8 | Inverse transform |
+| 1 | 9 | The output starts at the most negative frequency instead of 0 |
+| 1 | 10 | The input starts at the most negative frequency instead of 0, for an inverse transform |
+| 1 | 31:16 | Overlap: each frame starts with this many samples of the one before. Up to 4096, and less than the size |
+| 1 | 47:32 | First output of each frame that is sent |
+| 1 | 63:48 | Number of outputs of each frame that are sent |
+| 2 | 25:0 | Right shift behind each stage, 2 bits each: 0 to 3. Bits 1:0 are for the last stage, bits 25:24 for the first one of 8192 points |
+
+- **Width:** 27-bit data and 18-bit twiddle factors, one DSP48E2 for each real multiplication. In the fixed
+  point model of 8192 points the noise is 105 dB below the signal and the spurs of a tone are more than
+  110 dB below it. The twiddle factors set this limit; the data path alone would reach 133 dB.
+- **Scaling:** each stage can double the values. A shift of 1 in every stage cannot overflow, as long as no
+  sample has a magnitude above full scale, and gives 1/N of the sum. For signals like noise a shift in every
+  second stage keeps more bits. Every shift rounds to even and saturates, and saturation sets the flag.
+- **Stages:** 13 butterflies in pairs (radix 2^2) with 6 complex multipliers. A smaller size bypasses the first
+  ones. The inverse is the same transform with I and Q exchanged at both ends.
+- **Order:** the input is in normal order. A memory puts the output in normal order too.
+- **Ends of a packet:** the overlap of the first frame is zeros, and zeros fill up the last frame. The output
+  is always whole frames, so it can be longer than the input.
+- **Overlap/save** with a reference of L samples: overlap = L - 1 in the forward transform, and first output =
+  L - 1, number = N - L + 1 in the inverse one.
+- **Stalls:** the stages never stop. The last sample of a frame waits until there is memory for all of its
+  results. That memory holds 3 frames of 8192 points, which full speed needs; with 2 (a generic) it takes 2
+  UltraRAMs less, and frames of 8192 are 1 % slower.
 
 Settings of the **NCO**: phase step per sample (frequency), starting phase, and change of the phase step
 per sample (linear chirp), each 48 bits, where 2^48 is a full turn. Every packet starts at the starting
@@ -289,18 +321,6 @@ With an 8K FFT and a reference of L samples, each FFT frame yields 8192 - L + 1 
 | 2048 | 188 MSPS |
 | 4096 | 125 MSPS |
 
-Estimated size, not yet synthesized, with 27-bit data and 18-bit coefficients:
-
-| | UltraRAM | Block RAM | DSP |
-| --- | --- | --- | --- |
-| Two FFTs | 2 | 18 | 48 |
-| Reordering to natural order | 4 | | |
-| Overlap history | 1 | | |
-| Coefficient memory, 4 sets of 8192 | 4 | | |
-| Multiplier and gain control | | | 10 |
-| DMA buffers, 3 channels | | 6 | |
-| **Total** | **11 of 64** | **24 of 144** | **58 of 1248** |
-
 What exists has been routed for the KR260 part, without the processor block, at 250 MHz:
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
@@ -308,8 +328,11 @@ What exists has been routed for the KR260 part, without the processor block, at 
 | DMA and router, 2 + 1 channels from + to software | 2,968 (2.5 %) | 6 | | | 0.53 ns |
 | DMA and router, 8 + 8 channels, the most there can be | 15,345 (13 %) | 32 | | | 0.22 ns |
 | `dsp_coproc`: 2 + 1 channels, coefficient memory and multiplier | 6,080 (5.2 %) | 6 | 4 | 8 | 0.46 ns |
+| `pkt_fft`: one FFT of up to 8192 points | 8,632 (7.4 %) | 9 | 9 | 26 | 0.57 ns |
+| `dsp_coproc`: 2 + 1 channels, coefficient memory, multiplier and two FFTs | 23,844 (20 %) | 24 | 22 | 60 | 0.44 ns |
 
-Both FFTs can be fully pipelined; there is no need for a smaller batch design.
+The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
+no need for a smaller batch design.
 
 Memory bandwidth: a stream is 1 GB/s with 16+16 bit samples and 2 GB/s with 32+32. One 128-bit
 port carries at most 4 GB/s in each direction, and the DDR peaks at 19.2 GB/s. Two inputs of 32+32
@@ -334,7 +357,8 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 - Every block has a cocotb testbench with random stalls on every stream and a seed that VUnit controls.
 - Signal processing blocks are compared bit for bit with a fixed point Python model, and the model with
   floating point numpy.
-- NVC is the simulator for sign-off. GHDL runs the same tests as a second opinion.
+- NVC is the simulator for development and sign-off. GHDL is slower. It runs the same tests as a second
+  opinion in CI, or once when a design is complete.
 - The DMA is tested against our own memory model, `coco_axi_memory_1_0.py`, because that of
   `cocotbext-axi` has no latency. Ours has the 280 ns of the board's DDR, many bursts open at a time, and
   random stalls. It reports an error if the hardware touches memory that software has not given to it.
@@ -360,8 +384,8 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 2. **Loopback**: DMA in → router → DMA out, with headers, several channels, stalls and aborts. *Done in
    simulation.*
 3. **Block shell** with gain control, the coefficient memory and the multiplier. *Done in simulation.*
-4. **FFT**, forward and inverse, 8K.
-5. **Correlator** from end to end against a numpy model.
+4. **FFT**, forward and inverse, 8K. *Done in simulation.*
+5. **Correlator** from end to end against a numpy model. *A small one, with frames of 128, works in simulation.*
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
 7. **Down converter**: NCO and decimating FIR. Then the resampler and CFAR.
 

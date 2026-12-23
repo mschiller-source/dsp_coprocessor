@@ -16,6 +16,7 @@ SOURCES = [
     "ip/dsp_coproc_loopback/hdl/*.vhd",
     "ip/pkt_complex_mult/hdl/*.vhd",
     "ip/pkt_coeff_memory/hdl/*.vhd",
+    "ip/pkt_fft/hdl/*.vhd",
     "ip/dsp_coproc/hdl/*.vhd",
 ]
 

@@ -11,8 +11,8 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.coco_dma_bench_1_0 import LONG, Bench, check
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
 from dsp_coproc_python.packet_1_0 import Hop, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
 from dsp_coproc_python.sgdma_1_0 import (EVENT_DROP, FROM_SOFTWARE_WINDOW, TO_SOFTWARE_WINDOW, ChannelError,

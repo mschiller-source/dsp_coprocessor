@@ -7,6 +7,9 @@
     hops = route(coeff_memory_hop(0, 8192), complex_mult_hop(), to_software_hop(0))
     channel.send(PacketHeader(hops=hops).to_bytes() + samples)
 """
+from dataclasses import dataclass
+from typing import Optional
+
 from dsp_coproc_python.packet_1_0 import Gain, Hop, connect_in_order, put_bits
 from dsp_coproc_python.registers import pkt_coeff_memory_regs_1_0 as regs
 from dsp_coproc_python.sgdma_1_0 import Hardware
@@ -14,6 +17,8 @@ from dsp_coproc_python.sgdma_1_0 import Hardware
 # Numbers 0 to 7 are the DMA channels to software
 COEFF_MEMORY = 8
 COMPLEX_MULT = 9
+FFT_0 = 10
+FFT_1 = 11
 TWO_OUTPUTS = (COEFF_MEMORY,)
 
 COEFF_MEMORY_WINDOW = 0x1000
@@ -32,6 +37,54 @@ def coeff_memory_hop(coeff_set: int, block_length: int, gain: Gain = Gain(), blo
 
 def complex_mult_hop(gain: Gain = Gain(), block_id: int = COMPLEX_MULT) -> Hop:
     return Hop(block_id, settings=(gain.to_word(),))
+
+
+@dataclass
+class Fft:
+    """What an FFT block does with a packet. Each of them can do either direction."""
+    size_log2: int
+    inverse: bool = False
+    # How far the values are shifted right behind each stage, 0 to 3, in the order the samples go through
+    # them. Every stage can double the values. None: by 1 in each, which cannot overflow as long as no
+    # sample has a magnitude above full scale. It makes the result 1/N of the sum, as numpy.fft.ifft does.
+    shifts: Optional[tuple] = None
+    output_centered: bool = False  # the output starts at the most negative frequency, as with numpy.fft.fftshift
+    input_centered: bool = False   # the same for the input, for an inverse transform
+    overlap: int = 0               # each frame starts with this many samples of the one before
+    first: int = 0                 # the part of each frame that is sent, for overlap/save
+    count: Optional[int] = None    # None: up to the end of the frame
+
+    @property
+    def size(self) -> int:
+        return 1 << self.size_log2
+
+    @property
+    def stage_shifts(self) -> tuple:
+        shifts = (1,) * self.size_log2 if self.shifts is None else tuple(self.shifts)
+        if len(shifts) != self.size_log2:
+            raise ValueError(f"{self.size} points have {self.size_log2} stages, not {len(shifts)}")
+        return shifts
+
+    @property
+    def output_count(self) -> int:
+        """Samples that are sent for each frame"""
+        return self.size - self.first if self.count is None else self.count
+
+    def to_words(self) -> tuple:
+        shifts = 0
+        for number, shift in enumerate(self.stage_shifts):
+            shifts |= put_bits("shift", shift, 2 * (self.size_log2 - 1 - number), 2)
+        return (put_bits("size_log2", self.size_log2, 0, 8)
+                | put_bits("inverse", int(self.inverse), 8, 1)
+                | put_bits("output_centered", int(self.output_centered), 9, 1)
+                | put_bits("input_centered", int(self.input_centered), 10, 1)
+                | put_bits("overlap", self.overlap, 16, 16)
+                | put_bits("first", self.first, 32, 16)
+                | put_bits("count", self.output_count, 48, 16), shifts)
+
+
+def fft_hop(fft: Fft, gain: Gain = Gain(), block_id: int = FFT_0) -> Hop:
+    return Hop(block_id, settings=(gain.to_word(), *fft.to_words()))
 
 
 def route(*hops) -> list:

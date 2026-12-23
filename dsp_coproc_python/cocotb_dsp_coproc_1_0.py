@@ -9,12 +9,12 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, CoeffMemory, coeff_memory_hop, complex_mult_hop,
-                                          route, to_software_hop)
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, CoeffMemory, Fft, coeff_memory_hop,
+                                          complex_mult_hop, fft_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
-from dsp_coproc_python.coco_dma_bench_1_0 import LONG, Bench, check
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
-from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, quantize
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
+from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, PacketHeader
 from dsp_coproc_python.sgdma_1_0 import DropReason
 
@@ -177,7 +177,7 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, 10, 255)):  # numbers that no block has, also between others
+        for number, block in enumerate((2, 7, 12, 255)):  # numbers that no block has, also between others
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1
@@ -185,6 +185,84 @@ async def bad_packets(dut):
             good()
 
     await bridge(run)()
+
+
+async def correlator(dut):
+    """FFT, coefficients, multiplier and inverse FFT find a known signal, wherever in the packet it is
+
+    Overlap/save with frames of 128 and a reference of 33 samples, so 96 new samples in each frame.
+    """
+    bench = await Bench(dut).start(latency=70)
+    rng = np.random.default_rng(bench.rng.getrandbits(32))
+    size, length = 128, 33
+    overlap = length - 1
+    reference = np.exp(2j * np.pi * rng.random(length))
+    spectrum = np.fft.fft(np.conj(reference[::-1]), size)
+    coefficients = quantize(spectrum / np.max(abs(spectrum)))
+
+    def run():
+        memory = CoeffMemory(bench.hardware)
+        memory.load(2, *coefficients)
+        to_software = bench.dma.to_software(0)
+        from_software = bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        # The FFT blocks can do either direction, so also the other way round
+        for start, (forward_block, inverse_block) in ((0, (FFT_0, FFT_1)), (90, (FFT_1, FFT_0)), (467, (FFT_0, FFT_1))):
+            count = 500
+            signal = (rng.normal(size=count) + 1j * rng.normal(size=count)) * 0.05
+            signal[start:start + length] += 0.1 * reference
+            data = np.rint(np.stack([signal.real, signal.imag], axis=1) * (1 << 15)).astype("<i2").tobytes()
+            forward = Fft(7, shifts=(1, 0, 1, 0, 1, 0, 0), overlap=overlap)
+            inverse = Fft(7, inverse=True, shifts=(1, 0, 1, 0, 1, 0, 1), first=overlap)
+            gain = Gain(out_shift=-1)
+            header = PacketHeader(hops=route(fft_hop(forward, block_id=forward_block), coeff_memory_hop(2, size),
+                                             complex_mult_hop(), fft_hop(inverse, gain, inverse_block),
+                                             to_software_hop(0))).to_bytes()
+            from_software.send(header + data)
+            received = to_software.receive()
+
+            values = fft(Stream.from_sc16(data), forward, Gain())
+            values = complex_mult(values, coeff_memory(values, coefficients, size, Gain()), Gain())
+            data_out, saturated = in_memory(fft(values, inverse, gain), False)
+            check(received, header + data_out, saturated=saturated)
+            assert not saturated
+            # Sample n of the output is the reference compared with the input up to and with sample n
+            result = Stream.from_sc16(received.data[len(header):])
+            magnitude = np.hypot(result.i, result.q)
+            assert len(magnitude) == 6 * 96
+            peak = int(np.argmax(magnitude))
+            assert peak == start + length - 1
+            magnitude[peak] = 0
+            assert np.max(magnitude) < 0.6 * np.hypot(result.i[peak], result.q[peak])
+
+    await bridge(run)()
+
+
+async def two_ffts_at_once(dut):
+    """Both FFT blocks work at the same time, on packets from and to channels of their own"""
+    bench = await Bench(dut).start(latency=70)
+
+    def run(channel, block_id):
+        rng = np.random.default_rng(bench.rng.getrandbits(32))
+        to_software = bench.dma.to_software(channel)
+        from_software = bench.dma.from_software(channel)
+        to_software.start()
+        from_software.start()
+        expected = []
+        for number in range(8):
+            settings = Fft(3 + (number + channel) % 5, inverse=bool(number % 2 ^ channel), output_centered=number % 3 == 0)
+            header = PacketHeader(hops=route(fft_hop(settings, block_id=block_id), to_software_hop(channel)),
+                                  memory_sc32=True, tag=number).to_bytes()
+            data = rng.integers(-1 << 30, 1 << 30, 2 * int(rng.integers(1, 500))).astype("<i4").tobytes()
+            result = fft(Stream.from_sc32(data), settings, Gain())
+            expected.append((header + result.to_sc32(), result.saturated))
+            from_software.send(header + data)
+        for packet, saturated in expected:
+            check(to_software.receive(), packet, saturated=saturated)
+
+    for task in [cocotb.start_soon(bridge(run)(channel, block)) for channel, block in ((0, FFT_0), (1, FFT_1))]:
+        await task
 
 
 async def throughput(dut):
@@ -262,5 +340,7 @@ parameterize_test(random_correlations, "random_packets_slow_memory", latency=150
 parameterize_test(two_packets_multiplied, "two_channels_multiplied")
 parameterize_test(both_outputs_to_software, "coefficients_to_software")
 parameterize_test(bad_packets, "unusable_packets")
+parameterize_test(correlator, "correlation")
+parameterize_test(two_ffts_at_once, "two_ffts")
 parameterize_test(throughput, "one_sample_per_clock")
 parameterize_test(real_sizes, "default_sizes")

@@ -10,6 +10,10 @@
 -- result with i_valid at most g_core_latency clocks later. The shell lets a sample in only when there
 -- is room for its result in the FIFO at the output. The core gives one i_last for each o_last.
 --
+-- With g_buffered the core has memory of its own, and can give more or fewer results than it gets
+-- samples. It gets them while i_ready is high, and up to 9 more after that. It gives results while
+-- o_room is high, and the last one at most g_core_latency clocks after that.
+--
 -- Settings word 0 is the gain word, see t_gain:
 --   samples to the core   the stream times 2**-in_shift, at full scale for the width of the core.
 --                         in_shift_2 is for the second input.
@@ -40,6 +44,7 @@ entity pkt_shell_1_0 is
     g_settings_words  : positive := 1;      -- with the gain word
     g_two_inputs      : boolean  := false;
     g_two_outputs     : boolean  := false;
+    g_buffered        : boolean  := false;
     g_core_latency    : positive;           -- at most 40
     g_first_width     : positive := c_data_width;
     g_second_width    : positive := c_coefficient_width;
@@ -72,6 +77,9 @@ entity pkt_shell_1_0 is
     o_first_q         : out signed(g_first_width-1 downto 0);
     o_second_i        : out signed(g_second_width-1 downto 0);
     o_second_q        : out signed(g_second_width-1 downto 0);
+
+    i_ready           : in  std_logic := '1';  -- only for g_buffered
+    o_room            : out std_logic;
 
     -- From the core
     i_valid           : in  std_logic;
@@ -112,6 +120,7 @@ architecture rtl of pkt_shell_1_0 is
   signal done_1            : std_logic := '0';  -- the TLAST of this packet has been taken
   signal done_2            : std_logic := '0';
   signal take_sample       : std_logic;
+  signal core_ready        : std_logic;
 
   signal settings          : std_logic_vector(g_settings_words*c_word_width-1 downto 0);
   signal settings_valid    : std_logic;
@@ -168,6 +177,7 @@ architecture rtl of pkt_shell_1_0 is
 
 begin
 
+  assert not (g_buffered and g_two_outputs) report "g_two_outputs needs results at once" severity failure;
   assert c_margin < 2**c_fifo_log2 - 4 report "g_core_latency is too large" severity failure;
 
   ------------------------------------------------------------------------------
@@ -211,7 +221,9 @@ begin
   in_2_valid   <= i_in_2.valid when g_two_inputs else '1';
   o_in_1_ready <= in_1_ready;
   o_in_2_ready <= in_2_ready when g_two_inputs else '0';
-  take_sample  <= '1' when state = s_samples and room = '1' and i_in_1.valid = '1' and in_2_valid = '1' else '0';
+  core_ready   <= i_ready when g_buffered else room;
+  o_room       <= room;
+  take_sample  <= '1' when state = s_samples and core_ready = '1' and i_in_1.valid = '1' and in_2_valid = '1' else '0';
 
   process (all)
   begin

@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from dsp_coproc_python.blocks_1_0 import Fft
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain
 
 DATA_WIDTH = 27         # inside the blocks
@@ -97,3 +98,64 @@ def coeff_memory(samples: Stream, coefficients: tuple, block_length: int, gain: 
     index = np.arange(len(samples)) % block_length
     return _gain_out(Stream(np.asarray(coefficients[0])[index], np.asarray(coefficients[1])[index],
                             samples.saturated), COEFFICIENT_WIDTH, 0, gain)
+
+
+def fft_frames(samples: Stream, settings: Fft) -> tuple:
+    """(I, Q) of the frames that the FFT works on, one in each row"""
+    new = settings.size - settings.overlap
+    count = -(-len(samples) // new)
+    index = np.arange(count)[:, None] * new + np.arange(settings.size)
+    # Zeros before the first sample, and after the last one
+    return tuple(np.concatenate([np.zeros(settings.overlap, np.int64), part,
+                                 np.zeros(count * new - len(part), np.int64)])[index]
+                 for part in (samples.i, samples.q))
+
+
+def fft(samples: Stream, settings: Fft, gain: Gain) -> Stream:
+    """The output of pkt_fft"""
+    samples = _shift_in(samples, gain.in_shift, DATA_WIDTH)
+    i, q = fft_frames(samples, settings)
+    if settings.inverse:
+        i, q = q, i
+    frames, size = i.shape
+    saturated = samples.saturated
+
+    def narrow(parts, shift):
+        nonlocal saturated
+        results = [shift_round(part, shift, DATA_WIDTH) for part in parts]
+        saturated = saturated or any(result[1] for result in results)
+        return tuple(result[0] for result in results)
+
+    for number, shift in enumerate(settings.stage_shifts):
+        stage = settings.size_log2 - 1 - number  # it combines values that are 2**stage apart
+        delay = 1 << stage
+        i, q = (part.reshape(frames, -1, 2, delay) for part in (i, q))
+        a_i, a_q, b_i, b_q = i[:, :, 0], q[:, :, 0], i[:, :, 1], q[:, :, 1]
+        paired = stage % 2 == 0 and number > 0  # the second stage of a radix 2**2 pair
+        if paired:  # the second half of each pair times -j
+            b_i, b_q = b_i.copy(), b_q.copy()
+            b_i[:, 1::2], b_q[:, 1::2] = b_q[:, 1::2].copy(), -b_i[:, 1::2]
+        sign = -1 if settings.input_centered and number == 0 else 1
+        i = np.stack([a_i + b_i, sign * (a_i - b_i)], axis=2)
+        q = np.stack([a_q + b_q, sign * (a_q - b_q)], axis=2)
+        i, q = narrow((i, q), shift)
+        if stage % 2 == 0 and stage > 0:
+            # Results of a pair come in the order k = 0, 2, 1, 3, those of a single stage k = 0, 1
+            orders = (0, 2, 1, 3) if paired else (0, 1)
+            exponents = np.concatenate([k * np.arange(delay) for k in orders])
+            angles = 2 * np.pi * exponents / (delay * len(orders))
+            limit = (1 << (COEFFICIENT_WIDTH - 1)) - 1
+            w_i, w_q = np.rint(limit * np.cos(angles)).astype(np.int64), -np.rint(limit * np.sin(angles)).astype(np.int64)
+            i, q = (part.reshape(frames, -1, len(exponents)) for part in (i, q))
+            i, q = narrow((i * w_i - q * w_q, i * w_q + q * w_i), COEFFICIENT_WIDTH - 1)
+
+    i, q = i.reshape(frames, size), q.reshape(frames, size)
+    index = np.arange(size)
+    reverse = sum((index >> bit & 1) << (settings.size_log2 - 1 - bit) for bit in range(settings.size_log2))
+    if settings.output_centered:
+        reverse = reverse[index ^ size // 2]
+    part = reverse[settings.first:settings.first + settings.output_count]
+    i, q = i[:, part].reshape(-1), q[:, part].reshape(-1)
+    if settings.inverse:
+        i, q = q, i
+    return _gain_out(Stream(i, q, saturated), DATA_WIDTH, 0, gain)

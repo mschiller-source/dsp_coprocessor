@@ -88,9 +88,11 @@ Things to know:
 1. Put `tb_<block>_<major>_<minor>.vhd` in `ip/<block>/testbench/`. A VUnit testbench has a `runner_cfg` generic and calls `test_runner_setup` and `test_runner_cleanup`; the existing testbenches show the conventions. Seed random data from VUnit's seed (`get_seed(runner_cfg)`), so that every run tries new data and a failure can be repeated with `--seed`.
 2. Add the directory to `run.py` with `add_tb(...)`, cocotb tests with `add_cocotb(...)`, and the block's sources to `dsp_coproc_python/compile_dsp_coproc.py` if they are not there.
 3. Configurations with different generics go in a setup function in `dsp_coproc_python/tb_<block>_<major>_<minor>.py`, called from `run.py`.
-4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish), and write files to `output_file_path(...)` from the same module.
+4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish, and fails a test that has not ended after 2.5 ms of simulated time), and write files to `output_file_path(...)` from the same module.
 
-`python scripts/check_testbenches.py` checks that no testbench file is left out of `run.py`, and that `vhdl_ls.toml`, the project file of the VHDL LS extension for VS Code, has every VHDL file. A block that follows the layout above is in it without a change.
+`python scripts/check_testbenches.py` checks that no testbench file is left out of `run.py`.
+
+After adding, renaming or removing a VHDL file run `python scripts/generate_vhdl_ls.py`. It lists every file in `vhdl_ls.toml`, the project file of the VHDL LS extension for VS Code, which reads the project again when that file changes.
 
 After changing a register map in `ip/<block>/cheby/` run `python scripts/generate_registers.py`. It writes the VHDL, the documentation and the Python constants.
 
@@ -100,7 +102,7 @@ After changing a register map in `ip/<block>/cheby/` run `python scripts/generat
 
 | Job | What it does | When |
 | --- | --- | --- |
-| `lint` | `ruff` on the Python sources, the checks above of testbenches and register maps, analysis of all VHDL with NVC and GHDL | always |
+| `lint` | `ruff` on the Python sources, the checks above of testbenches, `vhdl_ls.toml` and register maps, analysis of all VHDL with NVC and GHDL | always |
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
 | `ghdl_sim` | the same with GHDL, without `.noghdl` | started by hand |
 | `nvc_long_sim` | NVC with `--long`, only the testbenches it makes longer (`--with-attributes .long`), many hours | started by hand |
@@ -116,12 +118,13 @@ One line per block. "Tests" is the number of tests `run.py` runs for it without 
 | `axi_sgdma` | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 3, and those of `dsp_coproc_loopback` |
 | `axil_decoder` | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | `axis_skidbuffer` | Registers an AXI stream in both directions at one beat per clock | 6 |
-| `dsp_coproc` | The coprocessor: DMA, router and all processing blocks | 7 |
+| `dsp_coproc` | The coprocessor: DMA, router and all processing blocks | 9 |
 | `dsp_coproc_loopback` | DMA and router without signal processing | 23 |
 | `fifo_sync` | FIFO with one clock, in distributed, block or UltraRAM | 10 |
 | `pkg_dsp_coproc` | Stream width and packet header, shared by every block | 3 |
 | `pkt_coeff_memory` | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |
 | `pkt_complex_mult` | Processing block: multiplies two streams | 7 |
+| `pkt_fft` | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 22 |
 | `pkt_router` | Sends each packet through the blocks that its header lists | 14 |
 | `pkt_settings` | Finds the settings of a block in the header of each packet | 9 |
 | `pkt_shell` | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |

@@ -3,9 +3,10 @@
 #
 # Project file of the VHDL LS language server (VS Code extension hbohlin.vhdl-ls, which the dev
 # container installs). It gives the editor the same library that run.py compiles for simulation.
-# scripts/check_testbenches.py, which CI runs, fails if a VHDL file in ip/ is not in it.
 #
-# After changing this file run "VHDL LS: Restart VHDL LS language server" from the command palette.
+# After adding, renaming or removing a VHDL file run scripts/generate_vhdl_ls.py, which writes the list
+# below. CI fails if it is not up to date. The list has no wildcards on purpose: the language server
+# reads the project again when this file changes, and so it notices new files.
 standard = "2008"
 
 [lint]
@@ -15,8 +16,50 @@ unused = "hint"
 
 [libraries]
 
-# A new block that follows the ip/<block>/hdl and ip/<block>/testbench layout needs no change here
+# Written by scripts/generate_vhdl_ls.py
 dsp_coproc.files = [
-  "ip/*/hdl/*.vhd",
-  "ip/*/testbench/*.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_channel_regs_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_global_regs_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_mm2s_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_pack_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_read_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_ring_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_s2mm_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_unpack_1_0.vhd",
+  "ip/axi_sgdma/hdl/axi_sgdma_write_1_0.vhd",
+  "ip/axi_sgdma/hdl/pkg_axi_sgdma_1_0.vhd",
+  "ip/axi_sgdma/testbench/axi_sgdma_pack_cocotb_1_0.vhd",
+  "ip/axil_decoder/hdl/axil_decoder_1_0.vhd",
+  "ip/axil_decoder/hdl/pkg_axil_1_0.vhd",
+  "ip/axis_skidbuffer/hdl/axis_skidbuffer_1_0.vhd",
+  "ip/dsp_coproc/hdl/dsp_coproc_1_0.vhd",
+  "ip/dsp_coproc_loopback/hdl/dsp_coproc_loopback_1_0.vhd",
+  "ip/fifo_sync/hdl/fifo_sync_1_0.vhd",
+  "ip/pkg_dsp_coproc/hdl/pkg_dsp_coproc_1_0.vhd",
+  "ip/pkg_dsp_coproc/testbench/pkg_dsp_coproc_cocotb_1_0.vhd",
+  "ip/pkt_coeff_memory/hdl/pkt_coeff_memory_1_0.vhd",
+  "ip/pkt_coeff_memory/hdl/pkt_coeff_memory_regs_1_0.vhd",
+  "ip/pkt_coeff_memory/testbench/pkt_coeff_memory_cocotb_1_0.vhd",
+  "ip/pkt_complex_mult/hdl/complex_mult_1_0.vhd",
+  "ip/pkt_complex_mult/hdl/pkt_complex_mult_1_0.vhd",
+  "ip/pkt_complex_mult/testbench/pkt_complex_mult_cocotb_1_0.vhd",
+  "ip/pkt_fft/hdl/fft_butterfly_1_0.vhd",
+  "ip/pkt_fft/hdl/fft_core_1_0.vhd",
+  "ip/pkt_fft/hdl/fft_reorder_1_0.vhd",
+  "ip/pkt_fft/hdl/fft_twiddle_1_0.vhd",
+  "ip/pkt_fft/hdl/pkg_fft_1_0.vhd",
+  "ip/pkt_fft/hdl/pkt_fft_1_0.vhd",
+  "ip/pkt_fft/testbench/pkt_fft_cocotb_1_0.vhd",
+  "ip/pkt_router/hdl/axis_crossbar_1_0.vhd",
+  "ip/pkt_router/hdl/pkg_pkt_router_1_0.vhd",
+  "ip/pkt_router/hdl/pkt_router_1_0.vhd",
+  "ip/pkt_router/hdl/pkt_router_control_1_0.vhd",
+  "ip/pkt_router/hdl/pkt_router_ingress_1_0.vhd",
+  "ip/pkt_router/testbench/pkt_router_cocotb_1_0.vhd",
+  "ip/pkt_router/testbench/pkt_router_test_block_1_0.vhd",
+  "ip/pkt_settings/hdl/pkt_settings_1_0.vhd",
+  "ip/pkt_shell/hdl/pkg_pkt_shell_1_0.vhd",
+  "ip/pkt_shell/hdl/pkt_shell_1_0.vhd",
+  "ip/shift_round/hdl/shift_round_1_0.vhd",
 ]

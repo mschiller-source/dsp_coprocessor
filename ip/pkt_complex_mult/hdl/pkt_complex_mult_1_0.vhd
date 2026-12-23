@@ -75,6 +75,7 @@ begin
       i_out_1_ready => i_out_ready,
       o_out_2       => open,
       o_settings    => open,
+      o_room        => open,
       o_active      => open,
       o_start       => open,
       o_valid       => valid,
