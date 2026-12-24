@@ -120,9 +120,9 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 38,577 LUTs (33 %),
-45,889 registers (20 %), 37 of 144 block RAMs, 22 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.06 ns to spare.
-The tightest paths are in the FIR, where one register controls all taps.
+Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 38,557 LUTs (33 %),
+48,803 registers (21 %), 37 of 144 block RAMs, 22 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.21 ns to spare.
+The tightest paths are in the FIR, from the counter of its phase through the delay lines to the DSPs.
 
 ## Test
 

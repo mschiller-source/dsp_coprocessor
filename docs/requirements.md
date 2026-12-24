@@ -341,25 +341,25 @@ What exists has been routed for the KR260 part, without the processor, at 250 MH
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 38,577 (33 %) | 37 | 22 | 225 | 0.06 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 38,557 (33 %) | 37 | 22 | 225 | 0.21 ns |
 | DMA and router alone, 2 + 1 channels | 4,117 (3.5 %) | 6 | | | 0.49 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be | 22,339 (19 %) | 32 | | | 0.28 ns |
 
 Vivado stops improving a design once it meets the timing, so the slack goes up and down by some tenths
-of a nanosecond from one version to the next. The tightest paths are in the FIR, from the number of the coefficient to the DSPs.
+of a nanosecond from one version to the next. The tightest paths are in the FIR, from the counter of its phase through the delay lines to the DSPs.
 
 The blocks of the complete coprocessor:
 
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
-| DMA | 3,211 | 6 | | |
-| Router, with all blocks connected | 5,963 | | | |
-| Coefficient memory | 800 | | 4 | 2 |
-| Complex multiplier, each of the two | 1,183 | | | 6 |
-| FFT of up to 8192 points, each of the two | 8,609 | 9 | 9 | 26 |
-| NCO | 1,129 | 0.5 | | 5 |
-| FIR, 32 DSPs each for I and Q | 3,312 | 8 | | 66 |
-| CFAR detector | 2,579 | 4.5 | | 4 |
+| DMA | 3,213 | 6 | | |
+| Router, with all blocks connected | 5,960 | | | |
+| Coefficient memory | 802 | | 4 | 2 |
+| Complex multiplier, each of the two | 1,181 | | | 6 |
+| FFT of up to 8192 points, each of the two | 8,606 | 9 | 9 | 26 |
+| NCO | 1,131 | 0.5 | | 5 |
+| FIR, 32 DSPs each for I and Q | 3,302 | 8 | | 66 |
+| CFAR detector | 2,577 | 4.5 | | 4 |
 | Resampler | 2,034 | | | 84 |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is

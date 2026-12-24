@@ -23,7 +23,8 @@
 --                  a clock earlier, and with D = 1 there is no time for that in one block. So a row gets
 --                  its samples from two taps before, delayed by two blocks.
 --
--- The memories are not cleared. Old samples in them are gone after 2*N-1 blocks.
+-- The memories are not cleared. Old samples in them are gone after 2*N-1 blocks. Between them and the DSPs is
+-- a register for each sample, as the wires to the DSPs are long. The next memory of a line has no time to wait for it.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -111,14 +112,16 @@ architecture rtl of fir_core_1_0 is
   constant c_control_idle : t_control := (phase => "0000", reverse => "0000", others => '0');
 
   constant c_levels       : natural  := f_log2(c_columns) - 1;            -- of adders, before the accumulator
-  constant c_add          : positive := c_rows - 1 + 4 + c_levels;        -- a sum goes to the accumulator
+  constant c_add          : positive := c_rows - 1 + 5 + c_levels;        -- a sum goes to the accumulator
   constant c_done         : positive := c_add + 1 + 4;                    -- a result has been rounded
   signal control          : t_control_array(0 to c_done);
   signal control_now      : t_control;
   signal control_delay    : t_control_array(1 to c_done) := (others => c_control_idle);
+  -- The phase goes to four memories of 52 bits for reading, and to as many for writing
+  attribute max_fanout    : integer;
+  attribute max_fanout of control_delay : signal is 64;
 
   signal phase            : unsigned(3 downto 0) := (others => '0');
-  signal phase_next       : unsigned(3 downto 0);
   signal odd              : std_logic := '0';
   signal blocks_to_drop   : natural range 0 to 2*g_num_dsps := 0;
 
@@ -127,6 +130,8 @@ architecture rtl of fir_core_1_0 is
   type t_samples is array (0 to g_num_dsps-1) of t_sample;
   signal forward          : t_samples;
   signal backward         : t_samples;
+  signal forward_dsp      : t_samples;  -- a clock later
+  signal backward_dsp     : t_samples;
 
   type t_coefficients is array (0 to g_num_dsps-1) of signed(17 downto 0);
   signal coefficient      : t_coefficients;
@@ -159,20 +164,14 @@ begin
   control_now.last    <= i_last;
   control             <= control_now & control_delay;
 
-  process (all)
-  begin
-    phase_next <= phase;
-    if i_start = '1' or (i_valid = '1' and phase = 0) then
-      phase_next <= i_decimation;
-    elsif i_valid = '1' then
-      phase_next <= phase - 1;
-    end if;
-  end process;
-
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      phase <= phase_next;
+      if i_start = '1' or (i_valid = '1' and phase = 0) then
+        phase <= i_decimation;
+      elsif i_valid = '1' then
+        phase <= phase - 1;
+      end if;
       if i_valid = '1' and phase = 0 then
         odd <= not odd;
         if blocks_to_drop /= 0 then
@@ -266,15 +265,21 @@ begin
     end generate;
   end generate;
 
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      forward_dsp  <= forward;
+      backward_dsp <= backward;
+    end if;
+  end process;
+
   ------------------------------------------------------------------------------
-  -- Coefficients
+  -- Coefficients. They come two clocks after the address, together with the sum of the two samples that they are for.
   ------------------------------------------------------------------------------
   gen_coefficients : for row in 0 to c_rows-1 generate
     signal write       : std_logic_vector(0 to c_columns-1);
     signal data        : std_logic_vector(18*c_columns-1 downto 0);
-    signal early_phase : unsigned(3 downto 0);  -- of the next clock: the memory takes one more than there is
   begin
-    early_phase <= phase_next when row = 0 else control(maximum(row, 1) - 1).phase;
 
     memory : entity dsp_coproc.fir_coeff_memory_1_0
       generic map (g_columns => c_columns)
@@ -283,7 +288,7 @@ begin
         i_write         => write,
         i_write_address => i_write_set & i_write_phase,
         i_write_data    => i_write_data,
-        i_read_address  => i_set & early_phase,
+        i_read_address  => i_set & control(row).phase,
         o_data          => data
       );
 
@@ -324,8 +329,8 @@ begin
       dsp : entity dsp_coproc.fir_tap_1_0
         port map (
           i_clk         => i_clk,
-          i_forward     => signed(forward(tap)(26*part+25 downto 26*part)),
-          i_backward    => signed(backward(tap)(26*part+25 downto 26*part)),
+          i_forward     => signed(forward_dsp(tap)(26*part+25 downto 26*part)),
+          i_backward    => signed(backward_dsp(tap)(26*part+25 downto 26*part)),
           i_coefficient => coefficient(tap),
           i_sum         => sum_before,
           o_sum         => sum(tap)
