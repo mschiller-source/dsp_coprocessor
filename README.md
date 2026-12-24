@@ -33,11 +33,13 @@ licenses/          Licences of code taken from other projects
 docs/              requirements and design documents
 dsp_coproc_python/ Python package: testbench configurations (tb_*.py), cocotb tests (cocotb_*.py),
                    fixed point models, register map constants, code that can be run in either simulation or for hardware testing.
-scripts/           helper scripts: virtual environment, checks used by CI
+scripts/           helper scripts: virtual environment, checks used by CI, Vivado build
+vivado/            Vivado build script and constraints
 run.py             runs the testbenches, see below
 vhdl_ls.toml       project file of the VHDL LS extension for VS Code
 requirements_*.txt pinned Python packages
-.gitlab-ci.yml     CI jobs
+.gitlab-ci.yml     CI jobs on GitLab
+.github/workflows/ CI jobs on GitHub
 ```
 
 While <block> is based on function, for example: axi_sgdma, the file underneath will feature a version number as part of the file name so in axi_sgdma/hdl/axi_sgdma_1_0.vhd might be the top level
@@ -70,8 +72,6 @@ The Python package versions are pinned in `requirements_ci.txt` and `requirement
 VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)      # all VHDL-only testbenches
 python run.py "*skidbuffer*"                                  # the tests that match a pattern
 python run.py --list                                          # list the tests
-python run.py --long                                          # longer variants of some testbenches
-python run.py --long --with-attributes .long                  # only the testbenches that --long makes longer
 python run.py --known-failures                                # also the tests that show a known, open problem
 python run.py --seed <seed> <test>                            # repeat a run with the seed it printed
 ```
@@ -80,16 +80,26 @@ Things to know:
 
 - `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"` and `detections.png` after `"*detected_echoes*"`. In CI they are among the artifacts of the job.
 - Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too. With `DSP_COPROC_LOG_BUSES=1` in the environment the output also has every transfer on the AXI buses.
-- Testbenches that a simulator cannot run in reasonable time carry an attribute: `.noghdl` (very slow in GHDL, or not possible in it), `.noquestafree` (not with the free Questa Altera Starter edition). Leave them out with `--without-attributes .noghdl`.
-- Tests with the attribute `.long` try more random packets with `--long`. Those with `.long_only` only run with it; at the moment no test has this one. Tests with `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
-- Questa works on a machine that has it (`VUNIT_SIMULATOR=modelsim`), but CI does not use it. Use `--unique-sim` with it: Questa now and then does not return after a test has finished, and with a simulator per test `run.py` ends it.
+- Testbenches that GHDL cannot run in reasonable time carry the attribute `.noghdl`. Leave them out with `--without-attributes .noghdl`.
+- A test counts as long if it takes more than 45 minutes on its own. No test does, so there is no option or CI job for long tests: every run has all of them. Tests with the attribute `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
+- Use `--unique-sim` with Questa (`VUNIT_SIMULATOR=modelsim`). Now and then it does not return after a test has finished, and with a simulator per test `run.py` ends it.
+- Questa 2025.2 can give a wrong size to an array in a function that has no arguments. It happens when the size comes from a generic, the array has no initial value, and the test sets the generic: Questa then takes the generic's default. Give such an array an initial value.
+
+## Building with Vivado
+
+```
+python scripts/build_ooc.py                                   # the complete coprocessor, about 10 minutes
+python scripts/build_ooc.py pkt_fir_1_0 -g g_block_id=13      # one block, with a generic it needs
+```
+
+This synthesizes, places and routes the design for the KR260 part at 250 MHz, out of context: on its own, without pins and without the processor. It fails if the timing is not met, if a net is not routed, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc).
 
 ## Adding a testbench
 
 1. Put `tb_<block>_<major>_<minor>.vhd` in `ip/<block>/testbench/`. A VUnit testbench has a `runner_cfg` generic and calls `test_runner_setup` and `test_runner_cleanup`; the existing testbenches show the conventions. Seed random data from VUnit's seed (`get_seed(runner_cfg)`), so that every run tries new data and a failure can be repeated with `--seed`.
 2. Add the directory to `run.py` with `add_tb(...)`, cocotb tests with `add_cocotb(...)`, and the block's sources to `dsp_coproc_python/compile_dsp_coproc.py` if they are not there.
 3. Configurations with different generics go in a setup function in `dsp_coproc_python/tb_<block>_<major>_<minor>.py`, called from `run.py`.
-4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish, and fails a test that has not ended after 2.5 ms of simulated time), and write files to `output_file_path(...)` from the same module.
+4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish, and fails a test that has not ended after 6 ms of simulated time), and write files to `output_file_path(...)` from the same module.
 
 `python scripts/check_testbenches.py` checks that no testbench file is left out of `run.py`.
 
@@ -117,13 +127,16 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | `lint` | `ruff` on the Python sources, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, analysis of all VHDL with NVC and GHDL | always |
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
 | `ghdl_sim` | the same with GHDL, without `.noghdl` | started by hand |
-| `nvc_long_sim` | NVC with `--long`, only the testbenches it makes longer (`--with-attributes .long`), a few minutes | started by hand |
+| `questa_sim` | all testbenches with Questa | started by hand |
+| `vivado_ooc` | the build of the coprocessor with Vivado, see above. Its artifacts are the reports and the routed design | after `nvc_sim` when a push changes the design or the build, otherwise started by hand |
 
 All jobs have the `fpga` tag and run on the runner that has the tool installs and the license.
 
+On GitHub, `.github/workflows/ci.yml` runs the same `lint` and `nvc_sim` for every push to `main` and every pull request. GHDL runs there when the workflow is started by hand with "Also run GHDL". GitHub's runners have no Questa and no Vivado, so those jobs are only on GitLab.
+
 ## Blocks
 
-One line per block, with a link to its document. "Tests" is the number of tests `run.py` runs for it without options; tests marked `--long` only run with that option.
+One line per block, with a link to its document. "Tests" is the number of tests `run.py` runs for it.
 
 | Block | What it is | Tests |
 | --- | --- | --- |

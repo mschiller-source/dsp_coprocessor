@@ -16,7 +16,7 @@ from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, Cfa
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import late_software, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
 from dsp_coproc_python.detections_1_0 import DetectionReader, Detections
@@ -501,8 +501,8 @@ async def real_sizes(dut):
     await bridge(run)()
 
 
-parameterize_test(random_correlations, "random_packets_ddr", latency=70, stall=0.0, packets=30 if LONG else 12)
-parameterize_test(random_correlations, "random_packets_slow_memory", latency=150, stall=0.6, packets=20 if LONG else 6)
+parameterize_test(random_correlations, "random_packets_ddr", latency=70, stall=0.0, packets=30)
+parameterize_test(random_correlations, "random_packets_slow_memory", latency=150, stall=0.6, packets=20)
 parameterize_test(two_packets_multiplied, "two_channels_multiplied")
 parameterize_test(both_outputs_to_software, "coefficients_to_software")
 parameterize_test(bad_packets, "unusable_packets")

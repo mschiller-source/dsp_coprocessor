@@ -19,9 +19,9 @@ from dsp_coproc_python import (tb_dsp_coproc_1_0, tb_dsp_coproc_loopback_1_0, tb
                                tb_pkt_fir_1_0, tb_pkt_nco_1_0, tb_pkt_settings_1_0, tb_shift_round_1_0)
 from dsp_coproc_python.compile_dsp_coproc import add_sources  # noqa: E402
 from dsp_coproc_python.plot_results_1_0 import draw_results  # noqa: E402
+from dsp_coproc_python.questa_1_0 import end_stuck_questa  # noqa: E402
 
 cli = VUnitCLI()
-cli.parser.add_argument("--long", action="store_true", help="also run the long variants of testbenches")
 cli.parser.add_argument("--known-failures", action="store_true",
                         help="also run the tests that show a known, open problem of a design")
 cli.parser.add_argument("--update-timing", action="store_true",
@@ -30,10 +30,7 @@ args = cli.parse_args()
 args.without_attributes = list(args.without_attributes or [])
 if not args.known_failures:
     args.without_attributes.append(".known_failure")
-if not args.long:
-    args.without_attributes.append(".long_only")
-# The cocotb tests run in the simulator and cannot see the options
-os.environ["DSP_COPROC_LONG_TESTS"] = "1" if args.long else "0"
+# The cocotb tests run in the simulator and cannot see the option
 os.environ["DSP_COPROC_UPDATE_TIMING"] = "1" if args.update_timing else "0"
 
 vu = VCST.from_args(args=args)
@@ -90,5 +87,11 @@ add_cocotb("cocotb_dsp_coproc_1_0")
 tb_dsp_coproc_1_0.setup(lib)
 
 lib.set_sim_option("disable_ieee_warnings", True)
+# Questa optimizes each design once, before its tests. Without this each test does it again, and tests
+# that run at the same time wait for each other's lock on the library.
+lib.set_sim_option("modelsim.three_step_flow", True)
+lib.set_sim_option("modelsim.vopt_flags", ["-access=rw+/."])  # for tests that use signals inside a block
+if os.environ.get("VUNIT_SIMULATOR") == "modelsim" and args.unique_sim:
+    end_stuck_questa(Path(args.output_path) / "test_output")
 
 vu.main(post_run=draw_results)

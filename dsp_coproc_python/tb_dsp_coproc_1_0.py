@@ -8,8 +8,6 @@ SMALL = dict(g_coeff_sets=3, g_coeff_set_log2=7, g_fft_max_log2=7, g_fir_num_dsp
 
 def setup(library) -> None:
     for test in library.test_bench("dsp_coproc_1_0").get_tests():
-        if "random" in test.name:
-            test.set_attribute(".long", None)  # these run longer with --long
         name = test.name.split(".")[-1]
         if name.startswith("lfm") or name == "detected_echoes":
             test.set_attribute(".noghdl", None)  # many minutes there

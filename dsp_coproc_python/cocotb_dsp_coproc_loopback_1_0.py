@@ -12,7 +12,7 @@ from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused, sleep
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
@@ -801,10 +801,10 @@ async def interrupts(dut):
 
 
 parameterize_test(registers_answer, "registers")
-parameterize_test(random_packets, "random_packets_ddr", latency=70, stall=0.0, packets=60 if LONG else 25)
-parameterize_test(random_packets, "random_packets_slow_memory", latency=150, stall=0.6, packets=40 if LONG else 12)
-parameterize_test(random_packets, "random_packets_fast_memory", latency=0, stall=0.0, packets=60 if LONG else 25)
-parameterize_test(random_packets, "random_packets_in_many_parts", latency=30, stall=0.3, packets=40 if LONG else 15,
+parameterize_test(random_packets, "random_packets_ddr", latency=70, stall=0.0, packets=60)
+parameterize_test(random_packets, "random_packets_slow_memory", latency=150, stall=0.6, packets=40)
+parameterize_test(random_packets, "random_packets_fast_memory", latency=0, stall=0.0, packets=60)
+parameterize_test(random_packets, "random_packets_in_many_parts", latency=30, stall=0.3, packets=40,
                   max_waits=(4e-9, 300e-9))
 parameterize_test(conversions, "format_conversions")
 parameterize_test(all_lengths, "lengths")

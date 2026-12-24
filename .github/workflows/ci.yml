@@ -1,0 +1,98 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# The GitHub counterpart of .gitlab-ci.yml: keep the two in step. GitHub's runners have no Questa and no
+# Vivado, so those two jobs are only on GitLab.
+#
+# lint          Python checks, no file left out of run.py, vhdl_ls.toml and register maps up to date, documents of all
+#               blocks complete, all VHDL analyzed by NVC and GHDL
+# sim (nvc)     every testbench with NVC, after lint
+# sim (ghdl)    the same with GHDL, only when asked for: Actions > CI > Run workflow, with "Also run GHDL"
+#
+# Started by hand, it can also run only some of the tests, for example *skidbuffer*.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      test_pattern:
+        description: Only the tests that match this, for example *skidbuffer*
+        type: string
+        default: ""
+      ghdl:
+        description: Also run GHDL
+        type: boolean
+        default: false
+
+# A newer push to the same branch or pull request ends the run that is still going
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/mschiller-source/fpga_docker:latest
+      options: --user root  # the checkout belongs to another user than the one of the image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
+      - run: ruff check .
+      - run: python scripts/check_testbenches.py
+      - run: python scripts/generate_vhdl_ls.py --check
+      - run: python scripts/generate_registers.py --check
+      - run: python scripts/check_docs.py
+      - run: python scripts/generate_timing.py --check
+      - run: VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
+      - run: VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl
+
+  sim:
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        simulator: ${{ fromJSON(inputs.ghdl && '["nvc", "ghdl"]' || '["nvc"]') }}
+    container:
+      image: ghcr.io/mschiller-source/fpga_docker:latest
+      options: --user root
+    env:
+      VUNIT_SIMULATOR: ${{ matrix.simulator }}
+      RUN_ARGS: ${{ matrix.simulator == 'ghdl' && '--without-attributes .noghdl' || '' }}
+      TEST_PATTERN: ${{ inputs.test_pattern }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
+      - name: Run the testbenches
+        run: python run.py --xunit-xml sim.xml --num-threads "$(nproc)" $RUN_ARGS ${TEST_PATTERN:+"$TEST_PATTERN"}
+      # GitHub does not read test reports: this puts the result on the page of the run
+      - name: Show the results
+        if: always()
+        run: python scripts/junit_to_markdown.py sim.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ matrix.simulator }}_sim
+          path: |
+            sim.xml
+            vunit_out/**/output.txt
+            vunit_out/*.png
+          retention-days: 7
+          if-no-files-found: ignore

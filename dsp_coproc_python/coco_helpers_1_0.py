@@ -18,10 +18,9 @@ from cocotb.triggers import ClockCycles, Timer
 from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, MemoryFormat, PacketHeader, Tsf, Tsi
 
 CLOCK_NS = 4  # 250 MHz, the clock the design is for
-LONG = os.environ.get("DSP_COPROC_LONG_TESTS") == "1"
 # Simulated time after which a test fails. Without it a design that never stops, or never answers,
-# would keep the test running for ever. The longest test takes 0.4 ms.
-LIMIT_MS = 6 if LONG else 2.5
+# would keep the test running for ever. The longest test takes 1.8 ms.
+LIMIT_MS = 6
 LOG_BUSES = os.environ.get("DSP_COPROC_LOG_BUSES") == "1"
 BUSES = ("s_axil", "s_axis", "m_axis", *(f"{side}{number}_axis" for side in "sm" for number in range(16)))
 

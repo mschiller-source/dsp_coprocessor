@@ -5,10 +5,17 @@
 #               blocks complete, all VHDL analyzed by NVC and GHDL
 # nvc_sim       every testbench with NVC, after lint
 # ghdl_sim      the same with GHDL, started by hand
-# nvc_long_sim  the long variants of testbenches with NVC, started by hand
+# questa_sim    the same with Questa, started by hand
+# vivado_ooc    synthesis, place and route of the coprocessor at 250 MHz, out of context. Runs by itself
+#               when a push changes the design or the build, otherwise started by hand
+#
+# .github/workflows/ci.yml has lint, nvc_sim and ghdl_sim for GitHub: keep the two in step.
 #
 # To run only some tests, start a pipeline or a manual job with the variable TEST_PATTERN set, for
 # example TEST_PATTERN="*skidbuffer*".
+#
+# Questa and Vivado are not in the image: the runner mounts them on /tools, with their licenses. Job
+# shells are not login shells, so these jobs read the script that puts the tools on the PATH.
 
 variables:
   TEST_PATTERN: ""
@@ -16,6 +23,7 @@ variables:
 stages:
   - lint
   - sim
+  - build
 
 default:
   image: ghcr.io/mschiller-source/fpga_docker:latest
@@ -65,10 +73,44 @@ ghdl_sim:
     VUNIT_SIMULATOR: ghdl
     RUN_ARGS: "--without-attributes .noghdl"
 
-nvc_long_sim:
+questa_sim:
   extends: .sim
   when: manual
   allow_failure: true
   variables:
-    VUNIT_SIMULATOR: nvc
-    RUN_ARGS: "--long --with-attributes .long"
+    VUNIT_SIMULATOR: modelsim
+    RUN_ARGS: "--unique-sim"  # a simulator per test, see dsp_coproc_python/questa_1_0.py
+  script:
+    - . /etc/profile.d/fpga-tools.sh
+    - vsim -version
+    - !reference [.sim, script]
+
+vivado_ooc:
+  stage: build
+  rules:
+    # Like the other jobs, which have no rules: not once more for a merge request
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    # Without the "if", "changes" is true for every pipeline that is not a push
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH
+      changes:
+        - ip/**/hdl/*.vhd
+        - vivado/*
+        - scripts/build_ooc.py
+        - dsp_coproc_python/compile_dsp_coproc.py
+    - when: manual
+      allow_failure: true
+  script:
+    - . /etc/profile.d/fpga-tools.sh
+    - vivado -version
+    - python scripts/build_ooc.py --output-path build/ooc
+  artifacts:
+    when: always
+    paths:
+      - build/ooc/summary.md
+      - build/ooc/*.rpt
+      - build/ooc/vivado.log
+      - build/ooc/post_route.dcp
+    expire_in: 1 week
+    reports:
+      junit: build/ooc/junit.xml
