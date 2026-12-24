@@ -98,7 +98,7 @@ A block must take each packet up to its `tlast`, and end each packet it sends wi
 
 ## Size
 
-3,322 LUTs and 3,173 registers for 2 streams from software and the 6 blocks of the routed `dsp_coproc`.
+3,738 LUTs and 3,464 registers for 2 streams from software and the 7 blocks of the routed `dsp_coproc`.
 
 ## Test
 

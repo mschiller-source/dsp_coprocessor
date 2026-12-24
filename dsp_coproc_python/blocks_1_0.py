@@ -7,12 +7,14 @@
     hops = route(coeff_memory_hop(0, 8192), complex_mult_hop(), to_software_hop(0))
     channel.send(PacketHeader(hops=hops).to_bytes() + samples)
 """
+import operator
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Optional
 
 from dsp_coproc_python.packet_1_0 import Gain, Hop, connect_in_order, put_bits
 from dsp_coproc_python.registers import pkt_coeff_memory_regs_1_0 as regs
+from dsp_coproc_python.registers import pkt_fir_regs_1_0 as fir_regs
 from dsp_coproc_python.sgdma_1_0 import Hardware
 
 # Numbers 0 to 7 are the DMA channels to software
@@ -21,9 +23,11 @@ COMPLEX_MULT = 9
 FFT_0 = 10
 FFT_1 = 11
 NCO = 12
+FIR = 13
 TWO_OUTPUTS = (COEFF_MEMORY, NCO)
 
 COEFF_MEMORY_WINDOW = 0x1000
+FIR_WINDOW = 0x2000
 
 
 def to_software_hop(channel: int) -> Hop:
@@ -116,6 +120,7 @@ class Nco:
 
     def after(self, count: int, **others) -> "Nco":
         """For the next packet, to go on where one with this many samples ends. Give it another seed too."""
+        count = operator.index(count)  # the numbers get too large for the integers of numpy
         return replace(self, start_phase=(self.start_phase + count * self.phase_step
                                           + count * (count - 1) // 2 * self.step_growth) % TURN,
                        phase_step=(self.phase_step + count * self.step_growth) % TURN, **others)
@@ -130,26 +135,39 @@ def nco_hop(nco: Nco, gain: Gain = Gain(), block_id: int = NCO) -> Hop:
     return Hop(block_id, settings=(gain.to_word(), *nco.to_words()))
 
 
+def fir_hop(coeff_set: int, gain_i: Gain = Gain(), gain_q: Optional[Gain] = None, block_id: int = FIR) -> Hop:
+    """The coefficients and the decimation are those that the set was loaded with. gain_q None: as for I."""
+    return Hop(block_id, settings=(gain_i.to_word(), (gain_i if gain_q is None else gain_q).to_word(),
+                                   put_bits("coeff_set", coeff_set, 0, 16)))
+
+
 def route(*hops) -> list:
     """The hops one after the other. Both outputs of a block that has two go to the next one."""
     return connect_in_order(list(hops), two_outputs=TWO_OUTPUTS)
 
 
-class CoeffMemory:
-    """Loads the coefficient memory"""
+class RegisterWindow:
+    """The registers of a block"""
 
-    def __init__(self, hardware: Hardware, window: int = COEFF_MEMORY_WINDOW):
+    def __init__(self, hardware: Hardware, window: int):
         self.hardware = hardware
         self.window = window
-        info = self.read(regs.ADDR_INFO)
-        self.num_sets = (info & regs.INFO_NUM_SETS) >> regs.INFO_NUM_SETS_OFFSET
-        self.set_size = (info & regs.INFO_SET_SIZE) >> regs.INFO_SET_SIZE_OFFSET
 
     def read(self, register: int) -> int:
         return self.hardware.read_register(self.window + register)
 
     def write(self, register: int, value: int) -> None:
         self.hardware.write_register(self.window + register, value)
+
+
+class CoeffMemory(RegisterWindow):
+    """Loads the coefficient memory"""
+
+    def __init__(self, hardware: Hardware, window: int = COEFF_MEMORY_WINDOW):
+        super().__init__(hardware, window)
+        info = self.read(regs.ADDR_INFO)
+        self.num_sets = (info & regs.INFO_NUM_SETS) >> regs.INFO_NUM_SETS_OFFSET
+        self.set_size = (info & regs.INFO_SET_SIZE) >> regs.INFO_SET_SIZE_OFFSET
 
     @property
     def active_set(self):
@@ -177,3 +195,60 @@ class CoeffMemory:
             self.write(regs.ADDR_DATA_Q, word_q)  # this one writes both, and goes on to the next address
         if count := (self.refused - refused) & regs.REFUSED_COUNT:
             raise RuntimeError(f"{count} coefficients were not written: a packet is using set {coeff_set}")
+
+
+class FirFilter(RegisterWindow):
+    """Loads the coefficient sets of the FIR
+
+    A set is for one decimation, and has 2 * num_dsps * decimation taps. The second half of them is the
+    mirror image of the first half, so only that is loaded: from the outermost coefficient to the middle.
+    """
+
+    def __init__(self, hardware: Hardware, window: int = FIR_WINDOW):
+        super().__init__(hardware, window)
+        info = self.read(fir_regs.ADDR_INFO)
+        self.num_dsps = (info & fir_regs.INFO_NUM_DSPS) >> fir_regs.INFO_NUM_DSPS_OFFSET
+        self.num_sets = (info & fir_regs.INFO_NUM_SETS) >> fir_regs.INFO_NUM_SETS_OFFSET
+        self.max_decimation = (info & fir_regs.INFO_MAX_DECIMATION) >> fir_regs.INFO_MAX_DECIMATION_OFFSET
+
+    @property
+    def active_set(self):
+        """The set that a packet is using now, or None"""
+        status = self.read(fir_regs.ADDR_STATUS)
+        return (status & fir_regs.STATUS_SET) >> fir_regs.STATUS_SET_OFFSET if status & fir_regs.STATUS_ACTIVE else None
+
+    @property
+    def loaded_sets(self) -> list:
+        """The sets that packets can use"""
+        loaded = (self.read(fir_regs.ADDR_STATUS) & fir_regs.STATUS_LOADED) >> fir_regs.STATUS_LOADED_OFFSET
+        return [number for number in range(self.num_sets) if loaded >> number & 1]
+
+    @property
+    def refused(self) -> int:
+        """Writes that had no effect, modulo 65536"""
+        return self.read(fir_regs.ADDR_REFUSED)
+
+    def load(self, coeff_set: int, decimation: int, half, shift: int = 0) -> None:
+        """Writes the first half of the coefficients, 18 bits each. An error if a packet is using the set.
+
+        shift is for coefficients that are 2**shift times as large as the filter should have them.
+        """
+        if not 0 <= coeff_set < self.num_sets:
+            raise ValueError(f"there is no coefficient set {coeff_set}")
+        if not 1 <= decimation <= self.max_decimation:
+            raise ValueError(f"the decimation is 1 to {self.max_decimation}, not {decimation}")
+        if len(half) != self.num_dsps * decimation:
+            raise ValueError(f"half of the coefficients for a decimation of {decimation} are "
+                             f"{self.num_dsps * decimation}, not {len(half)}")
+        if not 0 <= shift <= 15:
+            raise ValueError(f"the shift is 0 to 15, not {shift}")
+        words = [put_bits("coefficient", operator.index(value), 0, fir_regs.COEFFICIENT_VALUE_WIDTH, signed=True)
+                 | coeff_set << fir_regs.COEFFICIENT_SET_OFFSET for value in half]
+        refused = self.refused
+        self.write(fir_regs.ADDR_SETUP, put_bits("coeff_set", coeff_set, fir_regs.SETUP_SET_OFFSET, fir_regs.SETUP_SET_WIDTH)
+                   | put_bits("decimation", decimation, fir_regs.SETUP_DECIMATION_OFFSET, fir_regs.SETUP_DECIMATION_WIDTH)
+                   | put_bits("shift", shift, fir_regs.SETUP_SHIFT_OFFSET, fir_regs.SETUP_SHIFT_WIDTH))
+        for word in words:
+            self.write(fir_regs.ADDR_COEFFICIENT, word)
+        if self.refused != refused or coeff_set not in self.loaded_sets:
+            raise RuntimeError(f"set {coeff_set} was not loaded: a packet is using it, or another program loads a set")

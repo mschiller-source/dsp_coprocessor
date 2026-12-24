@@ -105,7 +105,7 @@ flowchart LR
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-1,200 LUTs, 1,340 registers, half a block RAM and 5 DSPs, 2 of them for the gain.
+1,133 LUTs, 1,340 registers, half a block RAM and 5 DSPs, 2 of them for the gain.
 
 ## Test
 

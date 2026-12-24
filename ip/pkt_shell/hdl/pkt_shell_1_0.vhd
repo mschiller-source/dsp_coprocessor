@@ -8,7 +8,9 @@
 --
 -- The core is a pipeline that never stops: it takes a sample whenever o_valid is high and gives a
 -- result with i_valid at most g_core_latency clocks later. The shell lets a sample in only when there
--- is room for its result in the FIFO at the output. The core gives one i_last for each o_last.
+-- is room for its result in the FIFO at the output. The core gives one i_last for each o_last. It can
+-- give fewer results than it gets samples, but at least the one with i_last. It can also keep a result
+-- back until the next one is ready or the packet ends, as fir_core does. That needs no more room.
 --
 -- With g_buffered the core has memory of its own, and can give more or fewer results than it gets
 -- samples. It gets them while i_ready is high, and up to 9 more after that. It gives results while
@@ -19,6 +21,7 @@
 --                         in_shift_2 is for the second input.
 --   stream from the core  the result times out_gain times 2**-out_shift
 -- All of them round to even and saturate. Saturation sets the flag at the end of the packet.
+-- With g_separate_gains the gain word is only for I, and settings word 1 is the one for Q.
 --
 -- With g_two_outputs the first output is the input, bit for bit, and the second one has the results.
 -- Without, the results are on the first output.
@@ -45,6 +48,7 @@ entity pkt_shell_1_0 is
     g_two_inputs      : boolean  := false;
     g_two_outputs     : boolean  := false;
     g_buffered        : boolean  := false;
+    g_separate_gains  : boolean  := false;  -- I and Q have a gain word each
     g_core_latency    : positive;           -- at most 40
     g_first_width     : positive := c_data_width;
     g_second_width    : positive := c_coefficient_width;
@@ -70,6 +74,7 @@ entity pkt_shell_1_0 is
     o_settings        : out t_word_array(0 to g_settings_words-1);
     i_settings_ok     : in  std_logic := '1';  -- the core can work with these settings
     o_active          : out std_logic;         -- from o_start to the last result
+    o_checking        : out std_logic;         -- the 2 clocks before that in which i_settings_ok decides
     o_start           : out std_logic;         -- one clock, before the first sample of a packet
     o_valid           : out std_logic;
     o_last            : out std_logic;
@@ -86,7 +91,8 @@ entity pkt_shell_1_0 is
     i_last            : in  std_logic;
     i_result_i        : in  signed(g_result_width-1 downto 0);
     i_result_q        : in  signed(g_result_width-1 downto 0);
-    i_saturated       : in  std_logic := '0'   -- with i_valid
+    i_saturated       : in  std_logic := '0';  -- with i_valid
+    i_error           : in  std_logic := '0'   -- with i_last: the packet gets the error flag
   );
 end entity;
 
@@ -124,12 +130,15 @@ architecture rtl of pkt_shell_1_0 is
 
   signal settings          : std_logic_vector(g_settings_words*c_word_width-1 downto 0);
   signal settings_valid    : std_logic;
-  signal gain              : t_gain;
+  type t_gains  is array (0 to 1) of t_gain;  -- of I and of Q
+  type t_shifts is array (0 to 1) of signed(4 downto 0);
+  type t_factors is array (0 to 1) of signed(17 downto 0);
+  signal gain              : t_gains;
   signal settings_ok       : std_logic;
-  signal in_shift          : signed(4 downto 0);
-  signal in_shift_2        : signed(4 downto 0);
-  signal out_shift         : signed(4 downto 0);
-  signal out_gain          : signed(17 downto 0);
+  signal in_shift          : t_shifts;
+  signal in_shift_2        : t_shifts;
+  signal out_shift         : t_shifts;
+  signal out_gain          : t_factors;
 
   signal active            : std_logic := '0';
   signal error             : std_logic := '0';  -- in this packet
@@ -150,7 +159,7 @@ architecture rtl of pkt_shell_1_0 is
   type t_results  is array (0 to 1) of signed(g_result_width-1 downto 0);
   type t_words    is array (0 to 1) of signed(31 downto 0);
   signal result            : t_results;
-  signal gain_register     : signed(17 downto 0);
+  signal gain_register     : t_factors;
   signal product_register  : t_products;
   signal product           : t_products;
   signal scaled            : t_words;
@@ -179,6 +188,7 @@ begin
 
   assert not (g_buffered and g_two_outputs) report "g_two_outputs needs results at once" severity failure;
   assert c_margin < 2**c_fifo_log2 - 4 report "g_core_latency is too large" severity failure;
+  assert g_settings_words >= 2 or not g_separate_gains report "Q has no gain word" severity failure;
 
   ------------------------------------------------------------------------------
   -- Settings
@@ -200,16 +210,23 @@ begin
   gen_settings : for k in 0 to g_settings_words-1 generate
     o_settings(k) <= settings((k + 1)*c_word_width-1 downto k*c_word_width);
   end generate;
-  gain <= f_gain(settings(c_word_width-1 downto 0));
+  gain(0) <= f_gain(settings(c_word_width-1 downto 0));
+  gen_gain_q : if g_separate_gains generate
+    gain(1) <= f_gain(settings(2*c_word_width-1 downto c_word_width));
+  else generate
+    gain(1) <= gain(0);
+  end generate;
 
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      settings_ok <= '1' when f_gain_ok(gain) and i_settings_ok = '1' else '0';
-      in_shift    <= gain.in_shift(4 downto 0);
-      in_shift_2  <= gain.in_shift_2(4 downto 0);
-      out_shift   <= gain.out_shift(4 downto 0);
-      out_gain    <= gain.out_gain;
+      settings_ok <= '1' when f_gain_ok(gain(0)) and f_gain_ok(gain(1)) and i_settings_ok = '1' else '0';
+      for k in 0 to 1 loop
+        in_shift(k)   <= gain(k).in_shift(4 downto 0);
+        in_shift_2(k) <= gain(k).in_shift_2(4 downto 0);
+        out_shift(k)  <= gain(k).out_shift(4 downto 0);
+        out_gain(k)   <= gain(k).out_gain;
+      end loop;
     end if;
   end process;
 
@@ -319,6 +336,10 @@ begin
           end if;
       end case;
 
+      if i_valid = '1' and i_last = '1' and i_error = '1' then
+        error <= '1';
+      end if;
+
       if result_valid(c_result_delay) = '1' and result_last(c_result_delay) = '1' then
         result_done <= '1';
         active      <= '0';
@@ -336,28 +357,29 @@ begin
     end if;
   end process;
 
-  o_active <= active;
+  o_active   <= active;
+  o_checking <= '1' when state = s_settle or state = s_check else '0';
 
   ------------------------------------------------------------------------------
   -- To the core
   ------------------------------------------------------------------------------
   shift_first_i : entity dsp_coproc.shift_round_1_0
     generic map (g_in_width => 32, g_out_width => g_first_width, g_base_shift => 32 - g_first_width)
-    port map (i_clk => i_clk, i_shift => in_shift, i_data => signed(first(31 downto 0)),
+    port map (i_clk => i_clk, i_shift => in_shift(0), i_data => signed(first(31 downto 0)),
               o_data => o_first_i, o_saturated => in_saturated(1));
   shift_first_q : entity dsp_coproc.shift_round_1_0
     generic map (g_in_width => 32, g_out_width => g_first_width, g_base_shift => 32 - g_first_width)
-    port map (i_clk => i_clk, i_shift => in_shift, i_data => signed(first(63 downto 32)),
+    port map (i_clk => i_clk, i_shift => in_shift(1), i_data => signed(first(63 downto 32)),
               o_data => o_first_q, o_saturated => in_saturated(2));
 
   gen_second : if g_two_inputs generate
     shift_second_i : entity dsp_coproc.shift_round_1_0
       generic map (g_in_width => 32, g_out_width => g_second_width, g_base_shift => 32 - g_second_width)
-      port map (i_clk => i_clk, i_shift => in_shift_2, i_data => signed(second(31 downto 0)),
+      port map (i_clk => i_clk, i_shift => in_shift_2(0), i_data => signed(second(31 downto 0)),
                 o_data => o_second_i, o_saturated => in_saturated(3));
     shift_second_q : entity dsp_coproc.shift_round_1_0
       generic map (g_in_width => 32, g_out_width => g_second_width, g_base_shift => 32 - g_second_width)
-      port map (i_clk => i_clk, i_shift => in_shift_2, i_data => signed(second(63 downto 32)),
+      port map (i_clk => i_clk, i_shift => in_shift_2(1), i_data => signed(second(63 downto 32)),
                 o_data => o_second_q, o_saturated => in_saturated(4));
   else generate
     o_second_i <= (others => '0');
@@ -382,7 +404,7 @@ begin
       result           <= (i_result_i, i_result_q);
       gain_register    <= out_gain;
       for k in 0 to 1 loop
-        product_register(k) <= result(k) * gain_register;
+        product_register(k) <= result(k) * gain_register(k);
       end loop;
       product          <= product_register;
 
@@ -409,7 +431,7 @@ begin
     scale : entity dsp_coproc.shift_round_1_0
       generic map (g_in_width => g_result_width + 18, g_out_width => 32,
                    g_base_shift => 16 - (32 - g_result_width) - g_result_headroom)
-      port map (i_clk => i_clk, i_shift => out_shift, i_data => product(k),
+      port map (i_clk => i_clk, i_shift => out_shift(k), i_data => product(k),
                 o_data => scaled(k), o_saturated => out_saturated(k));
   end generate;
 

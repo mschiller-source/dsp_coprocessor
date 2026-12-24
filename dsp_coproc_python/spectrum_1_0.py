@@ -9,12 +9,15 @@ _WINDOW = (0.27105140069342, -0.43329793923448, 0.21812299954311, -0.06592544638
 _TONE_BINS = 8
 
 
-def spectrum(samples) -> np.ndarray:
-    """The level at each frequency in dB to the largest one, from 0 up, as numpy.fft.fft orders them"""
+def spectrum(samples, full_scale: bool = False) -> np.ndarray:
+    """The level at each frequency from 0 up, as numpy.fft.fft orders them, in dB to the largest one
+
+    With full_scale in dB to a tone with an amplitude of 1.
+    """
     samples = np.asarray(samples)
     angle = 2 * np.pi * np.arange(len(samples)) / len(samples)
     level = np.abs(np.fft.fft(samples * sum(term * np.cos(k * angle) for k, term in enumerate(_WINDOW))))
-    return 20 * np.log10(np.maximum(level / np.max(level), 1e-15))
+    return 20 * np.log10(np.maximum(level / (_WINDOW[0] * len(samples) if full_scale else np.max(level)), 1e-15))
 
 
 def without_tone(levels) -> np.ndarray:

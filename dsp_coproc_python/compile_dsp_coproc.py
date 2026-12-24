@@ -19,6 +19,7 @@ SOURCES = [
     "ip/pkt_coeff_memory/hdl/*.vhd",
     "ip/pkt_fft/hdl/*.vhd",
     "ip/pkt_nco/hdl/*.vhd",
+    "ip/pkt_fir/hdl/*.vhd",
     "ip/dsp_coproc/hdl/*.vhd",
 ]
 

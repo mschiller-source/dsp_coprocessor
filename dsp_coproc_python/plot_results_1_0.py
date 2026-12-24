@@ -8,7 +8,9 @@ from dsp_coproc_python.tb_dsp_coproc_1_0 import LFM_TESTS
 
 # The plot, the module that draws it, and the tests it needs, each with the file that the test writes
 PLOTS = (("correlator.png", "plot_correlator_1_0", {test: "correlator.npz" for test in LFM_TESTS}),
-         ("nco.png", "plot_nco_1_0", {"tone_quality": "nco.npz"}))
+         ("nco.png", "plot_nco_1_0", {"tone_quality": "nco.npz"}),
+         ("fir.png", "plot_fir_1_0", {"frequency_response": "fir.npz"}),
+         ("down_converter.png", "plot_down_converter_1_0", {"down_converter": "down_converter.npz"}))
 
 
 def draw_results(results) -> None:

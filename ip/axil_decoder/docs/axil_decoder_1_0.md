@@ -60,7 +60,7 @@ The records of `pkg_axil` have all signals of one direction, for 16 bit addresse
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-63 LUTs and 107 registers with 2 slaves.
+75 LUTs and 109 registers with 3 slaves.
 
 ## Test
 

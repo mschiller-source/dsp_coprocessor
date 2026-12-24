@@ -13,6 +13,7 @@ from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain
 
 DATA_WIDTH = 27         # inside the blocks
 COEFFICIENT_WIDTH = 18
+FIR_DATA_WIDTH = 26     # the FIR adds two samples before it multiplies
 
 
 class Stream(NamedTuple):
@@ -76,10 +77,13 @@ def _shift_in(stream: Stream, shift: int, width: int) -> Stream:
     return Stream(i, q, stream.saturated or saturated_i or saturated_q)
 
 
+def _scale_out(values, width: int, headroom: int, gain: Gain) -> tuple:
+    return shift_round(values * gain.out_gain, GAIN_FRACTION_BITS - (32 - width) - headroom + gain.out_shift, 32)
+
+
 def _gain_out(stream: Stream, width: int, headroom: int, gain: Gain) -> Stream:
-    shift = GAIN_FRACTION_BITS - (32 - width) - headroom + gain.out_shift
-    i, saturated_i = shift_round(stream.i * gain.out_gain, shift, 32)
-    q, saturated_q = shift_round(stream.q * gain.out_gain, shift, 32)
+    i, saturated_i = _scale_out(stream.i, width, headroom, gain)
+    q, saturated_q = _scale_out(stream.q, width, headroom, gain)
     return Stream(i, q, stream.saturated or saturated_i or saturated_q)
 
 
@@ -211,3 +215,26 @@ def fft(samples: Stream, settings: Fft, gain: Gain) -> Stream:
     if settings.inverse:
         i, q = q, i
     return _gain_out(Stream(i, q, saturated), DATA_WIDTH, 0, gain)
+
+
+def fir(samples: Stream, half, decimation: int, shift: int, gain_i: Gain, gain_q: Gain) -> Stream:
+    """The output of pkt_fir. half is the first half of the coefficients, the second one is its mirror image.
+
+    The results that would need samples from before the packet are dropped, and so is an incomplete block of
+    samples at its end. A packet without a result ends with the error flag.
+    """
+    half = np.asarray(half)
+    if not np.issubdtype(half.dtype, np.integer):
+        raise TypeError("the coefficients must be whole numbers, see quantize_fir")
+    half = half.astype(np.int64)
+    taps = np.concatenate([half, half[::-1]])
+    first = len(taps) // decimation  # one more than has to be, so that packets overlap by the number of taps
+    parts, saturated = [], samples.saturated
+    for part, gain in ((samples.i, gain_i), (samples.q, gain_q)):
+        part, saturated_in = shift_round(part, 32 - FIR_DATA_WIDTH + gain.in_shift, FIR_DATA_WIDTH)
+        part = np.convolve(part, taps)[:len(part)][decimation - 1::decimation][first:]
+        part, saturated_sum = shift_round(part, COEFFICIENT_WIDTH - 1 + shift, DATA_WIDTH)
+        part, saturated_out = _scale_out(part, DATA_WIDTH, 1, gain)
+        parts.append(part)
+        saturated = saturated or saturated_in or saturated_sum or saturated_out
+    return Stream(*parts, saturated)

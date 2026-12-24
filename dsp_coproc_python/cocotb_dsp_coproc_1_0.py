@@ -9,9 +9,10 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, CoeffMemory, Fft, Nco, coeff_memory_hop,
-                                          complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, CoeffMemory, Fft, FirFilter, Nco,
+                                          coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
+from dsp_coproc_python.coco_ddc_1_0 import late_software, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
@@ -178,7 +179,7 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, 13, 255)):  # no block has them: between others, and after the last
+        for number, block in enumerate((2, 7, 14, 255)):  # no block has them: between others, and after the last
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1
@@ -357,12 +358,14 @@ async def throughput(dut):
 async def real_sizes(dut):
     """The sizes of the real design: the last coefficients of the last set, and what the registers say"""
     bench = await Bench(dut).start()
-    assert (await bench.registers.read(0x2000, 4)).resp == AxiResp.DECERR
+    assert (await bench.registers.read(0x3000, 4)).resp == AxiResp.DECERR
     assert (await bench.registers.read(COEFF_MEMORY_WINDOW, 4)).resp == AxiResp.OKAY
 
     def run():
         memory = CoeffMemory(bench.hardware)
         assert (memory.num_sets, memory.set_size) == (4, 8192)
+        unit = FirFilter(bench.hardware)
+        assert (unit.num_dsps, unit.num_sets, unit.max_decimation) == (32, 8, 16)
         coefficients = [np.zeros(8192, np.int64) for _ in "iq"]
         some = random_coefficients(bench.rng, 40)
         for start, part in ((0, slice(0, 20)), (8172, slice(20, 40))):
@@ -400,6 +403,9 @@ parameterize_test(mixer, "shift_to_zero")
 parameterize_test(signal_generator, "chirp_to_software")
 parameterize_test(throughput, "one_sample_per_clock")
 parameterize_test(real_sizes, "default_sizes")
+parameterize_test(packets_without_gap, "down_converter_packets")
+parameterize_test(weak_signals, "down_converter")
+parameterize_test(late_software, "filter_to_late_software")
 # The correlator of full size. Three tests, so that they can run at the same time.
 parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(True,))
 parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(True, False))

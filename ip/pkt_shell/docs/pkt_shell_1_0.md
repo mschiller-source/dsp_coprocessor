@@ -37,6 +37,7 @@ Settings word 0 of every block with this shell:
 
 - Shifts are -16 to 15, and a negative one makes the samples larger. All of them round to even and saturate.
 - With shifts of 0 and a gain of 65536 full scale stays full scale.
+- With `g_separate_gains` this word is only for I, and settings word 1 is the same for Q.
 - With `g_two_outputs` the first output is the input, bit for bit. Gain and output shift are for the second one.
 
 ## Timing
@@ -46,7 +47,8 @@ Settings word 0 of every block with this shell:
 - **`o_start`** comes 5 clocks before the first sample. The settings are stable from then on until `o_active` falls.
 - **The core never stops.** It takes a sample whenever `o_valid` is high, and gives each result with `i_valid` at most
   `g_core_latency` clocks later. The shell takes samples only while its FIFO has room for all results on their way.
-- **One `i_last` for each `o_last`.**
+  A core can also keep a result back until the next one is ready or the packet ends, as the FIR does. That needs no more room.
+- **One `i_last` for each `o_last`.** A core can give fewer results than it gets samples, but always the last one.
 - **Latency of a block:** 14 clocks and that of its core. Here a sample goes in during clock 18 and its result
   comes out in clock 40.
 - **`g_buffered`** is for a core with memory of its own, like the FFT. It can give more or fewer results than it
@@ -58,6 +60,7 @@ Settings word 0 of every block with this shell:
 | What | What happens |
 | --- | --- |
 | Settings missing, of another length, or refused with `i_settings_ok` | The header goes on, then one empty word with `last` and the error flag |
+| The core sets `i_error` with `i_last` | The packet gets the error flag |
 | Two inputs of different length | Cut to the shorter one, with the error flag |
 | A shift or a result saturates | The packet goes on. The flag is set in its last word |
 | The input packet has a flag | It is passed on |
@@ -71,6 +74,7 @@ Settings word 0 of every block with this shell:
 | `g_two_inputs` | `boolean` | `false` | The block has a second input |
 | `g_two_outputs` | `boolean` | `false` | The first output is a copy of the input, and the results go to the second one |
 | `g_buffered` | `boolean` | `false` | The core has memory of its own, see above |
+| `g_separate_gains` | `boolean` | `false` | I and Q have a gain word each |
 | `g_core_latency` | `positive` |  | Clocks from `o_valid` to `i_valid`, at most 40 |
 | `g_first_width` | `positive` | `c_data_width` | Bits of I and of Q for the first input of the core |
 | `g_second_width` | `positive` | `c_coefficient_width` | The same for the second input |
@@ -94,6 +98,7 @@ Settings word 0 of every block with this shell:
 | `o_settings` | out | `t_word_array(0 to g_settings_words-1)` | To the core: its settings. Word 0 is the gain word |
 | `i_settings_ok` | in | `std_logic` | From the core: it can work with these settings |
 | `o_active` | out | `std_logic` | To the core: high from `o_start` to the last result |
+| `o_checking` | out | `std_logic` | To the core: high in the 2 clocks before that in which `i_settings_ok` decides if the packet starts |
 | `o_start` | out | `std_logic` | To the core: a packet starts. One clock |
 | `o_valid` | out | `std_logic` | To the core: there is a sample |
 | `o_last` | out | `std_logic` | To the core: it is the last one of the packet |
@@ -108,6 +113,7 @@ Settings word 0 of every block with this shell:
 | `i_result_i` | in | `signed(g_result_width-1 downto 0)` | From the core: result, I |
 | `i_result_q` | in | `signed(g_result_width-1 downto 0)` | From the core: result, Q |
 | `i_saturated` | in | `std_logic` | From the core: this result is saturated |
+| `i_error` | in | `std_logic` | From the core, with `i_last`: something is wrong with the packet |
 
 ## Known issues
 

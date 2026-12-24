@@ -31,13 +31,15 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D16 | NCO and coefficients | Blocks with one input and two outputs. The packet flows through them unchanged to the first output. The second output is the generated stream, aligned with it. Usually both go to the two inputs of the next block, such as the multiplier, but each can be routed on its own |
 | D17 | Coefficient memory | Holds several sets, their number a generic. The header chooses the set and the block length after which the coefficients repeat. At least 18-bit I and 18-bit Q |
 | D18 | Settings | Each block defines its own settings, as many as it needs. No block needs to know about those of another |
-| D19 | Start of a packet | Every packet starts fresh. The NCO starts at a phase given in the header. The FIR starts with zeros in its delay line, and the first output samples being wrong is accepted |
-| D20 | FIR coefficients | 18 bits, real, the same for I and Q, loaded over AXI registers |
+| D19 | Start of a packet | Every packet starts fresh. The NCO starts at a phase given in the header. The FIR drops its first results, as many as it has taps divided by the decimation, so that no sample from before the packet is in the output |
+| D20 | FIR coefficients | 18 bits, real, symmetric, the same for I and Q. Up to 8 sets, loaded over AXI registers. The decimation belongs to a set, so the header only chooses the set |
 | D21 | Reference length | Up to 4096 samples |
 | D22 | Packet header | The layout of section 4 |
 | D23 | Editor | The repository has the project file of the VHDL LS extension, kept up to date with the library |
 | D24 | NCO | 48-bit tuning word and starting phase, programmable phase dither, at least 18-bit I and Q from one quarter-sine table in a dual-port RAM. SFDR of at least 80 dB, preferably more than 100 dB |
 | D25 | Documents | Every block has one in its `docs` folder, with a description, a block diagram, inputs and outputs, and known issues. A timing diagram where the timing is tricky |
+| D26 | FIR size | Decimation by 1 to 16. A generic sets the number of DSPs, by default 32 for I and 32 for Q. With their pre-adders these are 64 taps without decimation, and that many more for each step of it: 1024 at 16 |
+| D27 | FIR gain | I and Q have a gain each |
 
 ## 3. Overview (proposed)
 
@@ -193,9 +195,10 @@ A common shell, `pkt_shell`, around each block sends the header on, picks out th
 block, handles stalls and flags, and adds gain control. The block inside sees only samples and settings.
 
 - The first settings word of such a block is its [gain word](../ip/pkt_shell/docs/pkt_shell_1_0.md#the-gain-word):
-  shifts at the inputs, and gain and shift at the output. All of them round to even and saturate.
+  shifts at the inputs, and gain and shift at the output. All of them round to even and saturate. The FIR
+  has a second one, for Q.
 - Up to 27-bit data with 18-bit coefficients fits one DSP48E2 per real multiplication, so blocks work
-  with 27-bit data and 18-bit coefficients.
+  with 27-bit data and 18-bit coefficients. The FIR adds two samples before it multiplies, and takes 26 bits.
 - The first output of a block with two outputs is the input bit for bit: no shift, gain or rounding.
 - A packet whose settings for a block are missing, of another length or not allowed is not processed. Its
   header goes on, followed by one empty word with the error flag, so software hears about it.
@@ -214,7 +217,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_complex_mult](../ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | correlator | Multiplies two inputs, sample by sample. The second is rounded to 18 bits |
 | [pkt_coeff_memory](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | correlator | 4 sets of 8192 coefficients of 18+18 bits (generics). The header chooses the set and the block length after which it repeats. Software cannot write a set that a packet is using |
 | [pkt_nco](../ip/pkt_nco/docs/pkt_nco_1_0.md) | down converter | 48-bit phase step and starting phase, programmable dither, 18+18 bits, spurs at least 80 dB down and preferably 100 dB. Every packet starts at the phase in its header |
-| Decimating FIR | down converter | Real 18-bit coefficients, the same for I and Q, loaded over AXI-Lite. The delay line starts with zeros in each packet, so the first output samples, until it has filled, are wrong. They are not removed. Sizes to be agreed before its design starts |
+| [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
 | Arbitrary resampler | later | Sizes to be agreed |
 | CFAR detector | later | Detections as a packet to a DMA channel |
 
@@ -228,6 +231,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 9 | Complex multiplier | none |
 | 10, 11 | FFT | none |
 | 12 | NCO | none |
+| 13 | FIR | [0x2000](../ip/pkt_fir/docs/pkt_fir_regs_1_0.md) |
 
 ## 9. The correlator
 
@@ -268,6 +272,8 @@ What exists has been routed for the KR260 part, without the processor block, at 
 | `dsp_coproc`: 2 + 1 channels, coefficient memory, multiplier and two FFTs | 23,844 (20 %) | 24 | 22 | 60 | 0.44 ns |
 | `pkt_nco` | 1,250 (1.1 %) | 0.5 | | 5 | 0.90 ns |
 | `dsp_coproc`: the same and the NCO | 25,850 (22 %) | 24.5 | 22 | 65 | 0.41 ns |
+| `pkt_fir`: 32 DSPs each for I and Q | 3,354 (2.9 %) | 8 | | 66 | 0.45 ns |
+| `dsp_coproc`: the same and the FIR | 29,433 (25 %) | 32.5 | 22 | 131 | 0.28 ns |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.
@@ -276,7 +282,24 @@ Memory bandwidth: a stream is 1 GB/s with 16+16 bit samples and 2 GB/s with 32+3
 port carries at most 4 GB/s in each direction, and the DDR peaks at 19.2 GB/s. Two inputs of 32+32
 bits would need all of one port, so 16+16 is the normal format in memory.
 
-## 10. Software and operating system
+## 10. The down converter
+
+NCO, multiplier and FIR move a band to 0 and lower its sample rate, at one input sample per clock. In the simulation of the complete
+design, from memory to memory, two weak tones are next to two strong ones, and the FIR decimates by 16 with 1024 taps:
+
+![The down converter in the simulated design](down_converter.png)
+
+| | Simulated |
+| --- | --- |
+| Tones of -80 and -90 dB in the band | -80.01 and -90.04 dB |
+| Tones of -8 dB outside, where they fold into the band | -114.7 and -109.4 dB |
+| All that is left without the two wanted tones | -102 dB |
+
+A long signal in packets that overlap by the number of taps gives the same output as one long packet, bit for
+bit. With dither in the NCO only its noise differs, because the random numbers start again in each packet. The
+driver for it is `dsp_coproc_python/down_converter_1_0.py`.
+
+## 11. Software and operating system
 
 - **Ubuntu 24.04** for the KR260. The repository holds what we add to it, not the system itself: the
   device tree overlay, the build of the `u-dma-buf` kernel module (BSD 2-Clause), the Python package
@@ -290,7 +313,7 @@ bits would need all of one port, so 16+16 is the normal format in memory.
   read, write, allocate and wait for interrupt, and never cocotb or `cocotbext-axi` directly. There is
   one implementation for simulation and one for the board.
 
-## 11. Verification
+## 12. Verification
 
 - Every block has a cocotb testbench with random stalls on every stream and a seed that VUnit controls.
 - Signal processing blocks are compared bit for bit with a fixed point Python model, and the model with
@@ -304,7 +327,7 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 - Timing diagrams in the documents are recorded in simulation. A test fails if a block no longer does what its
   diagram shows.
 
-## 12. Licences
+## 13. Licences
 
 - New files: BSD 2-Clause, with an SPDX line. Files adapted from SiriusHDL keep the copyright notice of
   Associated Universities, Inc. and their BSD 3-Clause licence, in `licenses/`.
@@ -318,7 +341,7 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 - Test tools that are installed and not copied here are not affected: VUnit (MPL 2.0), VCST and
   `cocotbext-axi` (MIT), cocotb (BSD), and cheby, whose GPL does not extend to the code it generates.
 
-## 13. Milestones
+## 14. Milestones
 
 1. **Skeleton**: packet header, build and test flow, stream register and settings reader. *Done.*
 2. **Loopback**: DMA in → router → DMA out, with headers, several channels, stalls and aborts. *Done in
@@ -328,12 +351,11 @@ bits would need all of one port, so 16+16 is the normal format in memory.
 5. **Correlator** from end to end against a numpy model. *Done in simulation, with
    a reference of 4096 samples and frames of 8192.*
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
-7. **Down converter**: NCO, *done in simulation*, and decimating FIR. Then the resampler and CFAR.
+7. **Down converter**: NCO and decimating FIR. *Done in simulation.* Then the resampler and CFAR.
 
-## 14. Still to be decided
+## 15. Still to be decided
 
 | When | What |
 | --- | --- |
-| Before the FIR | Number of taps, range of decimation |
 | Before the resampler | Range of ratios, quality |
 | Before the CFAR | Averaging types, window sizes, content of a detection |

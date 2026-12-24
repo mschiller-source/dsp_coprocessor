@@ -2,7 +2,7 @@
 # pkg_dsp_coproc
 
 A package with what every block shares: the stream between blocks, and the packet header. The
-[requirements](../../../docs/requirements.md#4-packet-header-proposed) describe each field of the header.
+[requirements](../../../docs/requirements.md#4-packet) describe each field of the header.
 `dsp_coproc_python/packet_1_0.py` is the same definition for software.
 
 ## Block diagram

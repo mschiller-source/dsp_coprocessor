@@ -15,9 +15,11 @@ flowchart LR
   router <--> fft0["10: pkt_fft"]
   router <--> fft1["11: pkt_fft"]
   router <--> nco["12: pkt_nco"]
+  router <--> fir["13: pkt_fir"]
   axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
   decoder --> dma
   decoder --> coeff
+  decoder --> fir
   dma --> irq(["o_irq"])
 ```
 
@@ -31,6 +33,16 @@ flowchart LR
   d --> e["11: inverse FFT"] --> f["0: DMA"]
 ```
 
+The down converter:
+
+```mermaid
+flowchart LR
+  a["DMA"] --> b["12: NCO"]
+  b -- "samples" --> c["9: multiplier"]
+  b -- "oscillator" --> c
+  c --> d["13: FIR"] --> e["0: DMA"]
+```
+
 ## Blocks and registers
 
 Both stay the same when a DMA channel or a block is added.
@@ -42,6 +54,7 @@ Both stay the same when a DMA channel or a block is added.
 | 9 | [Complex multiplier](../../pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | none |
 | 10, 11 | [FFT](../../pkt_fft/docs/pkt_fft_1_0.md), each of them forward or inverse | none |
 | 12 | [NCO](../../pkt_nco/docs/pkt_nco_1_0.md) | none |
+| 13 | [FIR](../../pkt_fir/docs/pkt_fir_1_0.md) | from 0x2000 |
 
 ## Adding a block
 
@@ -59,6 +72,7 @@ Both stay the same when a DMA channel or a block is added.
 | `g_coeff_sets` | `positive` | `4` | Sets in the coefficient memory |
 | `g_coeff_set_log2` | `positive` | `13` | A set has 2\*\*g_coeff_set_log2 coefficients |
 | `g_fft_max_log2` | `positive` | `13` | The largest FFT has 2\*\*g_fft_max_log2 points |
+| `g_fir_num_dsps` | `positive` | `32` | DSPs of the FIR for I, and as many for Q. It has 2 \* g_fir_num_dsps taps for each step of decimation |
 
 ## Inputs and outputs
 
@@ -80,17 +94,18 @@ Both stay the same when a DMA channel or a block is added.
 - **Software cannot reset it.** If a route hangs, see [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues), only `i_reset`
   helps. The board design has to give software a way to set it.
 - **Reset only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
-- There is one NCO, one multiplier and one coefficient memory. So only one correlator or one down converter can run at a time.
+- There is one NCO, one multiplier, one coefficient memory and one FIR. So only one correlator or one down converter can run at a time.
 - The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
 
 The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 25,850 LUTs (22 %),
-29,863 registers (13 %), 24.5 of 144 block RAMs, 22 of 64 UltraRAMs and 65 of 1,248 DSPs, with 0.41 ns to spare.
+Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 29,433 LUTs (25 %),
+32,099 registers (14 %), 32.5 of 144 block RAMs, 22 of 64 UltraRAMs and 131 of 1,248 DSPs, with 0.28 ns to spare.
 
 ## Test
 
 `python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model. The tests `lfm_*` run the
-[correlator at full size](../../../docs/requirements.md#9-the-correlator).
+[correlator at full size](../../../docs/requirements.md#9-the-correlator), and `down_converter` the
+[down converter](../../../docs/requirements.md#10-the-down-converter).

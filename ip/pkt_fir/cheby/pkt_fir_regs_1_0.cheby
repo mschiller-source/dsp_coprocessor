@@ -1,0 +1,93 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# After changing this file run scripts/generate_registers.py
+memory-map:
+  name: pkt_fir_regs_1_0
+  bus: axi4-lite-32
+  description: Registers to load the coefficients of the FIR filter
+  comment: |
+    Write setup, then every coefficient of the first half of the filter, num_dsps * decimation of them, from the
+    outermost one to the middle. The set can be used after the last one. A write that is refused ends the loading,
+    and so does another write to setup.
+  x-hdl:
+    busgroup: False
+  children:
+  - reg:
+      name: info
+      description: Size of the filter
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: num_dsps
+          description: Different coefficients for each step of decimation. The filter has 2 * num_dsps * decimation taps
+          range: 8-0
+      - field:
+          name: num_sets
+          range: 15-12
+      - field:
+          name: max_decimation
+          range: 20-16
+  - reg:
+      name: status
+      description: What a packet uses now, and what can be used
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: active
+          description: A packet is using the set below
+          range: 0
+      - field:
+          name: set
+          range: 6-4
+      - field:
+          name: loaded
+          description: One bit for each set, bit 8 for set 0. The set has all of its coefficients
+          range: 15-8
+  - reg:
+      name: setup
+      description: Starts to load a set. It cannot be used until it has all of its coefficients
+      width: 32
+      access: wo
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: set
+          range: 7-0
+      - field:
+          name: decimation
+          description: 1 to 16
+          range: 15-8
+      - field:
+          name: shift
+          description: 0 to 15. The sum of all products is divided by 2**shift, for coefficients that were multiplied by that
+          range: 23-16
+  - reg:
+      name: coefficient
+      description: The next coefficient, 18 bits signed, 131072 would be 1
+      width: 32
+      access: wo
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: value
+          range: 17-0
+      - field:
+          name: set
+          description: The one that is being loaded
+          range: 31-24
+  - reg:
+      name: refused
+      description: Writes to setup and coefficient that had no effect since reset, modulo 2**16
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: count
+          range: 15-0
