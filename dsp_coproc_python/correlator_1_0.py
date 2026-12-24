@@ -67,12 +67,13 @@ class Correlator:
         first one, which a DownConverter uses, can be on the same route.
         """
         return route(*before, fft_hop(self.forward, block_id=forward_block),
-                     coeff_memory_hop(coeff_set, self.forward.size), complex_mult_hop(block_id=COMPLEX_MULT_1),
+                     coeff_memory_hop(coeff_set, self.forward.size, delay=self.delay), complex_mult_hop(block_id=COMPLEX_MULT_1),
                      fft_hop(self.inverse, self.gain, inverse_block), *then, to_software_hop(channel))
 
-    def input_time(self, number):
-        """The sample of the input at which an echo starts that has its peak at this sample of the output"""
-        return np.asarray(number) - (len(self.reference) - 1)
+    @property
+    def delay(self) -> int:
+        """Samples from the start of an echo to its peak in the output. Flow takes it off, so its times are those of the start."""
+        return len(self.reference) - 1
 
     def model(self, samples: Stream) -> Stream:
         """What the hardware makes of the samples, bit for bit"""

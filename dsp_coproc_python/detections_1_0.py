@@ -4,7 +4,8 @@
 
     found = Detections.from_packet(channel.receive())
     if found.error: ...  # a block in front of the detector refused the packet, so it did not see the signal
-    for sample, level in zip(found.samples, found.magnitude): ...
+    for time, level in zip(found.seconds(), found.magnitude): ...
+    clock = [found.stream.timestamp(sample) for sample in found.samples]  # on the clock of the header
 
 Long packets, without waiting for their end:
 
@@ -21,7 +22,8 @@ from typing import Optional
 import numpy as np
 
 from dsp_coproc_python.blocks_1_0 import CFAR, CFAR_FULL_SCALE_DB, CFAR_SHIFT_DB
-from dsp_coproc_python.packet_1_0 import PacketHeader, fixed_to_hz, get_bits
+from dsp_coproc_python.flow_1_0 import Flow
+from dsp_coproc_python.packet_1_0 import PacketHeader, get_bits
 from dsp_coproc_python.sgdma_1_0 import ReceivedPacket, ReceivedPart
 
 # In memory. The upper 16 bits of the first field are the kind of the record.
@@ -42,6 +44,7 @@ class Detections:
     num_samples: Optional[int]  # how many the detector has seen. Less than expected if the packet was cut short.
     saturated: bool        # in one of the blocks
     error: bool            # a block in front found an error, such as wrong settings, or the packet was cut short
+    block_id: int = CFAR   # of the detector
 
     @classmethod
     def from_packet(cls, packet: ReceivedPacket, block_id: int = CFAR) -> "Detections":
@@ -51,17 +54,14 @@ class Detections:
     def __len__(self) -> int:
         return len(self.samples)
 
-    def seconds(self, *before) -> np.ndarray:
-        """Time of each detection after the time in the header, which is that of the first captured sample
+    @property
+    def stream(self):
+        """What the detector had at its input: its sample rate, times and center frequency, see Flow"""
+        return Flow(self.header).inputs[self.block_id]
 
-        before: what the samples went through on the route of this packet before the detector, such as a Correlator.
-        Its method input_time is used. sample_rate in the header must be the rate at the input of the route. What
-        happened in an earlier packet, for example in a DownConverter, is not in this time.
-        """
-        numbers = self.samples
-        for stage in reversed(before):
-            numbers = stage.input_time(numbers)
-        return numbers / fixed_to_hz(self.header.sample_rate)
+    def seconds(self) -> np.ndarray:
+        """Time of each detection in seconds, from the first sample of the packet. Behind a correlator the start of the echo."""
+        return self.stream.seconds(self.samples)
 
 
 class DetectionReader:
@@ -114,4 +114,4 @@ class DetectionReader:
         offset = shift * CFAR_SHIFT_DB - CFAR_FULL_SCALE_DB
         return Detections(self.header, numbers[:len(found)], found["magnitude"] / 256 + offset,
                           found["noise"] / 256 + offset, found["phase"] * (360 / (1 << 32)), num_samples,
-                          part.saturated, part.error)
+                          part.saturated, part.error, self.block_id)

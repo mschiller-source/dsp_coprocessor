@@ -49,7 +49,8 @@ def check_codes(dut, finder, found, milliseconds) -> None:
     codes = np.rint((found.samples - found.samples[0]) / finder.PERIOD)
     late = found.samples - found.samples[0] - codes * finder.PERIOD
     dut._log.info(f"PRN {finder.prn}: {len(found)} detections in {milliseconds} ms, {np.median(found.magnitude - found.noise):.1f} dB "
-                  f"over the noise, the first code starts at {finder.input_time(found.samples[0]) / SAMPLE_RATE * 1e3:.3f} ms")
+                  f"over the noise, the first code starts at {found.seconds()[0] * 1e3:.3f} ms")
+    assert abs(found.stream.sample_rate / (finder.PERIOD * 1000) - 1) < 1e-12
     # The Doppler shift changes the length of the code in the same ratio as the carrier. The peak is found to the sample.
     drift = -finder.carrier / L1 * finder.PERIOD * codes
     assert np.all(np.diff(codes) >= 1) and np.max(np.abs(late - drift)) <= 2

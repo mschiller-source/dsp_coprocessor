@@ -27,6 +27,7 @@ flowchart LR
 | --- | --- | --- |
 | 0 | | [Gain word](../../pkt_shell/docs/pkt_shell_1_0.md#the-gain-word), for the coefficients |
 | 1 | 15:0 | Set |
+| 1 | 31:16 | The block does not use this. It is for software that works out the [time of the results](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results): by how many samples the filter in this set is late. The driver of the correlator puts the length of its reference - 1 here |
 | 1 | 47:32 | Block length, 1 to the size of a set |
 
 The first sample of a packet gets coefficient 0. After a block length of samples it starts again at 0. With a gain of 1 the
@@ -83,7 +84,7 @@ latency is 19 clocks, 14 of the shell and 5 of the memory.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-804 LUTs, 1,018 registers, 4 UltraRAMs and 2 DSPs, with 4 sets of 8,192.
+800 LUTs, 1,018 registers, 4 UltraRAMs and 2 DSPs, with 4 sets of 8,192.
 
 ## Test
 

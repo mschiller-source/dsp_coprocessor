@@ -22,8 +22,10 @@ packets that overlap:
         if converter.count(len(samples), start):
             hops = converter.hops(coeff_set=0, channel=0, start=start)
 
-A packet without a result would come back with one empty word and the error flag. The result is that of one long packet, bit for bit. With dither only the noise of the oscillator differs, because its
-random numbers start again in each packet.
+A packet without a result would come back with one empty word and the error flag. The result is that of one long packet, bit
+for bit. With dither only the noise of the oscillator differs, because its random numbers start again in each packet.
+
+flow_1_0 works out the sample rate, the time and the frequency of the results from the header.
 """
 from typing import Optional
 
@@ -53,6 +55,7 @@ class DownConverter:
         RESAMPLER_EDGE * sample_rate / decimation, because the resampler makes images of that.
         """
         self.decimation = decimation
+        self.num_dsps = num_dsps
         self.taps = 2 * num_dsps * decimation
         self.resampler, cutoff, stop = None, None, None
         if output_rate is not None:
@@ -89,7 +92,8 @@ class DownConverter:
 
     def blocks(self, coeff_set: int, start: int = 0) -> list:
         """The hops of a packet, for a route that goes on to other blocks. start: its first sample in the signal"""
-        return [nco_hop(self.oscillator.after(start)), complex_mult_hop(self.mixer_gain), fir_hop(coeff_set, *self.gains),
+        return [nco_hop(self.oscillator.after(start)), complex_mult_hop(self.mixer_gain),
+                fir_hop(coeff_set, *self.gains, decimation=self.decimation, num_dsps=self.num_dsps),
                 *([resampler_hop(self._resampler_at(start))] if self.resampler else [])]
 
     def hops(self, coeff_set: int, channel: int, start: int = 0) -> list:
@@ -101,10 +105,3 @@ class DownConverter:
         shifted = complex_mult(samples, nco(samples, self.oscillator.after(start), Gain()), self.mixer_gain)
         result = fir(shifted, self.half, self.decimation, self.shift, *self.gains)
         return resample(result, self._resampler_at(start), Gain()) if self.resampler else result
-
-    def input_time(self, number, start: int = 0):
-        """The position in the packet, in samples, that result number of the output belongs to. start: as for hops"""
-        number = np.asarray(number)
-        if self.resampler:
-            number = self._resampler_at(start).input_time(number)
-        return self.taps + (number + 1) * self.decimation - 1 - (self.taps - 1) / 2

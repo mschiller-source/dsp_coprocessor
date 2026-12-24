@@ -4,11 +4,12 @@
 import numpy as np
 from cocotb.task import bridge
 
-from dsp_coproc_python.blocks_1_0 import FirFilter
+from dsp_coproc_python.blocks_1_0 import TURN, FirFilter
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import output_file_path
 from dsp_coproc_python.coco_lfm_1_0 import as_complex
 from dsp_coproc_python.down_converter_1_0 import DownConverter
+from dsp_coproc_python.flow_1_0 import Flow
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat, PacketHeader, hz_to_fixed
 from dsp_coproc_python.samples_1_0 import to_memory
@@ -96,7 +97,10 @@ async def weak_signals(dut):
         check(received, header + wanted.to_sc32(), saturated=False)
 
         # Each tone at its place in time and frequency: the exact ones, taken away, leave only noise
-        time = converter.input_time(np.arange(results)) / SAMPLE_RATE
+        stream = Flow(PacketHeader.from_bytes(received.data), count).output
+        assert (stream.sample_rate, stream.count) == (SAMPLE_RATE / decimation, results)
+        assert abs(stream.center_frequency - TUNED) < SAMPLE_RATE / TURN  # what the oscillator really has, in steps of this
+        time = stream.seconds(np.arange(results))
         exact = sum(10 ** (level / 20) * np.exp(2j * np.pi * offset * time) for offset, level in WANTED)
         rest = 20 * np.log10(np.sqrt(np.mean(np.abs(output - exact) ** 2)))
         dut._log.info(f"without the wanted tones {rest:.1f} dB of full scale are left")
@@ -105,7 +109,7 @@ async def weak_signals(dut):
             measured = 20 * np.log10(abs(np.vdot(tone, output)) / len(tone))
             dut._log.info(f"{offset / 1e6:+.1f} MHz: {measured:.2f} dB of full scale, {level} dB went in")
             assert abs(measured - level) < 0.1
-            assert abs(np.angle(np.vdot(tone, output))) < 0.01, "input_time is wrong"  # half a sample is 0.015 or more
+            assert abs(np.angle(np.vdot(tone, output))) < 0.01, "the times are wrong"  # half a sample is 0.015 or more
         assert rest < -95
 
     await bridge(run)()
@@ -137,7 +141,9 @@ async def new_rate(dut):
         output = as_complex(Stream.from_memory(received.data[len(header):], MemoryFormat.SC32))
         assert len(output) == converter.count(count) and abs(len(output) - results) <= 2
 
-        time = converter.input_time(np.arange(len(output))) / rate
+        stream = Flow(PacketHeader.from_bytes(received.data), count).output
+        assert abs(stream.sample_rate / new - 1) < 1e-12 and stream.count == len(output)
+        time = stream.seconds(np.arange(len(output)))
         assert np.allclose(np.diff(time), 1 / new, rtol=1e-6)
         exact = sum(10 ** (level / 20) * np.exp(2j * np.pi * offset * time) for offset, level in wanted_tones)
         phases = [np.angle(np.vdot(np.exp(2j * np.pi * offset * time), output)) for offset, _ in wanted_tones]

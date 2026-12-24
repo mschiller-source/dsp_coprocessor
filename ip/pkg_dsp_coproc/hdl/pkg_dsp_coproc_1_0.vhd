@@ -46,7 +46,8 @@ package pkg_dsp_coproc_1_0 is
   --   one word for each hop  a block on the route, where its outputs go, and where its settings are
   --   the settings           as many words for each block as that block defines
   -- A block is on a route at most once, so it finds its hop by its block number, and the hop says
-  -- where its settings are. It needs to know nothing about other blocks. No block changes the header.
+  -- where its settings are. It needs to know nothing about other blocks. No block changes the common
+  -- words or the hops. A block can write into its own settings, see pkt_shell.
   constant c_header_magic       : std_logic_vector(15 downto 0) := x"D5C0";
   constant c_header_version     : natural := 1;
   constant c_max_hops           : natural := 16;

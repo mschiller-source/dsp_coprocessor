@@ -45,6 +45,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D30 | Data that comes rarely | A DMA channel to software hands over what it has when the oldest of it has waited for a time that software sets. The Python driver sets 1 ms by default. So detections do not wait for the end of a long packet |
 | D31 | Resampler | Any ratio of sample rates, for example from 30.72 to 20.46 MSPS, with a Farrow filter. It only lowers the rate. The FIR in front gets close to the output rate and takes away what would alias |
 | D32 | Two multipliers | A down converter and a correlator each need a complex multiplier. With two of them both fit on one route, or run at the same time on two routes, if each has a DMA channel to software of its own |
+| D33 | Blocks that write into the header | A block that gets a part of its settings from AXI registers writes what it had into its own settings in the header, as the packet goes by. So the header that comes back says how the results were made. The FIR does this with its decimation. What no block knows, such as the length of a correlator's reference, software puts there |
 
 ## 3. Overview (proposed)
 
@@ -150,9 +151,11 @@ A block with gain control puts this word first in its settings:
   settings by the pointer there. `ip/pkt_settings` does this for every block, as the header goes by and
   without delaying it. A block does not run if the number of words is not what it expects, which
   catches software and hardware that do not match.
-- Every block passes the header on unchanged, on both outputs if it has two. Software gets it back in
-  front of the results exactly as it sent it. Software knows the route, so it works out the delay and
-  the output sample rate itself.
+- Every block passes the header on, on both outputs if it has two. Software gets it back in front of the
+  results as it sent it, but for one thing: a block can write into its own settings. It does so if a part of
+  what it works with comes from AXI registers. The FIR writes the decimation of its coefficient set.
+- A block cannot change the common words, such as the sample rate. They have left before it has read its own
+  settings. Software works out the rate and the times of the results from the settings, see below.
 - The other way considered was that each block removes its settings from the front of the packet. That
   needs one fixed order of blocks, which a route with two outputs does not have, and software would not
   get the header back.
@@ -167,6 +170,43 @@ A block with gain control puts this word first in its settings:
 
 The definition is in `ip/pkg_dsp_coproc/hdl/pkg_dsp_coproc_1_0.vhd` for VHDL and
 `dsp_coproc_python/packet_1_0.py` for Python. A test checks that they agree.
+
+### Sample rate, time and frequency of the results
+
+The common words are those of the samples that went in. `Flow` in `dsp_coproc_python/flow_1_0.py` works out those of the results, from
+the header alone:
+
+```python
+stream = Flow(received.header).output
+stream.sample_rate       # Hz
+stream.first_time        # seconds from the first sample of the packet to the time that the first result belongs to
+stream.seconds(numbers)  # the same for any results
+stream.timestamp(number) # seconds and picoseconds, on the clock of the header
+stream.center_frequency  # what is at 0 Hz in the results
+stream.count             # how many there are, if the header has the number of samples
+```
+
+Sample n of a stream belongs to the position first + n \* step, in samples at the input of the route. The packet starts with first = 0 and
+step = 1, and each block on the route changes them:
+
+| Block | first | step |
+| --- | --- | --- |
+| FIR, decimation D | + ((DSPs + 1) \* D - 1/2) \* step | \* D |
+| Resampler | + (17 + start) \* step | \* its step |
+| FFT, coefficients, multiplier and inverse FFT, as a correlator | + (first output - overlap - delay of the reference) \* step | |
+| NCO, multiplier, CFAR detector | | |
+
+- **The output sample rate** is that of the header divided by step.
+- **The time is that of the signal**, without the delay of the filters. Behind a correlator it is the start of the echo. A sample number in a
+  detection counts the samples at the input of the detector, so its time is that of this sample.
+- **The numbers are exact** until the end, as fractions. At 15.36 MSPS decimated by 3 and resampled by 1280 / 1023 the rate is
+  4.092 MSPS, and the first result belongs to 149.5 samples behind the start of the packet, 9.73 µs.
+- **An FFT without an inverse one** gives frames. Then there are the times of the frames, and the frequency of each value.
+- An oscillator moves the center frequency. With a chirp there is none.
+- **Two packets that meet in a multiplier** must belong to the same times. The header that comes back is the one from the first input, and
+  `Flow` takes the times from it. It cannot check those of the other packet, and there is no center frequency.
+
+In the simulated design a tone goes through random routes, and comes out with the phase that these times give it, to 1/1000 of a sample.
 
 ## 5. Streams between blocks (proposed)
 
@@ -301,26 +341,26 @@ What exists has been routed for the KR260 part, without the processor, at 250 MH
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 38,567 (33 %) | 37 | 22 | 225 | 0.20 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 38,577 (33 %) | 37 | 22 | 225 | 0.06 ns |
 | DMA and router alone, 2 + 1 channels | 4,117 (3.5 %) | 6 | | | 0.49 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be | 22,339 (19 %) | 32 | | | 0.28 ns |
 
 Vivado stops improving a design once it meets the timing, so the slack goes up and down by some tenths
-of a nanosecond from one version to the next.
+of a nanosecond from one version to the next. The tightest paths are in the FIR, from the number of the coefficient to the DSPs.
 
 The blocks of the complete coprocessor:
 
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
-| DMA | 3,213 | 6 | | |
-| Router, with all blocks connected | 5,956 | | | |
-| Coefficient memory | 804 | | 4 | 2 |
-| Complex multiplier, each of the two | 1,182 | | | 6 |
-| FFT of up to 8192 points, each of the two | 8,607 | 9 | 9 | 26 |
-| NCO | 1,131 | 0.5 | | 5 |
-| FIR, 32 DSPs each for I and Q | 3,298 | 8 | | 66 |
-| CFAR detector | 2,582 | 4.5 | | 4 |
-| Resampler | 2,035 | | | 84 |
+| DMA | 3,211 | 6 | | |
+| Router, with all blocks connected | 5,963 | | | |
+| Coefficient memory | 800 | | 4 | 2 |
+| Complex multiplier, each of the two | 1,183 | | | 6 |
+| FFT of up to 8192 points, each of the two | 8,609 | 9 | 9 | 26 |
+| NCO | 1,129 | 0.5 | | 5 |
+| FIR, 32 DSPs each for I and Q | 3,312 | 8 | | 66 |
+| CFAR detector | 2,579 | 4.5 | | 4 |
+| Resampler | 2,034 | | | 84 |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.

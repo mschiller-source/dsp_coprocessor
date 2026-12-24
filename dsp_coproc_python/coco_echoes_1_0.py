@@ -66,7 +66,7 @@ async def echoes_to_detections(dut):
         dut._log.info(f"{np.count_nonzero(crossing)} samples above the threshold, {len(found)} detections, {len(received.data)} bytes "
                       f"for {len(data)} bytes of samples")
         assert found.samples.tolist() == peaks and found.num_samples == count and not found.error
-        assert np.allclose(found.seconds(correlator) * SAMPLE_RATE, [begin for begin, _, _ in ECHOES])
+        assert np.allclose(found.seconds() * SAMPLE_RATE, [begin for begin, _, _ in ECHOES])
         for (_, _, phase), measured in zip(ECHOES, found.phase):
             assert abs((measured - phase + 180) % 360 - 180) < 12
 

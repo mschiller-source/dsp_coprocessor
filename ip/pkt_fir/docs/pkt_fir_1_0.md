@@ -54,6 +54,12 @@ flowchart LR
 | 0 | | [Gain word](../../pkt_shell/docs/pkt_shell_1_0.md#the-gain-word) for I |
 | 1 | | Gain word for Q, with shifts and a gain of its own |
 | 2 | 15:0 | Set |
+| 2 | 23:16 | The block writes this: the decimation of the set, or 0 if it was not loaded |
+| 2 | 47:32 | The block writes this: `g_num_dsps` |
+
+The header of a packet does not choose the decimation, it comes with the set. So the block writes the one that it uses into the header as it
+goes by, whatever software had there. Software reads it in the header that comes back, or lets
+[`Flow`](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results) work out the sample rate and the times of the results.
 
 ## Which results come out
 
@@ -78,7 +84,10 @@ Through the [registers](pkt_fir_regs_1_0.md), or `FirFilter.load` in `blocks_1_0
 
 No packet ever uses a mixture of two filters:
 
-- A set that a packet is using cannot be changed. The write to `setup` is refused, and so are the coefficients behind it.
+- A set that a packet is using cannot be changed. The write to `setup` is refused, and so are the coefficients behind it. This starts when the
+  settings of the packet go by, before its first sample, and ends with its last result. So the decimation in the header is always the one that
+  the samples get. `status` shows the set as in use for the same time.
+- A packet that ends with the error flag because of its settings lets go of its set at once, also if the rest of it still comes in.
 - A packet for a set that does not have all of its coefficients ends with the error flag.
 - A write that is refused ends the loading. So does a coefficient for another set, for example of a second program.
 
@@ -140,8 +149,8 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 - **Only the set of the running packet is protected.** If a set is changed while packets in the queue still need it, they use the new
   one, or fail if it is not complete yet.
 - **One program at a time can load sets.** Two that do it at the same time get errors. After a reset all sets have to be loaded again.
-- **The header goes on as it came in.** Its time, sample rate and number of samples are those of the input of the route. Software works
-  out those of the results, see above.
+- **The time, sample rate and number of samples in the header** stay those of the input of the route. Software works out those of the
+  results, see above.
 - **A packet that is too short looks like one with a wrong set:** one empty word with the error flag. Compare its length before sending it.
 - **Saturation:** a full scale signal with sharp steps can come out larger than it went in, up to 2.3 times with the filters of `low_pass`.
   Above 2 the core itself saturates, and then an output gain does not help. An input shift of 1 with an output gain of 0.88 is safe for
@@ -152,7 +161,7 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size), with 32 DSPs each for I and Q:
-3,298 LUTs, 1,943 registers, 8 block RAMs and 66 DSPs. 1,818 of the LUTs are the memories of the delay lines. The number of sets does not change the block RAM.
+3,312 LUTs, 1,931 registers, 8 block RAMs and 66 DSPs. 1,818 of the LUTs are the memories of the delay lines. The number of sets does not change the block RAM.
 
 ## Test
 

@@ -130,7 +130,7 @@ saturate, use an output shift of 1 or 2.
 - **It does not filter.** What is in the input above half of the output rate aliases. `DownConverter` designs the FIR for the output rate.
 - **The step cannot change inside a packet.** A clock that drifts needs a new packet with a new step from time to time.
 - **The header goes on as it came in.** Its time, sample rate and number of samples are those of the input of the route.
-  `Resampler.input_time` and `DownConverter.input_time` say where each result belongs.
+  [`Flow`](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results) works out those of the results.
 - **A packet that is too short looks like one with a wrong step:** one empty word with the error flag. Compare its length before sending it.
 - **A route hangs if only one of two streams that meet later goes through this block**, see
   [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues).
@@ -138,7 +138,7 @@ saturate, use an output shift of 1 or 2.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,035 LUTs, 6,112 registers and 84 DSPs, 2 of them for the gain. 870 of the LUTs are shift registers.
+2,034 LUTs, 6,120 registers and 84 DSPs, 2 of them for the gain. 870 of the LUTs are shift registers.
 
 ## Test
 

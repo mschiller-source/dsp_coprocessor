@@ -74,9 +74,10 @@ entity pkt_shell_1_0 is
 
     -- To the core. The settings are stable from o_start to the last result.
     o_settings        : out t_word_array(0 to g_settings_words-1);
+    -- The packet needs its settings: from the clock after their last word to the last result, or until the packet is refused
+    o_settings_valid  : out std_logic;
     i_settings_ok     : in  std_logic := '1';  -- the core can work with these settings
     o_active          : out std_logic;         -- from o_start to the last result
-    o_checking        : out std_logic;         -- the 2 clocks before that in which i_settings_ok decides
     o_start           : out std_logic;         -- one clock, before the first sample of a packet
     o_valid           : out std_logic;
     o_last            : out std_logic;
@@ -84,6 +85,13 @@ entity pkt_shell_1_0 is
     o_first_q         : out signed(g_first_width-1 downto 0);
     o_second_i        : out signed(g_second_width-1 downto 0);
     o_second_q        : out signed(g_second_width-1 downto 0);
+
+    -- What the block writes into its settings as they go by, for software to read: the bits of i_write_mask. The
+    -- word is on i_in_1 in the clock of o_settings_taken, and i_write_data has to be there in the same clock. What it says
+    -- must not change from that clock on, until o_settings_valid falls.
+    o_settings_taken  : out std_logic_vector(0 to g_settings_words-1);
+    i_write_data      : in  t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
+    i_write_mask      : in  t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
 
     i_ready           : in  std_logic := '1';  -- only for g_buffered
     o_room            : out std_logic;
@@ -140,6 +148,7 @@ architecture rtl of pkt_shell_1_0 is
 
   signal settings          : std_logic_vector(g_settings_words*c_word_width-1 downto 0);
   signal settings_valid    : std_logic;
+  signal settings_taken    : std_logic_vector(0 to g_settings_words-1);
   type t_gains  is array (0 to 1) of t_gain;  -- of I and of Q
   type t_shifts is array (0 to 1) of signed(4 downto 0);
   type t_factors is array (0 to 1) of signed(17 downto 0);
@@ -216,8 +225,12 @@ begin
       s_axis_tvalid => i_in_1.valid,
       s_axis_tready => in_1_ready,
       o_settings    => settings,
-      o_valid       => settings_valid
+      o_valid       => settings_valid,
+      o_taken       => settings_taken
     );
+  -- While the rest of a refused packet is thrown away nothing needs them any more
+  o_settings_valid <= '1' when active = '1' or (settings_valid = '1' and state /= s_error and state /= s_finish) else '0';
+  o_settings_taken <= settings_taken;
 
   gen_settings : for k in 0 to g_settings_words-1 generate
     o_settings(k) <= settings((k + 1)*c_word_width-1 downto k*c_word_width);
@@ -370,7 +383,6 @@ begin
   end process;
 
   o_active   <= active;
-  o_checking <= '1' when state = s_settle or state = s_check else '0';
 
   ------------------------------------------------------------------------------
   -- To the core
@@ -465,6 +477,11 @@ begin
     copy.valid <= '0';
     if state = s_header then
       copy.valid <= i_in_1.valid and in_1_ready;
+      for k in settings_taken'range loop
+        if settings_taken(k) = '1' then
+          copy.data <= (i_in_1.data and not i_write_mask(k)) or (i_write_data(k) and i_write_mask(k));
+        end if;
+      end loop;
       if i_in_1.last = '1' then
         copy.user(c_tuser_error) <= '1';
       end if;

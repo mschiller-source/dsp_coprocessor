@@ -16,6 +16,7 @@ from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, COMPLEX_MULT_0, C
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused
+from dsp_coproc_python.coco_flow_1_0 import calculated_flows, times_of_echoes, times_of_tones
 from dsp_coproc_python.coco_full_blocks_1_0 import every_block_waits
 from dsp_coproc_python.coco_gps_1_0 import SATELLITES, absent_satellite, one_satellite, whole_recording
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
@@ -520,6 +521,9 @@ parameterize_test(weak_signals, "down_converter")
 parameterize_test(new_rate, "down_converter_new_rate")
 parameterize_test(every_block_waits, "late_software", reset=False)
 parameterize_test(every_block_waits, "reset_while_full", reset=True)
+parameterize_test(times_of_tones, "flow_tones", count=6)
+parameterize_test(times_of_echoes, "flow_echoes", count=4)
+parameterize_test(calculated_flows, "flow_calculation")
 parameterize_test(detections_to_software, "detections")
 parameterize_test(detections_on_the_way, "detections_of_a_long_packet")
 # The correlator of full size. Several tests, so that they can run at the same time.

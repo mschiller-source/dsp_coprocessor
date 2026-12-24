@@ -11,6 +11,9 @@
 -- this block, in the number of words it expects. If it is low there, the block must not process the
 -- packet. It goes low after TLAST, so that a packet without a header is not valid either.
 -- o_settings stays as it is until the settings of the next packet arrive.
+--
+-- o_taken(k) is high in the clock in which word k of the settings goes by, for a block that writes into it.
+-- It is never high for a word of another block: not for a bad header, and not if the number of words is wrong.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -39,7 +42,8 @@ entity pkt_settings_1_0 is
 
     -- Word 0 of the settings in the lowest bits
     o_settings    : out std_logic_vector(g_settings_words*c_word_width-1 downto 0);
-    o_valid       : out std_logic
+    o_valid       : out std_logic;
+    o_taken       : out std_logic_vector(0 to g_settings_words-1)  -- without a register
   );
 end entity;
 
@@ -51,6 +55,7 @@ architecture rtl of pkt_settings_1_0 is
   signal found        : std_logic := '0';                          -- the hop of this block
   signal first_word   : unsigned(15 downto 0);                     -- of its settings
   signal num_captured : natural range 0 to g_settings_words := 0;
+  signal is_setting   : std_logic;                                 -- the word on the bus is one of this block
   signal settings     : t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
 
 begin
@@ -59,6 +64,12 @@ begin
     o_settings((i+1)*c_word_width-1 downto i*c_word_width) <= settings(i);
   end generate;
   o_valid <= '1' when header_ok = '1' and num_captured = g_settings_words else '0';
+
+  is_setting <= '1' when s_axis_tvalid = '1' and s_axis_tready = '1' and s_axis_tuser(c_tuser_header) = '1'
+                and found = '1' and position >= first_word and num_captured < g_settings_words else '0';
+  gen_taken : for i in o_taken'range generate
+    o_taken(i) <= is_setting and header_ok when num_captured = i else '0';
+  end generate;
 
   process (i_clk)
     variable hop : t_hop;
@@ -85,7 +96,7 @@ begin
               end if;
             end if;
 
-          elsif found = '1' and position >= first_word and num_captured < g_settings_words then
+          elsif is_setting = '1' then
             settings(num_captured) <= s_axis_tdata;
             num_captured           <= num_captured + 1;
           end if;

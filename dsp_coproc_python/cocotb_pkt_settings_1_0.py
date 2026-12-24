@@ -40,16 +40,20 @@ async def expect(dut, source, words, num_samples, expected, name=""):
     """Send a packet, and check the outputs with every one of its samples. expected None: not valid."""
     source.send_nowait(AxiStreamFrame(words + list(range(num_samples)),
                                       tuser=[HEADER] * len(words) + [0] * num_samples))
-    seen = 0
+    seen, position, taken = 0, 0, []
     while seen < num_samples:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
+        taken += [(position, k) for k, value in enumerate(str(dut.o_taken.value)) if value == "1"]  # 0 is on the left
+        position += int(dut.s_axis_tvalid.value == 1 and dut.s_axis_tready.value == 1)
         # After the edge: the beat now on the bus, if it is a sample, has the settings with it
         if dut.s_axis_tvalid.value == 1 and dut.s_axis_tuser.value.to_unsigned() & HEADER == 0:
             assert dut.o_valid.value == (expected is not None), name
             if expected is not None:
                 assert dut.o_settings.value.to_unsigned() == settings_vector(expected), name
             seen += int(dut.s_axis_tready.value)
+    first = words.index(expected[0]) if expected else 0
+    assert taken == [(first + k, k) for k in range(len(expected or ()))], f"{name}: o_taken for {taken}"
 
 
 async def random_packets(dut, pause):
@@ -122,6 +126,7 @@ async def record_timing(dut):
         "s_axis_tuser(0)": bit(dut.s_axis_tuser, 0, valid),
         "s_axis_tlast": bit(dut.s_axis_tlast, when=valid),
         " ": None,
+        "o_taken": lambda: next((f"bit {k}" for k, value in enumerate(str(dut.o_taken.value)) if value == "1"), None),
         "o_valid": bit(dut.o_valid),
         "o_settings": label(dut.o_settings, lambda value: "B0 to B2", bit(dut.o_valid))})
     source.send_nowait(AxiStreamFrame(words + [1, 2, 3], tuser=[HEADER] * len(words) + [0] * 3))

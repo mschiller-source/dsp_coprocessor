@@ -29,6 +29,7 @@ H0 and H1 are the hop words, A0 is a setting of another block, B0 to B2 are thos
 - **`o_valid` is high from the first sample to the last word.** It rises in the clock after the last one of the
   settings: here with the first sample, earlier if settings of other blocks follow.
 - **Look at it with the first sample.** Low there means that the block must not process the packet.
+- **`o_taken`** is high while B0, B1 and B2 are on the bus, one bit for each. It has no register, so a block can still change the word.
 - **`o_settings` changes one word at a time** as the header goes by, and then stays until the next packet.
 
 `o_valid` stays low for a bad header, when the block is not on the route or is on it twice, when the number of settings
@@ -54,6 +55,7 @@ is not `g_settings_words`, and when the header ends too early.
 | `s_axis_tready` | in | `std_logic` | The stream: the word is taken. An input here, because another block drives it |
 | `o_settings` | out | `std_logic_vector(g_settings_words*c_word_width-1 downto 0)` | The settings, word 0 in the lowest bits |
 | `o_valid` | out | `std_logic` | The settings are complete and belong to this packet |
+| `o_taken` | out | `std_logic_vector(0 to g_settings_words-1)` | Bit k is high in the clock in which word k of the settings goes by. Never for a word of another block |
 
 ## Known issues
 

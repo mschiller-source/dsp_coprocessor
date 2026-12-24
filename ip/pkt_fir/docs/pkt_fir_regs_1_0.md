@@ -198,7 +198,7 @@ What a packet uses now, and what can be used
 
 | Bits | Name | Description |
 | --- | --- | --- |
-| 0 | active | A packet is using the set below |
+| 0 | active | A packet is using the set below, from its settings to its last result |
 | 6:4 | set |  |
 | 15:8 | loaded | One bit for each set, bit 8 for set 0. The set has all of its coefficients |
 

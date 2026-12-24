@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Optional
 
-from dsp_coproc_python.packet_1_0 import Gain, Hop, connect_in_order, put_bits
+from dsp_coproc_python.packet_1_0 import Gain, Hop, connect_in_order, get_bits, put_bits
 from dsp_coproc_python.registers import pkt_coeff_memory_regs_1_0 as regs
 from dsp_coproc_python.registers import pkt_fir_regs_1_0 as fir_regs
 from dsp_coproc_python.sgdma_1_0 import Hardware
@@ -43,10 +43,15 @@ def to_software_hop(channel: int) -> Hop:
     return Hop(channel)
 
 
-def coeff_memory_hop(coeff_set: int, block_length: int, gain: Gain = Gain(), block_id: int = COEFF_MEMORY) -> Hop:
-    """Coefficients 0 to block_length-1 of a set, again and again. The gain is for the coefficients."""
+def coeff_memory_hop(coeff_set: int, block_length: int, gain: Gain = Gain(), block_id: int = COEFF_MEMORY, delay: int = 0) -> Hop:
+    """Coefficients 0 to block_length-1 of a set, again and again. The gain is for the coefficients.
+
+    delay is only for Flow, the block does not use it: by how many samples the filter is late whose spectrum these
+    coefficients are. For the reference of a correlator that is its length - 1.
+    """
     return Hop(block_id, settings=(gain.to_word(),
                                    put_bits("coeff_set", coeff_set, 0, 16)
+                                   | put_bits("delay", delay, 16, 16)
                                    | put_bits("block_length", block_length, 32, 16)))
 
 
@@ -97,6 +102,16 @@ class Fft:
                 | put_bits("first", self.first, 32, 16)
                 | put_bits("count", self.output_count, 48, 16), shifts)
 
+    @classmethod
+    def from_words(cls, words) -> "Fft":
+        """The opposite of to_words"""
+        first, shifts = words
+        size_log2 = get_bits(first, 0, 8)
+        return cls(size_log2, bool(get_bits(first, 8, 1)),
+                   tuple(get_bits(shifts, 2 * stage, 2) for stage in reversed(range(size_log2))),
+                   bool(get_bits(first, 9, 1)), bool(get_bits(first, 10, 1)), get_bits(first, 16, 16), get_bits(first, 32, 16),
+                   get_bits(first, 48, 16))
+
 
 def fft_hop(fft: Fft, gain: Gain = Gain(), block_id: int = FFT_0) -> Hop:
     return Hop(block_id, settings=(gain.to_word(), *fft.to_words()))
@@ -138,16 +153,30 @@ class Nco:
         return (self.phase_step % TURN, self.start_phase % TURN, self.step_growth % TURN,
                 put_bits("dither", self.dither, 0, 6) | put_bits("seed", self.seed, 32, 32))
 
+    @classmethod
+    def from_words(cls, words) -> "Nco":
+        """The opposite of to_words"""
+        phase_step, start_phase, step_growth, noise = words
+        return cls(phase_step, start_phase, step_growth, get_bits(noise, 0, 6), get_bits(noise, 32, 32))
+
 
 def nco_hop(nco: Nco, gain: Gain = Gain(), block_id: int = NCO) -> Hop:
     """The gain is for the output of the oscillator"""
     return Hop(block_id, settings=(gain.to_word(), *nco.to_words()))
 
 
-def fir_hop(coeff_set: int, gain_i: Gain = Gain(), gain_q: Optional[Gain] = None, block_id: int = FIR) -> Hop:
-    """The coefficients and the decimation are those that the set was loaded with. gain_q None: as for I."""
+def fir_hop(coeff_set: int, gain_i: Gain = Gain(), gain_q: Optional[Gain] = None, block_id: int = FIR, decimation: int = 0,
+            num_dsps: int = 0) -> Hop:
+    """The coefficients and the decimation are those that the set was loaded with. gain_q None: as for I.
+
+    decimation and num_dsps are only for Flow. The block does not use them, but writes the right numbers over them: the
+    decimation of the set, or 0 if it was not loaded, and its number of DSPs. So they are right in the header that comes back
+    with the results. Give them here to use Flow before the packet is sent.
+    """
     return Hop(block_id, settings=(gain_i.to_word(), (gain_i if gain_q is None else gain_q).to_word(),
-                                   put_bits("coeff_set", coeff_set, 0, 16)))
+                                   put_bits("coeff_set", coeff_set, 0, 16)
+                                   | put_bits("decimation", decimation, 16, 8)
+                                   | put_bits("num_dsps", num_dsps, 32, 16)))
 
 
 ONE_SAMPLE = 1 << 56  # in the positions of the resampler
@@ -204,6 +233,11 @@ class Resampler:
         if self.step < ONE_SAMPLE:
             raise ValueError("the resampler cannot make the sample rate higher")
         return put_bits("step", self.step, 0, 64), put_bits("start", self.start, 0, 64)
+
+    @classmethod
+    def from_words(cls, words) -> "Resampler":
+        """The opposite of to_words"""
+        return cls(*words)
 
 
 def resampler_hop(resampler: Resampler, gain: Gain = Gain(), block_id: int = RESAMPLER) -> Hop:

@@ -103,7 +103,6 @@ begin
       o_settings    => settings,
       i_settings_ok => settings_ok,
       o_active      => open,
-      o_checking    => open,
       o_start       => start,
       o_valid       => valid,
       o_last        => last,

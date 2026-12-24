@@ -40,6 +40,21 @@ Settings word 0 of every block with this shell:
 - With `g_separate_gains` this word is only for I, and settings word 1 is the same for Q.
 - With `g_two_outputs` the first output is the input, bit for bit. Gain and output shift are for the second one.
 
+## Settings that the block writes
+
+A block that gets a part of its settings from AXI registers writes what it had into the header, so that software finds it in the header that comes
+back. `i_write_mask(k)` has a 1 for each bit of settings word k that the block writes, and `i_write_data(k)` has the values. The values can depend
+on the word itself, such as the number of a set: it is on `i_in_1` in the clock in which `o_settings_taken(k)` is high, and `i_write_data(k)` has to be
+there in the same clock. The settings that the core gets on `o_settings` are those that came in.
+
+What the block writes must still be true when the samples come, which can be much later. So it must not change
+
+- in the clock of `o_settings_taken(k)`, and from then on until `o_settings_valid` rises, which is in the clock after the last word of the settings
+- while `o_settings_valid` is high: until the last result, or until the shell refuses the packet
+
+[pkt_fir](../../pkt_fir/docs/pkt_fir_1_0.md#loading) protects its set like this. Its number is in the last word of the settings, so there are no
+clocks between the two.
+
 ## Timing
 
 ![Timing between shell and core](pkt_shell_timing.svg)
@@ -98,8 +113,11 @@ Settings word 0 of every block with this shell:
 | `i_out_2_ready` | in | `std_logic` | Its ready |
 | `o_settings` | out | `t_word_array(0 to g_settings_words-1)` | To the core: its settings. Word 0 is the gain word |
 | `i_settings_ok` | in | `std_logic` | From the core: it can work with these settings |
+| `o_settings_valid` | out | `std_logic` | To the core: the packet needs its settings. High from the clock after their last word to the last result, or until the packet is refused |
+| `o_settings_taken` | out | `std_logic_vector(0 to g_settings_words-1)` | To the core: bit k is high in the clock in which word k of the settings goes by |
+| `i_write_data` | in | `t_word_array(0 to g_settings_words-1)` | From the core: what it writes into its settings in the header, see above |
+| `i_write_mask` | in | `t_word_array(0 to g_settings_words-1)` | From the core: the bits that it writes |
 | `o_active` | out | `std_logic` | To the core: high from `o_start` to the last result |
-| `o_checking` | out | `std_logic` | To the core: high in the 2 clocks before that in which `i_settings_ok` decides if the packet starts |
 | `o_start` | out | `std_logic` | To the core: a packet starts. One clock |
 | `o_valid` | out | `std_logic` | To the core: there is a sample |
 | `o_last` | out | `std_logic` | To the core: it is the last one of the packet |

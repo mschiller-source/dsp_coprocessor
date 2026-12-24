@@ -69,10 +69,6 @@ class CodeFinder:
         """What comes to software for these samples, bit for bit"""
         return self.detect(self.correlation(samples))
 
-    def input_time(self, number):
-        """The sample of the packet at which a code starts that has its peak at this sample of the correlator"""
-        return self.converter.input_time(self.correlator.input_time(number))
-
 
 def phase_steps(found, period: int = CodeFinder.PERIOD) -> tuple:
     """How the phase changes from one code to the next, without the part that is the same everywhere because of the carrier

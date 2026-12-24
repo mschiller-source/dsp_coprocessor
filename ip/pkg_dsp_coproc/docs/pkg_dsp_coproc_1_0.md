@@ -49,8 +49,9 @@ The functions:
 
 ## Known issues
 
-- No block changes the header. Behind an NCO or a block that changes the sample rate, the frequency and the sample
-  rate in it are still those at the input of the route.
+- No block changes the common words. Behind an NCO or a block that changes the sample rate, the frequency and the sample
+  rate in them are still those at the input of the route. Software
+  [works out](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results) those of the results.
 - A route has at most 16 blocks. More need another version of the header.
 
 ## Test

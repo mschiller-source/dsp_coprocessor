@@ -37,7 +37,7 @@ memory-map:
       children:
       - field:
           name: active
-          description: A packet is using the set below
+          description: A packet is using the set below, from its settings to its last result
           range: 0
       - field:
           name: set

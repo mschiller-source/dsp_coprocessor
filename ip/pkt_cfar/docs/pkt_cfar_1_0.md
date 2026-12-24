@@ -101,8 +101,9 @@ they are, whatever the format of samples in the header is.
   `DetectionReader` does the same for a long packet, while it is still coming in.
 - **When software gets them:** soon after `max_wait` of the DMA channel has passed. The Python driver sets it to 1 ms if it gets no other
   time. After a reset it is 0, and then they come when the buffer is full or the packet ends. See [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#when-software-gets-a-buffer).
-- **Time of a detection:** `Detections.seconds(...)`, with what is in front of the detector on the route as argument. `Correlator` and
-  `DownConverter` know which input sample belongs to a sample of theirs.
+- **Time of a detection:** `Detections.seconds()` has it from the first sample of the packet, whatever is in front of the detector on the
+  route. `Detections.stream` also has the sample rate at the detector, and the time on the clock of the header, see
+  [`Flow`](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results).
 
 A packet can end in three ways:
 
@@ -175,7 +176,7 @@ an amplitude of 100 steps, 0.3 degree.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,582 LUTs, 4,162 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
+2,579 LUTs, 4,162 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
 the LUTs, and another quarter is the CORDIC.
 
 ## Test

@@ -17,7 +17,7 @@ from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, output_file_path, param
 from dsp_coproc_python.coco_timing_1_0 import Timing, bit
 from dsp_coproc_python.fir_coefficients_1_0 import low_pass, quantize_fir
 from dsp_coproc_python.model_1_0 import Stream, fir
-from dsp_coproc_python.packet_1_0 import Gain, PacketHeader
+from dsp_coproc_python.packet_1_0 import COMMON_WORDS, Gain, PacketHeader, get_bits, put_bits
 from dsp_coproc_python.registers import pkt_fir_regs_1_0 as regs
 from dsp_coproc_python.tb_pkt_fir_1_0 import BLOCK_ID
 
@@ -50,14 +50,36 @@ class Bench(BlockBench):
                 for _ in range(self.num_dsps * decimation)]
         return np.array(half), decimation, rng.choice((0, 1, 4, 5, rng.randint(0, 15)))
 
+    def large_set(self, decimation) -> tuple:
+        """Each coefficient changes the results, and none of them saturates"""
+        half = [self.rng.randrange(LIMIT // 2, LIMIT) * self.rng.choice((-1, 1)) for _ in range(self.num_dsps * decimation)]
+        return np.array(half), decimation, (2 * len(half) - 1).bit_length()
+
     async def load(self, number, values=None) -> None:
         self.sets[number] = None
         half, decimation, shift = values = values or self.random_set()
         await bridge(self.filter.load)(number, decimation, half, shift)
         self.sets[number] = values
 
+    def settings(self, number, *gains) -> tuple:
+        """Settings with anything in the bits that the block writes, and in those that nobody uses"""
+        *gain_words, word = fir_hop(number, *gains).settings
+        return *gain_words, word | self.rng.getrandbits(48) << 16
+
+    def returned(self, header, values) -> list:
+        """The header as it comes out of the block. values: of the set that was loaded, or None"""
+        header = list(header)
+        for word in header[COMMON_WORDS:COMMON_WORDS + get_bits(header[0], 24, 8)]:
+            if get_bits(word, 0, 8) == BLOCK_ID and get_bits(word, 48, 16) == 3:
+                at = get_bits(word, 32, 16) + 2
+                keep = header[at] & ~(0xFF << 16 | 0xFFFF << 32)
+                header[at] = (keep | put_bits("decimation", values[1] if values else 0, 16, 8)
+                              | put_bits("num_dsps", self.num_dsps, 32, 16))
+        return header
+
     def result(self, number, header, samples, gains=(Gain(), Gain()), flags=0) -> StreamPacket:
         """What comes out for a packet"""
+        header = self.returned(header, self.sets[number])
         if not len(samples):
             return StreamPacket(header, samples, flags | ERROR)
         result = fir(samples, *self.sets[number], *gains)
@@ -70,7 +92,7 @@ class Bench(BlockBench):
 
     def packet(self, number, gains, samples, flags=0) -> tuple:
         """(the packet to send, what comes out)"""
-        header = header_with(self.rng, BLOCK_ID, fir_hop(number, *gains).settings)
+        header = header_with(self.rng, BLOCK_ID, self.settings(number, *gains))
         return StreamPacket(header, samples, flags), self.result(number, header, samples, gains, flags)
 
     def random_count(self, number) -> int:
@@ -104,13 +126,13 @@ async def random_packets(dut, source_pause, sink_pause):
                                           sum(flag for flag in (SATURATED, ERROR) if rng.random() < 0.1))
             if kind not in ("good", "empty"):
                 settings = {
-                    "set": lambda: fir_hop(rng.choice((len(bench.sets), 8, 256, 0xFFFF)), *gains),
-                    "empty set": lambda: fir_hop(rng.choice(empty_sets), *gains),
-                    "bad gain i": lambda: fir_hop(number, random_bad_gain(rng), gains[1]),
-                    "bad gain q": lambda: fir_hop(number, gains[0], random_bad_gain(rng)),
-                    "no settings": lambda: None}[kind]()
-                packet = StreamPacket(header_with(rng, BLOCK_ID, settings and settings.settings), packet.samples, packet.flags)
-                wanted = StreamPacket.failed(packet.header)
+                    "set": lambda: bench.settings(rng.choice((len(bench.sets), 8, 256, 0xFFF8, 0xFFFF)), *gains),
+                    "empty set": lambda: bench.settings(rng.choice(empty_sets), *gains),
+                    "bad gain i": lambda: bench.settings(number, random_bad_gain(rng), gains[1]),
+                    "bad gain q": lambda: bench.settings(number, gains[0], random_bad_gain(rng)),
+                    "no settings": lambda: rng.choice((None, (1, 2), (1, 2, 3, 4)))}[kind]()
+                packet = StreamPacket(header_with(rng, BLOCK_ID, settings), packet.samples, packet.flags)
+                wanted = StreamPacket.failed(bench.returned(packet.header, bench.sets[number] if "gain" in kind else None))
             bench.send(packet)
             expected.append((f"round {round_number}, {kind}, {len(samples)} samples, set {number}, decimation "
                              f"{bench.sets[number][1]}, {gains}", wanted))
@@ -288,8 +310,8 @@ async def loading_rules(dut):
         if works:
             packet, wanted = bench.packet(number, (Gain(), Gain()), random_samples(rng, count))
         else:
-            packet = StreamPacket(header_with(rng, BLOCK_ID, fir_hop(number).settings), random_samples(rng, count))
-            wanted = StreamPacket.failed(packet.header)
+            packet = StreamPacket(header_with(rng, BLOCK_ID, bench.settings(number)), random_samples(rng, count))
+            wanted = StreamPacket.failed(bench.returned(packet.header, None))
         bench.send(packet)
         await bench.expect(wanted, name=f"set {number}, {'' if works else 'not '}usable")
 
@@ -377,33 +399,87 @@ async def loading_rules(dut):
         await bench.expect(wanted, name="another set is loaded")
         bench.pause(0, 0)
 
-    # A setup in each clock around the start of a packet. The packet uses all of the old coefficients, or all of
-    # the new ones, or none. The driver hears about it in the first case.
-    header = header_with(rng, BLOCK_ID, fir_hop(0).settings)
-    outcomes = []
-    for delay in range(len(header) + 10):
-        await bench.load(0, first)
-        packet, good = bench.packet(0, (Gain(), Gain()), random_samples(rng, 2 * bench.num_dsps * 3 + 40))
-        packet.header = good.header = header
-        bench.send(packet)
-        await ClockCycles(dut.i_clk, delay)
-        try:
-            await bench.load(0, second)
-            refused = False
-        except RuntimeError:
-            refused = True
-        frame = await bench.sinks[0].recv()
-        bench.sets[0] = second
-        possible = {("old", True): good, ("old", False): good, ("none", False): StreamPacket.failed(header),
-                    ("new", False): bench.result(0, header, packet.samples)}
-        outcomes += [name for (name, heard), wanted in possible.items() if heard == refused
+    async def gap_behind(header, clocks) -> object:
+        """The samples come this much later than the header. Returns the set that is in use at the end of the gap."""
+        def takes() -> int:
+            return int(dut.s1_axis_tvalid.value == 1 and dut.s1_axis_tready.value == 1)
+        taken = 0
+        while taken < len(header):
+            await FallingEdge(dut.i_clk)
+            taken += takes()
+        bench.sources[0].clear_pause_generator()  # it would end the pause in the next clock
+        bench.sources[0].pause = True
+        for _ in range(clocks):
+            await FallingEdge(dut.i_clk)
+            assert not takes(), "the gap is not there"
+        used = (await status())[1]
+        bench.sources[0].pause = False
+        return used
+
+    header = header_with(rng, BLOCK_ID, bench.settings(0))
+
+    async def sweep(delays, count, before, new, gap=0) -> set:
+        """A setup in each of these clocks after the start of a packet with this many samples
+
+        The packet uses all of the old coefficients, or all of the new ones, or none, and the header has the decimation of the same
+        ones. If the setup is refused the driver hears about it, and the packet uses the old ones.
+        """
+        outcomes = []
+        for delay in delays:
+            await bench.sources[0].wait()  # the rest of a refused packet can come after its result
+            await bench.load(0, before)
+            packet = StreamPacket(header, random_samples(rng, count))
+            old = bench.result(0, header, packet.samples)
+            bench.send(packet)
+            waiting = cocotb.start_soon(gap_behind(header, gap)) if gap else None
+            await ClockCycles(dut.i_clk, delay)
+            try:
+                await bench.load(0, new)
+                refused = False
+            except RuntimeError:
+                refused = True
+            frame = await bench.sinks[0].recv()
+            bench.sets[0] = new
+            possible = {("old", True): old, ("old", False): old,
+                        ("none", False): StreamPacket.failed(bench.returned(header, None)),
+                        ("new", False): bench.result(0, header, packet.samples)}
+            found = [outcome for outcome, wanted in possible.items() if outcome[1] == refused
                      and [int(word) for word in frame.tdata] == wanted.frame().tdata and list(frame.tuser) == wanted.frame().tuser]
-        assert len(outcomes) == delay + 1, f"a mixture after {delay} clocks, refused: {refused}"
-        if refused:  # then nothing has changed
-            bench.sets[0] = first
-            await try_set(0, True)
-    dut._log.info(f"outcomes: {outcomes}")
-    assert {"old", "none"} <= set(outcomes)
+            assert len(found) == 1, f"a mixture after {delay} clocks, refused: {refused}"
+            if waiting:
+                used = await waiting
+                assert used == (None if found[0][0] == "none" else 0), f"set {used} in use after {delay} clocks, {found}"
+            outcomes += found
+            if refused:  # then nothing has changed
+                bench.sets[0] = before
+                await try_set(0, True)
+        dut._log.info(f"outcomes with {count} samples and a gap of {gap}: {outcomes}")
+        return set(outcomes)
+
+    # Around the start of a packet, also if there is all the time to load the new ones between the header and the samples
+    count = 2 * bench.num_dsps * 3 + 40
+    for gap in (0, 1000):
+        outcomes = await sweep(range(len(header) + 10), count, bench.large_set(3), bench.large_set(2), gap)
+        assert {("old", True), ("none", False)} <= outcomes
+    # Around its end. The last sample completes a block, which the FIR still works on then. The new ones are few, and there soon.
+    count += 2
+    size = len(header) + count
+    outcomes = await sweep(range(size - 30, size + 40), count, bench.large_set(3), bench.large_set(1))
+    assert outcomes == {("old", True), ("old", False)}
+
+    # A packet that is refused does not hold its set any more when its result is there, while the rest of it still comes
+    for gains in ((random_bad_gain(rng), Gain()), (Gain(), random_bad_gain(rng))):
+        await bench.load(0, first)
+        loaded, _, refused = await status()
+        packet = StreamPacket(header_with(rng, BLOCK_ID, bench.settings(0, *gains)), random_samples(rng, 5000))
+        bench.send(packet)
+        await bench.expect(StreamPacket.failed(bench.returned(packet.header, first)))
+        assert await status() == (loaded, None, refused) and 0 in loaded
+        await write_setup(0, 1)
+        assert await status() == (loaded[1:], None, refused)
+        assert not bench.sources[0].idle(), "the packet is too short for this"
+    await bench.load(0, second)
+    await try_set(0, True)
 
     # A packet for a set that is not loaded does not get in the way of loading it
     refused = (await status())[2]
@@ -414,7 +490,7 @@ async def loading_rules(dut):
         await ClockCycles(dut.i_clk, delay)
         await write_setup(0, 1)
         assert (await status())[2] == refused, f"refused after {delay} clocks"
-        await bench.expect(StreamPacket.failed(header))
+        await bench.expect(StreamPacket.failed(bench.returned(header, None)))
 
 
 async def resets(dut):
@@ -437,8 +513,8 @@ async def resets(dut):
         await bridge(bench.filter.write)(regs.ADDR_COEFFICIENT, len(bench.sets) - 1 << 24)
         assert await bridge(lambda: bench.filter.refused)() == 1, "the loading goes on"
         for works in (False, True):
-            packet = StreamPacket(header_with(rng, BLOCK_ID, fir_hop(0).settings), random_samples(rng, bench.num_dsps * 40))
-            wanted = StreamPacket.failed(packet.header)
+            packet = StreamPacket(header_with(rng, BLOCK_ID, bench.settings(0)), random_samples(rng, bench.num_dsps * 40))
+            wanted = StreamPacket.failed(bench.returned(packet.header, None))
             if works:
                 await bench.load(0)
                 wanted = bench.result(0, packet.header, packet.samples)

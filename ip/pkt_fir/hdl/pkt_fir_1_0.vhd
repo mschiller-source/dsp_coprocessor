@@ -15,6 +15,8 @@
 --   0  gain word for I, see pkt_shell
 --   1  gain word for Q
 --   2  15:0 set
+--      23:16 and 47:32 are for software to read, whatever it had there: the decimation of the set, or 0 if the
+--      set is not loaded, and g_num_dsps. The set is protected from then on until the last result.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -52,6 +54,15 @@ architecture rtl of pkt_fir_1_0 is
   constant c_first_width    : positive := 26;  -- the sum of two samples has 27 bits
   constant c_core_latency   : positive := 28;  -- with 256 DSPs. With 32 it is 25.
 
+  -- What this block writes into word 2 of its settings
+  constant c_decimation_low  : natural := 16;
+  constant c_decimation_high : natural := 23;
+  constant c_num_dsps_low    : natural := 32;
+  constant c_num_dsps_high   : natural := 47;
+  constant c_write_mask      : t_word_array(0 to 2) := (
+    2      => (c_num_dsps_high downto c_num_dsps_low => '1', c_decimation_high downto c_decimation_low => '1', others => '0'),
+    others => (others => '0'));
+
   -- Software side
   signal reset_n           : std_logic;
   signal setup_set         : std_logic_vector(7 downto 0);
@@ -85,10 +96,13 @@ architecture rtl of pkt_fir_1_0 is
 
   -- Stream side
   signal settings          : t_word_array(0 to 2);
-  signal settings_ok       : std_logic;
+  signal settings_valid    : std_logic;
+  signal settings_taken    : std_logic_vector(0 to 2);
+  signal passing_set       : unsigned(2 downto 0);      -- in the settings that go by in this clock
+  signal passing_ok        : std_logic;                 -- they do, and the set can be used
+  signal write_word        : t_word_array(0 to 2);
   signal set               : unsigned(2 downto 0);
-  signal active            : std_logic;
-  signal checking          : std_logic;
+  signal set_ok            : std_logic := '0';          -- passing_ok of this packet
   signal in_use            : std_logic;
   signal decimation        : unsigned(3 downto 0);
   signal shift             : unsigned(3 downto 0);
@@ -137,7 +151,7 @@ begin
       info_num_dsps_i       => std_logic_vector(to_unsigned(g_num_dsps, 9)),
       info_num_sets_i       => std_logic_vector(to_unsigned(g_num_sets, 4)),
       info_max_decimation_i => std_logic_vector(to_unsigned(c_max_decimation, 5)),
-      status_active_i       => active,
+      status_active_i       => in_use,
       status_set_i          => std_logic_vector(set),
       status_loaded_i       => loaded,
       setup_set_o           => setup_set,
@@ -150,8 +164,9 @@ begin
       refused_count_i       => std_logic_vector(refused)
     );
 
-  -- The shell looks at settings_ok in the clocks of checking, and then it may let the packet in
-  in_use <= (checking or active) and settings_ok;
+  -- From the settings to the last result, or until the packet is refused. The header has the decimation of the set by then,
+  -- so the set must not change.
+  in_use <= settings_valid and set_ok;
 
   -- A set is loaded or not, nothing in between, and only a loaded one can be in use. So coefficients need
   -- no check of that: the set that is being loaded is not loaded.
@@ -175,7 +190,7 @@ begin
         load_phase      <= (others => '0');
         if unsigned(setup_set) >= g_num_sets or unsigned(setup_decimation) = 0
           or unsigned(setup_decimation) > c_max_decimation or unsigned(setup_shift) > 15
-          or (in_use = '1' and new_set = set) then
+          or (in_use = '1' and new_set = set) or (passing_ok = '1' and new_set = passing_set) then
           refused <= refused + 1;
         else
           loading                     <= '1';
@@ -215,12 +230,35 @@ begin
   ------------------------------------------------------------------------------
   -- Stream side
   ------------------------------------------------------------------------------
-  set         <= unsigned(settings(2)(2 downto 0));
-  settings_ok <= '1' when unsigned(settings(2)(15 downto 0)) < g_num_sets and loaded(to_integer(set)) = '1' else '0';
+  -- Software gets the decimation that the set had back with the header, 0 if it was not loaded, and the number of DSPs
+  process (all)
+  begin
+    passing_set <= (others => '0');
+    passing_ok  <= '0';
+    write_word  <= (others => (others => '0'));
+    write_word(2)(c_num_dsps_high downto c_num_dsps_low) <=
+      std_logic_vector(to_unsigned(g_num_dsps, c_num_dsps_high - c_num_dsps_low + 1));
+    if settings_taken(2) = '1' then
+      passing_set <= unsigned(i_in.data(2 downto 0));
+      if unsigned(i_in.data(15 downto 0)) < g_num_sets and loaded(to_integer(unsigned(i_in.data(2 downto 0)))) = '1' then
+        passing_ok <= '1';
+        write_word(2)(c_decimation_high downto c_decimation_low) <= std_logic_vector(
+          resize(decimations(to_integer(unsigned(i_in.data(2 downto 0)))), c_decimation_high - c_decimation_low + 1) + 1);
+      end if;
+    end if;
+  end process;
+
+  set <= unsigned(settings(2)(2 downto 0));
 
   process (i_clk)
   begin
     if rising_edge(i_clk) then
+      if settings_taken(2) = '1' then
+        set_ok <= passing_ok;
+      end if;
+      if i_reset = '1' then
+        set_ok <= '0';
+      end if;
       decimation <= decimations(to_integer(set));
       shift      <= shifts(to_integer(set));
     end if;
@@ -237,32 +275,35 @@ begin
       g_result_headroom => 1
     )
     port map (
-      i_clk         => i_clk,
-      i_reset       => i_reset,
-      i_in_1        => i_in,
-      o_in_1_ready  => o_in_ready,
-      o_in_2_ready  => open,
-      o_out_1       => o_out,
-      i_out_1_ready => i_out_ready,
-      o_out_2       => open,
-      o_settings    => settings,
-      i_settings_ok => settings_ok,
-      o_active      => active,
-      o_checking    => checking,
-      o_start       => start,
-      o_valid       => valid,
-      o_last        => last,
-      o_first_i     => in_i,
-      o_first_q     => in_q,
-      o_second_i    => open,
-      o_second_q    => open,
-      o_room        => open,
-      i_valid       => result_valid,
-      i_last        => result_last,
-      i_result_i    => result_i,
-      i_result_q    => result_q,
-      i_saturated   => result_saturated,
-      i_error       => result_error
+      i_clk            => i_clk,
+      i_reset          => i_reset,
+      i_in_1           => i_in,
+      o_in_1_ready     => o_in_ready,
+      o_in_2_ready     => open,
+      o_out_1          => o_out,
+      i_out_1_ready    => i_out_ready,
+      o_out_2          => open,
+      o_settings       => settings,
+      o_settings_valid => settings_valid,
+      i_settings_ok    => set_ok,
+      o_settings_taken => settings_taken,
+      i_write_data     => write_word,
+      i_write_mask     => c_write_mask,
+      o_active         => open,
+      o_start          => start,
+      o_valid          => valid,
+      o_last           => last,
+      o_first_i        => in_i,
+      o_first_q        => in_q,
+      o_second_i       => open,
+      o_second_q       => open,
+      o_room           => open,
+      i_valid          => result_valid,
+      i_last           => result_last,
+      i_result_i       => result_i,
+      i_result_q       => result_q,
+      i_saturated      => result_saturated,
+      i_error          => result_error
     );
 
   core : entity dsp_coproc.fir_core_1_0
