@@ -3,14 +3,13 @@
 """dsp_coproc as a down converter, from memory to memory. The tests are in cocotb_dsp_coproc_1_0."""
 import numpy as np
 from cocotb.task import bridge
-from cocotb.triggers import ClockCycles
 
-from dsp_coproc_python.blocks_1_0 import FirFilter, fir_hop, route, to_software_hop
+from dsp_coproc_python.blocks_1_0 import FirFilter
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import output_file_path
 from dsp_coproc_python.coco_lfm_1_0 import as_complex
 from dsp_coproc_python.down_converter_1_0 import DownConverter
-from dsp_coproc_python.model_1_0 import Stream, fir
+from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat, PacketHeader, hz_to_fixed
 from dsp_coproc_python.samples_1_0 import to_memory
 
@@ -43,13 +42,14 @@ async def packets_without_gap(dut):
         to_software, from_software = bench.dma.to_software(0), bench.dma.from_software(0)
         to_software.start()
         from_software.start()
-        for coeff_set, decimation in enumerate((1, 2, 7, 16)):
+        for coeff_set, (decimation, resampled) in enumerate(((1, False), (2, True), (7, False), (16, True), (1, True), (3, True))):
+            output_rate = SAMPLE_RATE / decimation / rng.choice([1, rng.uniform(1, 2.5)]) if resampled else None
             converter = DownConverter(rng.uniform(-60e6, 60e6), SAMPLE_RATE, decimation, num_dsps=unit.num_dsps,
                                       filter_taps=np.hamming(2 * unit.num_dsps * decimation) / unit.num_dsps / decimation,
-                                      gain_i=Gain(out_shift=-1), gain_q=Gain(out_gain=100000))
+                                      gain_i=Gain(out_shift=-1), gain_q=Gain(out_gain=100000), output_rate=output_rate)
             unit.load(coeff_set, *converter.coefficients)
             new = 60 * decimation
-            count = converter.taps + 3 * new
+            count = converter.overlap + 3 * new
             signal = (rng.normal(size=count) + 1j * rng.normal(size=count)) * 0.1
 
             def convert(begin, end):
@@ -59,37 +59,12 @@ async def packets_without_gap(dut):
                 received = to_software.receive()
                 wanted = converter.model(Stream.from_memory(data, MemoryFormat.SC32), start=begin)
                 check(received, header + wanted.to_sc32(), saturated=wanted.saturated)
-                assert len(wanted) == (end - begin - converter.taps) // decimation
+                assert len(wanted) == converter.count(end - begin, begin) > 20
                 return received.data[len(header):]
-            parts = [convert(begin, begin + converter.taps + new) for begin in range(0, count - converter.taps, new)]
+            parts = [convert(begin, begin + converter.overlap + new) for begin in range(0, count - converter.overlap, new)]
             assert len(parts) == 3 and b"".join(parts) == convert(0, count)
 
     await bridge(run)()
-
-
-async def late_software(dut):
-    """Software takes the results late: the filter waits, and nothing is lost"""
-    bench = await start(dut)
-    rng = np.random.default_rng(bench.rng.getrandbits(32))
-    header = PacketHeader(hops=route(fir_hop(0), to_software_hop(0)), memory_format=MemoryFormat.SC32).to_bytes()
-    data = rng.integers(-1 << 30, 1 << 30, 2 * 2000).astype("<i4").tobytes()
-
-    def send():
-        unit = FirFilter(bench.hardware)
-        half = rng.integers(-1 << 15, 1 << 15, unit.num_dsps)
-        unit.load(0, 1, half)
-        from_software = bench.dma.from_software(0)
-        from_software.start()
-        from_software.send(header + data)
-        return fir(Stream.from_memory(data, MemoryFormat.SC32), half, 1, 0, Gain(), Gain())
-
-    def receive(wanted):
-        to_software = bench.dma.to_software(0)
-        to_software.start()
-        check(to_software.receive(timeout=0.001), header + wanted.to_sc32(), saturated=wanted.saturated)
-    wanted = await bridge(send)()
-    await ClockCycles(dut.i_clk, 3000)
-    await bridge(receive)(wanted)
 
 
 async def weak_signals(dut):
@@ -132,5 +107,42 @@ async def weak_signals(dut):
             assert abs(measured - level) < 0.1
             assert abs(np.angle(np.vdot(tone, output))) < 0.01, "input_time is wrong"  # half a sample is 0.015 or more
         assert rest < -95
+
+    await bridge(run)()
+
+
+async def new_rate(dut):
+    """From 122.88 MSPS to 20.46: the FIR decimates by 4, and the resampler goes on with 512 / 341"""
+    bench = await start(dut)
+    rate, new, decimation, results = 122.88e6, 20.46e6, 4, 2048
+    wanted_tones = ((0.9e6, -12), (-6.2e6, -40), (8.4e6, -70))
+    # Without the filter both would be in the band: -6.46 MHz at the output rate, and -0.28 MHz already at 30.72 MSPS
+    others = ((14.0e6, -12), (-31.0e6, -12))
+
+    def run():
+        converter = DownConverter(TUNED, rate, decimation, output_rate=new, dither=29, seed=1)
+        FirFilter(bench.hardware).load(1, *converter.coefficients)
+        count = converter.overlap + (results * 512 // 341 + 1) * decimation
+        n = np.arange(count)
+        signal = sum(10 ** (level / 20) * np.exp(2j * np.pi * (TUNED + offset) / rate * n) for offset, level in wanted_tones + others)
+        data = to_memory(signal, MemoryFormat.SC32)
+        header = PacketHeader(hops=converter.hops(1, 0), memory_format=MemoryFormat.SC32, sample_rate=hz_to_fixed(rate)).to_bytes()
+        to_software, from_software = bench.dma.to_software(0), bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        from_software.send(header + data)
+        received = to_software.receive()
+        wanted = converter.model(Stream.from_memory(data, MemoryFormat.SC32))
+        check(received, header + wanted.to_sc32(), saturated=False)
+        output = as_complex(Stream.from_memory(received.data[len(header):], MemoryFormat.SC32))
+        assert len(output) == converter.count(count) and abs(len(output) - results) <= 2
+
+        time = converter.input_time(np.arange(len(output))) / rate
+        assert np.allclose(np.diff(time), 1 / new, rtol=1e-6)
+        exact = sum(10 ** (level / 20) * np.exp(2j * np.pi * offset * time) for offset, level in wanted_tones)
+        phases = [np.angle(np.vdot(np.exp(2j * np.pi * offset * time), output)) for offset, _ in wanted_tones]
+        rest = 20 * np.log10(np.sqrt(np.mean(np.abs(output - exact) ** 2)))
+        dut._log.info(f"{len(output)} results. Without the wanted tones {rest:.1f} dB of full scale are left, phases {phases}")
+        assert rest < -92
 
     await bridge(run)()

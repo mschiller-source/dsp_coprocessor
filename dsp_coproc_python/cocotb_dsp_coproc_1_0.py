@@ -11,11 +11,12 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, Cfar, CoeffMemory, Fft, FirFilter, Nco,
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, RESAMPLER, Cfar, CoeffMemory, Fft, FirFilter, Nco,
                                           cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
-from dsp_coproc_python.coco_ddc_1_0 import late_software, packets_without_gap, weak_signals
+from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused
+from dsp_coproc_python.coco_full_blocks_1_0 import every_block_waits
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
@@ -180,7 +181,7 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, 15, 255)):  # no block has them: between others, and after the last
+        for number, block in enumerate((2, 7, RESAMPLER + 1, 255)):  # no block has them: between others, and after the last
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1
@@ -514,7 +515,9 @@ parameterize_test(throughput, "one_sample_per_clock")
 parameterize_test(real_sizes, "default_sizes")
 parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
-parameterize_test(late_software, "filter_to_late_software")
+parameterize_test(new_rate, "down_converter_new_rate")
+parameterize_test(every_block_waits, "late_software", reset=False)
+parameterize_test(every_block_waits, "reset_while_full", reset=True)
 parameterize_test(detections_to_software, "detections")
 parameterize_test(detections_on_the_way, "detections_of_a_long_packet")
 # The correlator of full size. Several tests, so that they can run at the same time.

@@ -152,7 +152,7 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size), with 32 DSPs each for I and Q:
-3,299 LUTs, 1,943 registers, 8 block RAMs and 66 DSPs. 1,818 of the LUTs are the memories of the delay lines. The number of sets does not change the block RAM.
+3,298 LUTs, 1,943 registers, 8 block RAMs and 66 DSPs. 1,818 of the LUTs are the memories of the delay lines. The number of sets does not change the block RAM.
 
 ## Test
 

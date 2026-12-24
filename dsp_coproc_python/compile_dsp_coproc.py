@@ -21,6 +21,7 @@ SOURCES = [
     "ip/pkt_nco/hdl/*.vhd",
     "ip/pkt_fir/hdl/*.vhd",
     "ip/pkt_cfar/hdl/*.vhd",
+    "ip/pkt_resampler/hdl/*.vhd",
     "ip/dsp_coproc/hdl/*.vhd",
 ]
 

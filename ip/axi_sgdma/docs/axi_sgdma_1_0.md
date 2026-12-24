@@ -186,7 +186,7 @@ and descriptors that are not allowed stop the channel in the same way. The statu
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-3,209 LUTs, 3,641 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
+3,213 LUTs, 3,641 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
 with its registers, some 800 LUTs from software or 1,300 to software.
 
 ## Test

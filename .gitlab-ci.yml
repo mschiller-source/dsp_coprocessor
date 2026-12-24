@@ -71,7 +71,6 @@ ghdl_sim:
   allow_failure: true
   variables:
     VUNIT_SIMULATOR: ghdl
-    RUN_ARGS: "--without-attributes .noghdl"
 
 questa_sim:
   extends: .sim

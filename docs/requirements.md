@@ -43,6 +43,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D28 | Samples in memory | 16+16, 18+18, 24+24 or 32+32 bits, the middle two packed without unused bits. Each packet chooses, for each direction. Detections are not samples and keep their 64 bits |
 | D29 | CFAR | Compares the power of a sample with the mean of up to 256 averaging cells before and 256 after it, behind up to 8 guard cells on each side. The header sets these numbers, the threshold, a smallest magnitude, and how neighbouring crossings are grouped into one detection. A detection is 16 bytes: sample number, magnitude and noise in 1/256 dB, phase to 0.001 degree. A trailer with their number ends every packet |
 | D30 | Data that comes rarely | A DMA channel to software hands over what it has when the oldest of it has waited for a time that software sets. The Python driver sets 1 ms by default. So detections do not wait for the end of a long packet |
+| D31 | Resampler | Any ratio of sample rates, for example from 30.72 to 20.46 MSPS, with a Farrow filter. It only lowers the rate. The FIR in front gets close to the output rate and takes away what would alias |
 
 ## 3. Overview (proposed)
 
@@ -65,6 +66,7 @@ Correlator:      DMA in ─► FFT ─► coefficient ═╤═► multiplier �
                                   memory       ╘═►
 Down converter:  DMA in ─► NCO ═╤═► multiplier ─► decimating FIR ─► DMA out
                                 ╘═►
+                 the same up to the FIR ─► resampler ─► DMA out
 Detector:        the correlator up to its IFFT ─► CFAR ─► DMA out
 ```
 
@@ -239,7 +241,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_coeff_memory](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | correlator | 4 sets of 8192 coefficients of 18+18 bits (generics). The header chooses the set and the block length after which it repeats. Software cannot write a set that a packet is using |
 | [pkt_nco](../ip/pkt_nco/docs/pkt_nco_1_0.md) | down converter | 48-bit phase step and starting phase, programmable dither, 18+18 bits, spurs at least 80 dB down and preferably 100 dB. Every packet starts at the phase in its header |
 | [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
-| Arbitrary resampler | later | Sizes to be agreed |
+| [pkt_resampler](../ip/pkt_resampler/docs/pkt_resampler_1_0.md) | down converter | Arbitrary resampler, D31. The header has the ratio, to 2^-56, and the position of the first result. Its error is -85 dB up to 1/3 of the input rate, and -77 dB up to 0.4 |
 | [pkt_cfar](../ip/pkt_cfar/docs/pkt_cfar_1_0.md) | detector | CFAR detector, D29. Detections go as a packet to a DMA channel |
 
 All of them come together in [dsp_coproc](../ip/dsp_coproc/docs/dsp_coproc_1_0.md). The numbers that packet headers use for the blocks, and the
@@ -254,6 +256,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 12 | NCO | none |
 | 13 | FIR | [0x2000](../ip/pkt_fir/docs/pkt_fir_regs_1_0.md) |
 | 14 | CFAR | none |
+| 15 | Resampler | none |
 
 ## 9. The correlator
 
@@ -294,7 +297,7 @@ What exists has been routed for the KR260 part, without the processor, at 250 MH
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 33,874 (29 %) | 37 | 22 | 135 | 0.17 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 36,603 (31 %) | 37 | 22 | 219 | 0.08 ns |
 | DMA and router alone, 2 + 1 channels | 4,117 (3.5 %) | 6 | | | 0.49 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be | 22,339 (19 %) | 32 | | | 0.28 ns |
 
@@ -305,14 +308,15 @@ The blocks of the complete coprocessor:
 
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
-| DMA | 3,209 | 6 | | |
-| Router, with all blocks connected | 4,454 | | | |
-| Coefficient memory | 803 | | 4 | 2 |
+| DMA | 3,213 | 6 | | |
+| Router, with all blocks connected | 5,161 | | | |
+| Coefficient memory | 804 | | 4 | 2 |
 | Complex multiplier | 1,182 | | | 6 |
-| FFT of up to 8192 points, each of the two | 8,602 | 9 | 9 | 26 |
+| FFT of up to 8192 points, each of the two | 8,607 | 9 | 9 | 26 |
 | NCO | 1,131 | 0.5 | | 5 |
-| FIR, 32 DSPs each for I and Q | 3,299 | 8 | | 66 |
-| CFAR detector | 2,590 | 4.5 | | 4 |
+| FIR, 32 DSPs each for I and Q | 3,298 | 8 | | 66 |
+| CFAR detector | 2,582 | 4.5 | | 4 |
+| Resampler | 2,035 | | | 84 |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.
@@ -337,6 +341,11 @@ design, from memory to memory, two weak tones are next to two strong ones, and t
 A long signal in packets that overlap by the number of taps gives the same output as one long packet, bit for
 bit. With dither in the NCO only its noise differs, because the random numbers start again in each packet. The
 driver for it is `dsp_coproc_python/down_converter_1_0.py`.
+
+With an output rate that is not a whole fraction of the input rate the [resampler](../ip/pkt_resampler/docs/pkt_resampler_1_0.md) goes
+behind the FIR. In the simulation of the complete design the FIR decimates 122.88 MSPS by 4 to 30.72, and the resampler makes 20.46 MSPS
+from that. Next to three tones of -12, -40 and -70 dB in the band there are two strong ones outside. Without the FIR both would
+alias into the band, one of them already when it decimates. Without the three wanted tones, at their exact places in time, -102 dB of full scale are left.
 
 ## 11. Software and operating system
 
@@ -391,10 +400,5 @@ driver for it is `dsp_coproc_python/down_converter_1_0.py`.
    a reference of 4096 samples and frames of 8192.*
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
 7. **Down converter**: NCO and decimating FIR. *Done in simulation.*
-8. **CFAR detector**. *Done in simulation.* Then the resampler.
-
-## 15. Still to be decided
-
-| When | What |
-| --- | --- |
-| Before the resampler | Range of ratios, quality |
+8. **CFAR detector**. *Done in simulation.*
+9. **Arbitrary resampler**. *Done in simulation.*

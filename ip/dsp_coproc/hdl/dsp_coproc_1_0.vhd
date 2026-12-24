@@ -12,6 +12,7 @@
 --   12      NCO
 --   13      decimating FIR filter
 --   14      CFAR detector
+--   15      resampler
 --
 -- Registers, in windows of 4 KB:
 --   0x0000  DMA, see axi_sgdma
@@ -108,7 +109,8 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_block_nco          : natural := 12;
   constant c_block_fir          : natural := 13;
   constant c_block_cfar         : natural := 14;
-  constant c_num_blocks         : natural := 15;
+  constant c_block_resampler    : natural := 15;
+  constant c_num_blocks         : natural := 16;
 
   -- Router ports. DMA channels come first in the ones to the blocks.
   constant c_to_coeff_memory    : natural := g_num_to_software;
@@ -118,7 +120,8 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_to_nco             : natural := c_to_fft + c_num_ffts;
   constant c_to_fir             : natural := c_to_nco + 1;
   constant c_to_cfar            : natural := c_to_fir + 1;
-  constant c_num_to_blocks      : natural := c_to_cfar + 1;
+  constant c_to_resampler       : natural := c_to_cfar + 1;
+  constant c_num_to_blocks      : natural := c_to_resampler + 1;
   constant c_from_coeff_1       : natural := 0;
   constant c_from_coeff_2       : natural := 1;
   constant c_from_complex_mult  : natural := 2;
@@ -127,7 +130,8 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_from_nco_2         : natural := c_from_nco_1 + 1;
   constant c_from_fir           : natural := c_from_nco_2 + 1;
   constant c_from_cfar          : natural := c_from_fir + 1;
-  constant c_num_from_blocks    : natural := c_from_cfar + 1;
+  constant c_from_resampler     : natural := c_from_cfar + 1;
+  constant c_num_from_blocks    : natural := c_from_resampler + 1;
 
   function f_blocks return t_block_ports_array is
     variable blocks : t_block_ports_array(0 to c_num_blocks-1) := (others => c_no_block);
@@ -146,6 +150,8 @@ architecture rtl of dsp_coproc_1_0 is
     blocks(c_block_nco) := (in_1 => c_to_nco, in_2 => c_no_port, out_1 => c_from_nco_1, out_2 => c_from_nco_2);
     blocks(c_block_fir) := (in_1 => c_to_fir, in_2 => c_no_port, out_1 => c_from_fir, out_2 => c_no_port);
     blocks(c_block_cfar) := (in_1 => c_to_cfar, in_2 => c_no_port, out_1 => c_from_cfar, out_2 => c_no_port);
+    blocks(c_block_resampler) := (in_1  => c_to_resampler, in_2 => c_no_port,
+                                  out_1 => c_from_resampler, out_2 => c_no_port);
     return blocks;
   end function;
   constant c_blocks : t_block_ports_array(0 to c_num_blocks-1) := f_blocks;
@@ -349,6 +355,17 @@ begin
       o_in_ready  => to_blocks_ready(c_to_cfar),
       o_out       => from_blocks(c_from_cfar),
       i_out_ready => from_blocks_ready(c_from_cfar)
+    );
+
+  resampler : entity dsp_coproc.pkt_resampler_1_0
+    generic map (g_block_id => c_block_resampler)
+    port map (
+      i_clk       => i_clk,
+      i_reset     => reset,
+      i_in        => to_blocks(c_to_resampler),
+      o_in_ready  => to_blocks_ready(c_to_resampler),
+      o_out       => from_blocks(c_from_resampler),
+      i_out_ready => from_blocks_ready(c_from_resampler)
     );
 
 end architecture;

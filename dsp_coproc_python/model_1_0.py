@@ -9,9 +9,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from dsp_coproc_python.blocks_1_0 import TURN, Cfar, Fft, Nco
+from dsp_coproc_python.blocks_1_0 import ONE_SAMPLE, TURN, Cfar, Fft, Nco, Resampler
 from dsp_coproc_python.detections_1_0 import KIND_DETECTION, KIND_SHIFT, KIND_TRAILER, RECORD
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain, MemoryFormat
+from dsp_coproc_python.resampler_coefficients_1_0 import FARROW, HALF_BAND
 from dsp_coproc_python.samples_1_0 import pack, unpack
 
 DATA_WIDTH = 27         # inside the blocks
@@ -238,6 +239,50 @@ def fir(samples: Stream, half, decimation: int, shift: int, gain_i: Gain, gain_q
         part, saturated_out = _scale_out(part, DATA_WIDTH, 1, gain)
         parts.append(part)
         saturated = saturated or saturated_in or saturated_sum or saturated_out
+    return Stream(*parts, saturated)
+
+
+RESAMPLER_DATA_WIDTH = 24
+RESAMPLER_RESULT_WIDTH = 26
+
+
+def resample(samples: Stream, settings: Resampler, gain: Gain) -> Stream:
+    """The output of pkt_resampler. A packet that is too short for a result ends with the error flag."""
+    shift = 32 - RESAMPLER_DATA_WIDTH + gain.in_shift
+    inputs = [shift_round(part, shift, RESAMPLER_DATA_WIDTH) for part in (samples.i, samples.q)]
+    saturated = samples.saturated or inputs[0][1] or inputs[1][1]
+    count = settings.count(len(samples))
+    if not count:
+        return Stream(np.zeros(0, np.int64), np.zeros(0, np.int64), saturated)
+    positions = [settings.start + number * settings.step for number in range(count)]  # too large for numpy
+    whole = np.array([position // ONE_SAMPLE for position in positions])
+    fraction = np.array([position % ONE_SAMPLE for position in positions])
+    half = fraction >> 55
+    nu = (fraction >> 37 & 0x3FFFF) - (1 << 17)
+
+    def round_17(values):
+        """To the nearest, and up from the middle"""
+        return (values + (1 << 16)) >> 17
+
+    parts, pairs = [], len(HALF_BAND)
+    for part, _ in inputs:
+        # Twice the rate: sample 2 * k is input sample k + pairs - 1, and 2 * k + 1 the one in the middle behind it
+        size = len(part) - 2 * pairs + 1
+        doubled = np.empty(2 * size, np.int64)
+        doubled[0::2] = part[pairs - 1:pairs - 1 + size]
+        doubled[1::2] = round_17(sum(coefficient * (part[pairs - 1 - k:][:size] + part[pairs + k:][:size])
+                                     for k, coefficient in enumerate(HALF_BAND)))
+        # The 4th of 8 samples is the one before the position
+        first = 2 * (whole + Resampler.BEFORE - (pairs - 1)) + half - 3
+        window = [doubled[first + k] for k in range(8)]
+        result = 0
+        for power in range(len(FARROW) - 1, -1, -1):
+            sign = -1 if power % 2 else 1
+            result = round_17(result * nu + sum(coefficient * (window[k] + sign * window[7 - k])
+                                                for k, coefficient in enumerate(FARROW[power])))
+        result, saturated_out = _scale_out(result, RESAMPLER_RESULT_WIDTH, RESAMPLER_RESULT_WIDTH - RESAMPLER_DATA_WIDTH, gain)
+        parts.append(result)
+        saturated = saturated or saturated_out
     return Stream(*parts, saturated)
 
 

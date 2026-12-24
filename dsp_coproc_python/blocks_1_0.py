@@ -26,10 +26,16 @@ FFT_1 = 11
 NCO = 12
 FIR = 13
 CFAR = 14
+RESAMPLER = 15
 TWO_OUTPUTS = (COEFF_MEMORY, NCO)
 
 COEFF_MEMORY_WINDOW = 0x1000
 FIR_WINDOW = 0x2000
+
+
+def exact(value) -> Fraction:
+    """The number as a Fraction. Integers of numpy become those of Python, which do not overflow."""
+    return Fraction(value.item() if hasattr(value, "item") else value)
 
 
 def to_software_hop(channel: int) -> Hop:
@@ -116,9 +122,9 @@ class Nco:
     @classmethod
     def tuned(cls, frequency, sample_rate, start_phase=0, chirp_rate=0, **others) -> "Nco":
         """From Hz, turns, and Hz per second. Give a Fraction or an int where a float is not exact."""
-        rate = Fraction(sample_rate)
-        return cls(round(Fraction(frequency) / rate * TURN), round(Fraction(start_phase) * TURN),
-                   round(Fraction(chirp_rate) / rate ** 2 * TURN), **others)
+        rate = exact(sample_rate)
+        return cls(round(exact(frequency) / rate * TURN), round(exact(start_phase) * TURN),
+                   round(exact(chirp_rate) / rate ** 2 * TURN), **others)
 
     def after(self, count: int, **others) -> "Nco":
         """For the next packet, to go on where one with this many samples ends. Give it another seed too."""
@@ -141,6 +147,66 @@ def fir_hop(coeff_set: int, gain_i: Gain = Gain(), gain_q: Optional[Gain] = None
     """The coefficients and the decimation are those that the set was loaded with. gain_q None: as for I."""
     return Hop(block_id, settings=(gain_i.to_word(), (gain_i if gain_q is None else gain_q).to_word(),
                                    put_bits("coeff_set", coeff_set, 0, 16)))
+
+
+ONE_SAMPLE = 1 << 56  # in the positions of the resampler
+
+
+@dataclass
+class Resampler:
+    """What the resampler needs for a packet. Positions and steps are in input samples, times ONE_SAMPLE.
+
+    Result m of a packet is the signal at the position 17 + start + m * step, where 0 is the first sample of the
+    packet. It needs the samples from 17 before that position to 18 behind it.
+
+    A long signal goes in packets that overlap by OVERLAP samples. Then their results are those of one long packet:
+
+        resampler = Resampler.between(30.72e6, 20.46e6)
+        for first in range(0, len(signal) - OVERLAP, new):
+            packet = signal[first:first + new + OVERLAP], with the settings resampler.after(first)
+    """
+    step: int       # at least ONE_SAMPLE
+    start: int = 0
+
+    BEFORE = 17     # samples that a result needs before its position, and behind it
+    BEHIND = 18
+    OVERLAP = BEFORE + BEHIND
+
+    @classmethod
+    def between(cls, input_rate, output_rate, start=0) -> "Resampler":
+        """From two sample rates, and a start in samples. Give a Fraction or an int where a float is not exact.
+
+        The step is rounded to 2**-56 samples. After an hour at 250 MHz that adds up to less than 1/100000 of a sample.
+        """
+        step = round(exact(input_rate) / exact(output_rate) * ONE_SAMPLE)
+        # 125e6 / 3 is not exact, and must not count as a higher rate than a third of 125 MHz
+        if 0 < ONE_SAMPLE - step < ONE_SAMPLE >> 50:
+            step = ONE_SAMPLE
+        return cls(step, round(exact(start) * ONE_SAMPLE))
+
+    def after(self, count: int) -> "Resampler":
+        """For a packet that starts this many samples later in the signal: its results are at the same positions"""
+        count = operator.index(count) * ONE_SAMPLE
+        skipped = max(0, -(-(count - self.start) // self.step))  # results that come before the first one of that packet
+        return replace(self, start=self.start + skipped * self.step - count)
+
+    def count(self, samples: int) -> int:
+        """The number of results of a packet with this many samples. The block drops results that need others."""
+        room = (operator.index(samples) - self.OVERLAP) * ONE_SAMPLE - self.start
+        return max(0, -(-room // self.step))
+
+    def input_time(self, number):
+        """The position in the packet, in samples, that result number of the output belongs to. Also for an array."""
+        return self.BEFORE + self.start / ONE_SAMPLE + number * (self.step / ONE_SAMPLE)
+
+    def to_words(self) -> tuple:
+        if self.step < ONE_SAMPLE:
+            raise ValueError("the resampler cannot make the sample rate higher")
+        return put_bits("step", self.step, 0, 64), put_bits("start", self.start, 0, 64)
+
+
+def resampler_hop(resampler: Resampler, gain: Gain = Gain(), block_id: int = RESAMPLER) -> Hop:
+    return Hop(block_id, settings=(gain.to_word(), *resampler.to_words()))
 
 
 # The CFAR detector sees the upper 27 bits of a sample. Its levels are relative to an amplitude of 1 there.

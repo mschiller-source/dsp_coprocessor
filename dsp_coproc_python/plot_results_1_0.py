@@ -11,6 +11,7 @@ PLOTS = (("correlator.png", "plot_correlator_1_0", {test: "correlator.npz" for t
          ("nco.png", "plot_nco_1_0", {"tone_quality": "nco.npz"}),
          ("fir.png", "plot_fir_1_0", {"frequency_response": "fir.npz"}),
          ("down_converter.png", "plot_down_converter_1_0", {"down_converter": "down_converter.npz"}),
+         ("resampler.png", "plot_resampler_1_0", {"tone_error": "resampler.npz"}),
          ("detections.png", "plot_detections_1_0", {"detected_echoes": "detections.npz"}))
 
 

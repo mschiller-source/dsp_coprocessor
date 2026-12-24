@@ -17,6 +17,7 @@ flowchart LR
   router <--> nco["12: pkt_nco"]
   router <--> fir["13: pkt_fir"]
   router <--> cfar["14: pkt_cfar"]
+  router <--> resampler["15: pkt_resampler"]
   axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
   decoder --> dma
   decoder --> coeff
@@ -44,6 +45,8 @@ flowchart LR
   c --> d["13: FIR"] --> e["0: DMA"]
 ```
 
+For a sample rate that is not a whole fraction of the one at the input, the resampler goes between the FIR and the DMA.
+
 The CFAR detector can be the last block of any route. Then a list of detections comes back instead of samples.
 
 ## Blocks and registers
@@ -59,6 +62,7 @@ Both stay the same when a DMA channel or a block is added.
 | 12 | [NCO](../../pkt_nco/docs/pkt_nco_1_0.md) | none |
 | 13 | [FIR](../../pkt_fir/docs/pkt_fir_1_0.md) | from 0x2000 |
 | 14 | [CFAR detector](../../pkt_cfar/docs/pkt_cfar_1_0.md) | none |
+| 15 | [Resampler](../../pkt_resampler/docs/pkt_resampler_1_0.md) | none |
 
 ## Adding a block
 
@@ -98,18 +102,20 @@ Both stay the same when a DMA channel or a block is added.
 - **Software cannot reset it.** If a route hangs, see [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues), only `i_reset`
   helps. The board design has to give software a way to set it.
 - **Reset only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
-- There is one NCO, one multiplier, one coefficient memory, one FIR and one CFAR detector. So only one correlator or one down converter can run at a time.
+- There is one NCO, one multiplier, one coefficient memory, one FIR, one resampler and one CFAR detector. So only one correlator or one down converter can run at a time.
 - The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
 
 The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 33,874 LUTs (29 %),
-37,309 registers (16 %), 37 of 144 block RAMs, 22 of 64 UltraRAMs and 135 of 1,248 DSPs, with 0.17 ns to spare.
+Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 36,603 LUTs (31 %),
+43,715 registers (19 %), 37 of 144 block RAMs, 22 of 64 UltraRAMs and 219 of 1,248 DSPs, with 0.08 ns to spare.
+The tightest path is in the FIR: one register gives the address to the memories of all delay lines.
 
 ## Test
 
 `python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model. The tests `lfm_*` run the
 [correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
-behind it, and `down_converter` the [down converter](../../../docs/requirements.md#10-the-down-converter).
+behind it, `down_converter` the
+[down converter](../../../docs/requirements.md#10-the-down-converter), and `down_converter_new_rate` the same with the resampler behind it.

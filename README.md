@@ -81,9 +81,9 @@ python run.py --seed <seed> <test>                            # repeat a run wit
 
 Things to know:
 
-- `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"` and `detections.png` after `"*detected_echoes*"`. In CI they are among the artifacts of the job.
+- `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"`, `resampler.png` after `"*tone_error*"` and `detections.png` after `"*detected_echoes*"`. In CI they are among the artifacts of the job.
 - Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too. With `DSP_COPROC_LOG_BUSES=1` in the environment the output also has every transfer on the AXI buses.
-- Testbenches that GHDL cannot run in reasonable time carry the attribute `.noghdl`. Leave them out with `--without-attributes .noghdl`.
+- GHDL is much slower than NVC and Questa: up to 25 minutes for one test at the full size.
 - A test counts as long if it takes more than 45 minutes on its own. No test does, so there is no option or CI job for long tests: every run has all of them. Tests with the attribute `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
 - Use `--unique-sim` with Questa (`VUNIT_SIMULATOR=modelsim`). Now and then it does not return after a test has finished, and with a simulator per test `run.py` ends it.
 - Questa 2025.2 can give a wrong size to an array in a function that has no arguments. It happens when the size comes from a generic, the array has no initial value, and the test sets the generic: Questa then takes the generic's default. Give such an array an initial value.
@@ -129,7 +129,7 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | --- | --- | --- |
 | `lint` | `ruff` on the Python sources, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, analysis of all VHDL with NVC and GHDL | always |
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
-| `ghdl_sim` | the same with GHDL, without `.noghdl` | started by hand |
+| `ghdl_sim` | the same with GHDL | started by hand |
 | `questa_sim` | all testbenches with Questa | started by hand |
 | `vivado_ooc` | the build of the coprocessor with Vivado, see above. Its artifacts are the reports and the routed design | after `nvc_sim` when a push changes the design or the build, otherwise started by hand |
 
@@ -146,7 +146,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 7, and those of `dsp_coproc_loopback` |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
-| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 21 |
+| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 23 |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 38 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 11 |
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
@@ -157,6 +157,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 22 |
 | [pkt_fir](ip/pkt_fir/docs/pkt_fir_1_0.md) | Processing block: symmetric FIR filter that decimates by 1 to 16, with 64 to 1024 taps. [Registers](ip/pkt_fir/docs/pkt_fir_regs_1_0.md) | 30 |
 | [pkt_nco](ip/pkt_nco/docs/pkt_nco_1_0.md) | Processing block: gives each sample a value of an oscillator, with a 48 bit phase and dither | 9 |
+| [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor from 1 up, with a half-band filter and a Farrow filter | 13 |
 | [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 15 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |

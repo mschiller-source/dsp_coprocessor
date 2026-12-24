@@ -18,5 +18,4 @@ def setup(library) -> None:
             sizes += ((32, 3),)
         for num_dsps, num_sets in sizes:
             test.add_config(name=f"dsps_{num_dsps}_sets_{num_sets}",
-                            generics=dict(g_block_id=BLOCK_ID, g_num_dsps=num_dsps, g_num_sets=num_sets),
-                            attributes={".noghdl": None} if num_dsps > 32 else {})  # many minutes there
+                            generics=dict(g_block_id=BLOCK_ID, g_num_dsps=num_dsps, g_num_sets=num_sets))

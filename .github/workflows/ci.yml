@@ -73,7 +73,6 @@ jobs:
       options: --user root
     env:
       VUNIT_SIMULATOR: ${{ matrix.simulator }}
-      RUN_ARGS: ${{ matrix.simulator == 'ghdl' && '--without-attributes .noghdl' || '' }}
       TEST_PATTERN: ${{ inputs.test_pattern }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -81,7 +80,7 @@ jobs:
           persist-credentials: false
       - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
       - name: Run the testbenches
-        run: python run.py --xunit-xml sim.xml --num-threads "$(nproc)" $RUN_ARGS ${TEST_PATTERN:+"$TEST_PATTERN"}
+        run: python run.py --xunit-xml sim.xml --num-threads "$(nproc)" ${TEST_PATTERN:+"$TEST_PATTERN"}
       # GitHub does not read test reports: this puts the result on the page of the run
       - name: Show the results
         if: always()

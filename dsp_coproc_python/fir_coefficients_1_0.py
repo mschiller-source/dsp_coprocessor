@@ -42,11 +42,13 @@ def quantize_fir(taps, decimation: int, num_dsps: int = 32) -> tuple:
                      "Divide all of them, and make up for it with the output gain of the block")
 
 
-def low_pass(decimation: int, num_dsps: int = 32, attenuation: float = 100, cutoff=None) -> np.ndarray:
+def low_pass(decimation: int, num_dsps: int = 32, attenuation: float = 100, cutoff=None,
+             stop=None) -> np.ndarray:
     """A low pass with a gain of 1 that uses all taps. Nothing that folds into its pass band is above -attenuation dB.
 
     cutoff is the frequency where half of the amplitude is left, in cycles per input sample. None: the widest that
-    folds nothing into the pass band.
+    folds nothing into the pass band. With stop the cutoff is moved down, if needed, so that the stop band starts at this
+    frequency at the latest.
 
     With 32 DSPs and 100 dB the pass band is 90 % of the output rate, and 80 % for decimation 1. More than 100 dB
     makes it narrower for nothing: 18 bit coefficients leave the stop band at -86 to -96 dB.
@@ -63,6 +65,8 @@ def low_pass(decimation: int, num_dsps: int = 32, attenuation: float = 100, cuto
         cutoff = 0.5 / decimation if decimation > 1 else 0.5 - width / 2
     elif not 0 < cutoff <= 0.5:
         raise ValueError(f"the cutoff is {cutoff}, and must be above 0 and at most 0.5 cycles per input sample")
+    if stop is not None:
+        cutoff = min(cutoff, stop - width / 2)
     if width / 2 >= cutoff:
         raise ValueError(f"{size} coefficients are not enough for {attenuation} dB: there would be no pass band")
     taps = np.sinc(2 * cutoff * (np.arange(size) - (size - 1) / 2)) * np.kaiser(size, beta)
