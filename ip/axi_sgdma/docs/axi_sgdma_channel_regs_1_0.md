@@ -27,6 +27,7 @@ Registers of one DMA channel, the same for both directions
 | `0x20` | REG | [irq_pending](#28-irq_pending) | What has happened. Writing 1 to a bit clears it |
 | `0x24` | REG | [drop_count](#29-drop_count) | Only from software. Packets that were dropped since reset, modulo 2**16 |
 | `0x28` | REG | [drop_reason](#210-drop_reason) | Only from software. Why the last packet was dropped |
+| `0x2c` | REG | [max_wait](#211-max_wait) | When data has waited this long since it came, or since the last buffer was handed over, software |
 
 ## 2. Register description
 
@@ -983,3 +984,78 @@ Only from software. Why the last packet was dropped
 | Bits | Name | Description |
 | --- | --- | --- |
 | 2:0 | reason | 1 not a header this version understands, 2 ended inside the header, 3 unknown block,<br>4 route not possible, 5 channel was stopped |
+
+### 2.11. max_wait
+
+<table>
+<tr><td><b>HW address:</b></td><td><code>0x2c</code></td></tr>
+<tr><td><b>Block offset:</b></td><td><code>0x2c</code></td></tr>
+<tr><td><b>HDL prefix:</b></td><td><code>max_wait</code></td></tr>
+<tr><td><b>C prefix:</b></td><td><code>max_wait</code></td></tr>
+<tr><td><b>Access:</b></td><td><code>read/write</code></td></tr>
+</table>
+
+When data has waited this long since it came, or since the last buffer was handed over, software  
+gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches  
+this off. It can be changed at any time.
+
+Only to software. How long data may wait for its buffer to fill up, in clocks of 4 ns
+
+<table>
+  <tr>
+    <td><b>31</b></td>
+    <td><b>30</b></td>
+    <td><b>29</b></td>
+    <td><b>28</b></td>
+    <td><b>27</b></td>
+    <td><b>26</b></td>
+    <td><b>25</b></td>
+    <td><b>24</b></td>
+  </tr>
+  <tr>
+    <td colspan="8" align="center">max_wait[31:24]</td>
+  </tr>
+  <tr>
+    <td><b>23</b></td>
+    <td><b>22</b></td>
+    <td><b>21</b></td>
+    <td><b>20</b></td>
+    <td><b>19</b></td>
+    <td><b>18</b></td>
+    <td><b>17</b></td>
+    <td><b>16</b></td>
+  </tr>
+  <tr>
+    <td colspan="8" align="center">max_wait[23:16]</td>
+  </tr>
+  <tr>
+    <td><b>15</b></td>
+    <td><b>14</b></td>
+    <td><b>13</b></td>
+    <td><b>12</b></td>
+    <td><b>11</b></td>
+    <td><b>10</b></td>
+    <td><b>9</b></td>
+    <td><b>8</b></td>
+  </tr>
+  <tr>
+    <td colspan="8" align="center">max_wait[15:8]</td>
+  </tr>
+  <tr>
+    <td><b>7</b></td>
+    <td><b>6</b></td>
+    <td><b>5</b></td>
+    <td><b>4</b></td>
+    <td><b>3</b></td>
+    <td><b>2</b></td>
+    <td><b>1</b></td>
+    <td><b>0</b></td>
+  </tr>
+  <tr>
+    <td colspan="8" align="center">max_wait[7:0]</td>
+  </tr>
+</table>
+
+| Bits | Name | Description |
+| --- | --- | --- |
+| 31:0 | max_wait | When data has waited this long since it came, or since the last buffer was handed over, software<br>gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches<br>this off. It can be changed at any time.<br><br>Only to software. How long data may wait for its buffer to fill up, in clocks of 4 ns |

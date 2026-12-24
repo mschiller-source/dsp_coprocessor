@@ -63,7 +63,12 @@ entity axi_sgdma_channel_regs_1_0 is
     drop_count_count_i   : in    std_logic_vector(15 downto 0);
 
     -- REG drop_reason
-    drop_reason_reason_i : in    std_logic_vector(2 downto 0)
+    drop_reason_reason_i : in    std_logic_vector(2 downto 0);
+
+    -- When data has waited this long since it came, or since the last buffer was handed over, software
+    -- gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches
+    -- this off. It can be changed at any time.
+    max_wait_o           : out   std_logic_vector(31 downto 0)
   );
 end axi_sgdma_channel_regs_1_0;
 
@@ -98,6 +103,9 @@ architecture syn of axi_sgdma_channel_regs_1_0 is
   signal irq_enable_wreq                : std_logic;
   signal irq_enable_wack                : std_logic;
   signal irq_pending_wreq               : std_logic;
+  signal max_wait_reg                   : std_logic_vector(31 downto 0);
+  signal max_wait_wreq                  : std_logic;
+  signal max_wait_wack                  : std_logic;
   signal rd_ack_d0                      : std_logic;
   signal rd_dat_d0                      : std_logic_vector(31 downto 0);
   signal wr_req_d0                      : std_logic;
@@ -283,15 +291,31 @@ begin
 
   -- Register drop_reason
 
+  -- Register max_wait
+  max_wait_o <= max_wait_reg;
+  max_wait_wack <= max_wait_wreq;
+  process (aclk) begin
+    if rising_edge(aclk) then
+      if areset_n = '0' then
+        max_wait_reg <= "00000000000000000000000000000000";
+      else
+        if max_wait_wreq = '1' then
+          max_wait_reg <= wr_dat_d0;
+        end if;
+      end if;
+    end if;
+  end process;
+
   -- Process for write requests.
   process (wr_adr_d0, wr_req_d0, control_wack, ring_base_wack, ring_size_wack,
-           tail_wack, irq_enable_wack) begin
+           tail_wack, irq_enable_wack, max_wait_wack) begin
     control_wreq <= '0';
     ring_base_wreq <= (others => '0');
     ring_size_wreq <= '0';
     tail_wreq <= '0';
     irq_enable_wreq <= '0';
     irq_pending_wreq <= '0';
+    max_wait_wreq <= '0';
     case wr_adr_d0(5 downto 3) is
     when "000" =>
       case wr_adr_d0(2 downto 2) is
@@ -360,6 +384,10 @@ begin
       when "0" =>
         -- Reg drop_reason
         wr_ack <= wr_req_d0;
+      when "1" =>
+        -- Reg max_wait
+        max_wait_wreq <= wr_req_d0;
+        wr_ack <= max_wait_wack;
       when others =>
         wr_ack <= wr_req_d0;
       end case;
@@ -373,7 +401,7 @@ begin
            status_active_i, status_waiting_i, status_busy_i, status_error_i,
            ring_base_reg, ring_size_count_reg, tail_index_reg, head_index_i,
            irq_enable_events_reg, irq_pending_events_i, drop_count_count_i,
-           drop_reason_reason_i) begin
+           drop_reason_reason_i, max_wait_reg) begin
     -- By default ack read requests
     rd_dat_d0 <= (others => 'X');
     case rd_addr(5 downto 3) is
@@ -462,6 +490,10 @@ begin
         rd_ack_d0 <= rd_req;
         rd_dat_d0(2 downto 0) <= drop_reason_reason_i;
         rd_dat_d0(31 downto 3) <= (others => '0');
+      when "1" =>
+        -- Reg max_wait
+        rd_ack_d0 <= rd_req;
+        rd_dat_d0 <= max_wait_reg;
       when others =>
         rd_ack_d0 <= rd_req;
       end case;

@@ -7,6 +7,8 @@
 --                L(power) - (L(sum) - L(count)) > i_alpha  and  L(power) >= i_smallest
 --              L is 10*log10, see power_db_1_0. All numbers have 12 bits behind the point inside, and
 --              the outputs 8. Fully pipelined, c_threshold_latency clocks.
+--              The average counts as 0 dB if it is lower, which is a power of 1. Else each single step of
+--              rounding noise between zeros would be a crossing.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -124,12 +126,14 @@ begin
     port map (i_clk => i_clk, i_data(0) => can_cross, o_data => can_cross_late);
 
   process (i_clk)
+    variable average : signed(20 downto 0);
   begin
     if rising_edge(i_clk) then
       noise_level   <= signed('0' & sum_level) - signed(resize(unsigned(count_level), 21));
       power_level_1 <= power_level;
 
-      limit         <= resize(noise_level, 22) + signed(resize(i_alpha & "0000", 22));
+      average       := (others => '0') when noise_level < 0 else noise_level;
+      limit         <= resize(average, 22) + signed(resize(i_alpha & "0000", 22));
       noise_rounded <= f_round(noise_level);
       power_level_2 <= power_level_1;
       large         <= '1' when power_level_1 >= i_smallest & "0000" else '0';

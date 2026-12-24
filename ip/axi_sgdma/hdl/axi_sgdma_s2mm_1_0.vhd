@@ -8,6 +8,11 @@
 -- A burst is requested only when all of it is in the FIFO. The status of a buffer is written after
 -- the memory has confirmed all of its data, so software that sees "done" also sees the data.
 -- Without a buffer the stream waits; nothing is lost.
+--
+-- Software gets a buffer when it is full or the packet ends. So that rare data, such as detections, does
+-- not wait for that for long, max_wait limits the time: when it is over, axi_sgdma_pack puts out what it
+-- holds, and marks the burst with "flush". That mark comes through the FIFO in its place, and when all
+-- data before it is in memory software gets the buffer.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -79,6 +84,7 @@ architecture rtl of axi_sgdma_s2mm_1_0 is
   signal pack_stop     : std_logic;
   signal between       : std_logic;
   signal pack_empty    : std_logic;
+  signal pack_holding  : std_logic;
   signal room          : std_logic := '0';
   signal beat          : t_beat;
   signal beat_valid    : std_logic;
@@ -94,6 +100,12 @@ architecture rtl of axi_sgdma_s2mm_1_0 is
   signal info_valid    : std_logic;
   signal info_taken    : std_logic;
   signal info_count    : unsigned(5 downto 0);
+
+  -- How long there has been data that software does not have
+  signal holding       : std_logic := '0';
+  signal elapsed       : unsigned(31 downto 0) := (others => '0');
+  signal flush         : std_logic := '0';  -- one clock
+  signal flush_open    : std_logic := '0';  -- its mark has not come out of the FIFO
 
   signal active        : std_logic;
   signal busy          : std_logic;
@@ -150,6 +162,8 @@ begin
       i_discard      => i_control.discard,
       o_between      => between,
       o_empty        => pack_empty,
+      o_holding      => pack_holding,
+      i_flush        => flush,
       i_stream       => i_stream,
       o_stream_ready => o_stream_ready,
       i_room         => room,
@@ -191,7 +205,9 @@ begin
     );
 
   info       <= f_burst_info(info_out);
-  info_taken <= '1' when state = s_requested and i_accept = '1' else '0';
+  -- An empty one is no burst. It must not wait for a buffer: then the channel would be busy without data.
+  info_taken <= '1' when (state = s_requested and i_accept = '1')
+                or ((state = s_buffer or state = s_burst) and info_valid = '1' and info.empty = '1') else '0';
   fifo_taken <= i_data_taken and not is_status;
 
   o_data.data   <= x"0000000000000000" & status_word when is_status = '1' else fifo_data;
@@ -210,6 +226,23 @@ begin
       irq_done  <= '0';
       irq_error <= '0';
       room      <= '1' when fifo_count < 2**g_fifo_depth_log2 - 16 and info_count < 24 else '0';
+
+      -- The buffer that is written counts until it is handed over
+      holding <= '1' when pack_holding = '1' or fifo_count /= 0
+                 or ((state = s_burst or state = s_requested) and bytes /= 0) else '0';
+      flush   <= '0';
+      if running = '0' or holding = '0' or flush_open = '1' or i_control.max_wait = 0 then
+        elapsed    <= (others => '0');
+      elsif elapsed >= i_control.max_wait then
+        elapsed    <= (others => '0');
+        flush      <= '1';
+        flush_open <= '1';
+      else
+        elapsed    <= elapsed + 1;
+      end if;
+      if running = '0' or (info_taken = '1' and info.flush = '1') then
+        flush_open <= '0';
+      end if;
 
       case state is
         when s_stopped =>
@@ -247,6 +280,11 @@ begin
           request_beats <= resize(info.last_beat, 5) + 1;
           if stop = '1' then
             state <= s_drain;
+          elsif info_valid = '1' and info.empty = '1' then
+            if bytes /= 0 then
+              final <= info;
+              state <= s_written;
+            end if;
           elsif info_valid = '1' then
             request_valid <= '1';
             state         <= s_requested;
@@ -262,7 +300,12 @@ begin
             if bytes = 0 then
               first <= info;
             end if;
-            state <= s_written when info.last = '1' or bursts_left = 1 else s_burst;
+            if info.last = '1' or info.flush = '1' or bursts_left = 1 then
+              elapsed <= (others => '0');
+              state   <= s_written;
+            else
+              state   <= s_burst;
+            end if;
           end if;
 
         when s_written =>
@@ -296,7 +339,7 @@ begin
               state <= s_drain;
             else
               head     <= (others => '0') when head = i_control.ring_size - 1 else head + 1;
-              irq_done <= interrupt or final.last;
+              irq_done <= interrupt or final.last or final.flush;
               bytes    <= (others => '0');
               state    <= s_buffer;
             end if;
@@ -334,6 +377,8 @@ begin
         irq_done      <= '0';
         irq_error     <= '0';
         room          <= '0';
+        flush         <= '0';
+        flush_open    <= '0';
       end if;
     end if;
   end process;

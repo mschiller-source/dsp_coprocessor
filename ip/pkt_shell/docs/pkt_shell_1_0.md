@@ -49,7 +49,7 @@ Settings word 0 of every block with this shell:
   `g_core_latency` clocks later. The shell takes samples only while its FIFO has room for all results on their way.
   A core can also keep a result back until the next one is ready or the packet ends, as the FIR does. That needs no more room.
 - **One `i_last` for each `o_last`.** A core can give fewer results than it gets samples, but always the last one.
-- **Latency of a block:** 14 clocks and that of its core. Here a sample goes in during clock 18 and its result
+- **Latency of a block:** 14 clocks and that of its core, or 8 with `g_word_results`, where there is no output gain. Here a sample goes in during clock 18 and its result
   comes out in clock 40.
 - **`g_buffered`** is for a core with memory of its own, like the FFT. It can give more or fewer results than it
   gets samples. It gets samples while `i_ready` is high, and up to 9 more after that. It gives results while `o_room` is

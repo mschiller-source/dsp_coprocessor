@@ -4,7 +4,8 @@
 -- Unit name:   cordic_phase_1_0
 -- Description: Phase of I + jQ, atan2(Q, I), a new one in every clock, c_cordic_phase_latency clocks of
 --              latency. No result is further than 0.001 degree from the exact one, whatever the amplitude.
---              (0, 0) gives 0. The lowest 10 bits of the phase are always 0.
+--              (0, 0) gives 0. The lowest 10 bits of the phase are always 0. Within that error half a turn
+--              can come out on either side, as almost +180 or almost -180 degrees.
 --
 -- First I and Q are moved up together, until the larger one has no more than its sign bit in front of its
 -- leading bit. The 22 highest bits of each go into the CORDIC.

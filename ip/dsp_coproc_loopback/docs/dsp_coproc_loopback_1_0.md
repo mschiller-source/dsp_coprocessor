@@ -47,7 +47,7 @@ The same as those of [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md).
 
 ## Size
 
-Routed at 250 MHz: 2,968 LUTs and 6 block RAMs with 2 + 1 channels, 15,345 LUTs and 32 block RAMs with 8 + 8.
+Routed at 250 MHz: 4,102 LUTs and 6 block RAMs with 2 + 1 channels, 22,268 LUTs and 32 block RAMs with 8 + 8.
 
 ## Test
 

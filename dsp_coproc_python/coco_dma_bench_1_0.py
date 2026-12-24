@@ -4,7 +4,8 @@
 import random
 
 import cocotb
-from cocotb.task import bridge
+from cocotb.task import bridge, resume
+from cocotb.triggers import Timer
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 
 from dsp_coproc_python.coco_axi_memory_1_0 import AxiMemory
@@ -13,6 +14,20 @@ from dsp_coproc_python.coco_helpers_1_0 import start_clock_and_reset
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.samples_1_0 import pack, unpack
 from dsp_coproc_python.sgdma_1_0 import Sgdma
+
+
+@resume
+async def sleep(seconds: float) -> None:
+    await Timer(round(seconds * 1e9), unit="ns")
+
+
+def refused(error: type, call, *args, **kwargs) -> None:
+    """The call raises this error"""
+    try:
+        result = call(*args, **kwargs)
+    except error:
+        return
+    raise AssertionError(f"{call} accepts {args} {kwargs} and gives {result}")
 
 
 def random_memory(rng, count, memory_format) -> bytes:

@@ -52,7 +52,7 @@ async def echoes_to_detections(dut):
         # The output of the correlator does not come to software here. Its model is exact, as other tests show, and
         # the detections would not be the same as those of the model if it were not.
         compressed = correlator.model(given)
-        found = Detections.from_packet(received.data)
+        found = Detections.from_packet(received)
         _, _, noise, crossing = cfar_crossings(compressed, settings)
         peaks = [begin + LENGTH - 1 for begin, _, _ in ECHOES]
         np.savez_compressed(output_file_path("detections.npz"), sample_rate=SAMPLE_RATE, given=as_complex(given),
@@ -65,7 +65,7 @@ async def echoes_to_detections(dut):
             dut._log.info(f"detection at {sample}: {magnitude:.2f} dB, noise {noise:.2f} dB, {phase:.1f} degrees")
         dut._log.info(f"{np.count_nonzero(crossing)} samples above the threshold, {len(found)} detections, {len(received.data)} bytes "
                       f"for {len(data)} bytes of samples")
-        assert found.samples.tolist() == peaks and found.num_samples == count
+        assert found.samples.tolist() == peaks and found.num_samples == count and not found.error
         assert np.allclose(found.seconds(correlator) * SAMPLE_RATE, [begin for begin, _, _ in ECHOES])
         for (_, _, phase), measured in zip(ECHOES, found.phase):
             assert abs((measured - phase + 180) % 360 - 180) < 12

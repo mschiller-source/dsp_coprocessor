@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """dsp_coproc: packets from software through the processing blocks and back, bit for bit as in model_1_0"""
+from itertools import pairwise
+
 import cocotb
 import numpy as np
 from cocotb.task import bridge
@@ -13,14 +15,15 @@ from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, Cfa
                                           cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import late_software, packets_without_gap, weak_signals
-from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
-from dsp_coproc_python.detections_1_0 import Detections
+from dsp_coproc_python.detections_1_0 import DetectionReader, Detections
 from dsp_coproc_python.model_1_0 import Stream, cfar, coeff_memory, complex_mult, fft, nco, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
-from dsp_coproc_python.sgdma_1_0 import DropReason
+from dsp_coproc_python.samples_1_0 import pack
+from dsp_coproc_python.sgdma_1_0 import DropReason, ReceivedPacket, ReceivedPart
 
 set_top_level("dsp_coproc_1_0", "entity", "dsp_coproc")
 
@@ -187,6 +190,21 @@ async def bad_packets(dut):
     await bridge(run)()
 
 
+def read_in_parts(rng, reader, packet) -> None:
+    """The reader finds the same when the packet comes in parts, cut anywhere: also in the header and in a detection"""
+    data = packet.data
+    length = PacketHeader.length_of(data)
+    cuts = {0, rng.randrange(1, length), *(rng.randrange(1, len(data)) for _ in range(rng.randint(0, 12))), len(data)}
+    parts = [reader.add(ReceivedPart(data[at:end], at == 0, end == len(data), False, False))
+             for at, end in pairwise(sorted(cuts))]
+    assert parts[0] is None
+    parts = [part for part in parts if part is not None]
+    whole = Detections.from_packet(packet)
+    for name in ("samples", "magnitude", "noise", "phase"):
+        assert np.concatenate([getattr(part, name) for part in parts]).tolist() == getattr(whole, name).tolist()
+    assert [part.num_samples for part in parts] == [None] * (len(parts) - 1) + [whole.num_samples]
+
+
 async def detections_to_software(dut):
     """The words of the CFAR detector, which are not samples, come to software whole in every memory format"""
     bench = await Bench(dut).start(latency=70, stall=0.2)
@@ -196,21 +214,86 @@ async def detections_to_software(dut):
         to_software, from_software = bench.dma.to_software(1), bench.dma.from_software(2)
         to_software.start()
         from_software.start()
+        reader = DetectionReader()
         for number in range(12):
             count = rng.choice((1, rng.randint(2, 900)))
             formats = rng.choice(list(MemoryFormat)), list(MemoryFormat)[number % 4]
             nothing = number % 3 == 1  # a threshold that no sample reaches
             settings = Cfar(1e6 if nothing else rng.uniform(1, 3), rng.randint(1, 60), rng.randint(0, 60),
                             distance=rng.randint(0, 9))
-            header = PacketHeader(hops=route(cfar_hop(settings), to_software_hop(1)), tag=number, sample_rate=hz_to_fixed(1e6),
+            last = Hop(1, settings=(number,) * (number // 2 % 2))  # so the header can have an odd number of words
+            header = PacketHeader(hops=route(cfar_hop(settings), last), tag=number, sample_rate=hz_to_fixed(1e6),
                                   memory_format=formats[0], memory_format_out=formats[1])
             data = random_memory(rng, count, formats[0])
-            from_software.send(header.to_bytes() + data)
+            words = header.to_bytes(align=8 * (1 + number % 2))  # or an unused word at its end
+            from_software.send(words + data)
             received = to_software.receive()
-            check(received, header.to_bytes() + cfar(Stream.from_memory(data, formats[0]), settings, Gain()).to_sc32())
-            found = Detections.from_packet(received.data)
+            check(received, words + cfar(Stream.from_memory(data, formats[0]), settings, Gain()).to_sc32())
+            found = Detections.from_packet(received)
             assert found.header == header and not (nothing and len(found))
             assert found.num_samples == count and found.seconds().tolist() == [at / 1e6 for at in found.samples]
+
+            read_in_parts(rng, reader, received)
+            data = received.data
+            refused(ValueError, reader.add, ReceivedPart(data[-32:], False, True, False, False))  # without its start
+            for size in (rng.randrange(1, len(words)), len(words), len(data) - 16, len(data) - 8):  # without its end
+                refused(ValueError, Detections.from_packet, ReceivedPacket(data[:size], False, True))
+            if number % 2:  # the next packet starts before this one has ended
+                reader.add(ReceivedPart(data[:-rng.randrange(1, 17)], True, False, False, False))
+
+    await bridge(run)()
+
+
+async def detections_on_the_way(dut):
+    """Software has the detections of a packet that goes on and on soon after they are found"""
+    bench = await Bench(dut).start(latency=70)
+    rng = np.random.default_rng(bench.rng.getrandbits(32))
+    settings = Cfar(Cfar.alpha_for(1e-12, 32), 16)  # the noise alone gives no detection, whatever the seed
+    header = PacketHeader(hops=route(cfar_hop(settings), to_software_hop(0)), sample_rate=hz_to_fixed(1e6))
+    max_wait = 3e-6
+    # Some 2 us are for reading and writing the memory, the detector itself, and the register accesses of the driver
+    margin = 3e-6
+    size, clock = 2000, CLOCK_NS * 1e-9
+    pieces, peaks, slack = [], [], []
+    for number in range(12):
+        i, q = (np.rint(rng.normal(0, 100, size)).astype(np.int64) for _ in "iq")
+        if number % 3:
+            at = int(rng.integers(100, size - 200))
+            i[at] = 20000
+            peaks.append(size * number + at)
+        pieces.append(pack(i, q, MemoryFormat.SC16))
+
+    def run():
+        to_software, from_software = bench.dma.to_software(0, max_wait=max_wait), bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        reader = DetectionReader()
+        from_software.send(header.to_bytes(align=16), end=False)
+        found = []
+        gone_in = 0.0  # when the samples up to now have gone in, at one per clock
+        for number, piece in enumerate(pieces):
+            starts = max(gone_in, bench.hardware.now())
+            gone_in = starts + size * clock
+            from_software.send(piece, end=False)
+            for peak in peaks[len(found):]:
+                if peak >= size * (number + 1):
+                    break
+                due = starts + (peak - size * number) * clock + max_wait + margin
+                while len(found) < peaks.index(peak) + 1:
+                    part = reader.add(to_software.receive_part(due - bench.hardware.now()))
+                    if part is not None:
+                        assert part.num_samples is None
+                        found += part.samples.tolist()
+                slack.append(due - bench.hardware.now())
+        ends = max(gone_in, bench.hardware.now()) + 4 * clock + margin  # it does not wait for max_wait
+        from_software.send(bytes(16))
+        part = None
+        while part is None or part.num_samples is None:
+            part = reader.add(to_software.receive_part(ends - bench.hardware.now()))
+            if part is not None:
+                found += part.samples.tolist()
+        assert found == peaks and part.num_samples == size * len(pieces) + 4
+        dut._log.info(f"the latest detection came {(max_wait + margin - min(slack)) * 1e6:.2f} us after its sample")
 
     await bridge(run)()
 
@@ -433,6 +516,7 @@ parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
 parameterize_test(late_software, "filter_to_late_software")
 parameterize_test(detections_to_software, "detections")
+parameterize_test(detections_on_the_way, "detections_of_a_long_packet")
 # The correlator of full size. Several tests, so that they can run at the same time.
 parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(MemoryFormat.SC32,))
 parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(MemoryFormat.SC32, MemoryFormat.SC16))

@@ -15,6 +15,7 @@ from dsp_coproc_python.packet_1_0 import MemoryFormat
 
 def unpack(data: bytes, memory_format: MemoryFormat) -> tuple:
     """(I, Q) as int64, of the bits of the format. Bytes that only fill up the last 4 give no sample."""
+    data = bytes(data)  # also from an array, whose length counts something else
     count = len(data) * 8 // memory_format.sample_bits
     if memory_format in (MemoryFormat.SC16, MemoryFormat.SC32):
         values = np.frombuffer(data, "<i2" if memory_format is MemoryFormat.SC16 else "<i4", count=2 * count).astype(np.int64)
@@ -36,7 +37,10 @@ def unpack(data: bytes, memory_format: MemoryFormat) -> tuple:
 def pack(i, q, memory_format: MemoryFormat) -> bytes:
     """The bytes for whole numbers that fit into the format, filled up to a multiple of 4"""
     bits = memory_format.sample_bits // 2
-    values = np.stack([np.asarray(i), np.asarray(q)], axis=1).astype(np.int64).reshape(-1)
+    values = np.stack([np.asarray(i), np.asarray(q)], axis=1).reshape(-1)
+    if len(values) and values.dtype.kind not in "iuO":
+        raise TypeError("the samples must be whole numbers, see to_memory for others")
+    values = values.astype(np.int64)
     if len(values) and not -(1 << (bits - 1)) <= values.min() <= values.max() < 1 << (bits - 1):
         raise ValueError(f"the samples do not fit into {bits} bits")
     if memory_format in (MemoryFormat.SC16, MemoryFormat.SC32):

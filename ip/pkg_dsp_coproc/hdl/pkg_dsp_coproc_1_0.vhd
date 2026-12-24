@@ -19,7 +19,8 @@ use ieee.numeric_std.all;
 
 package pkg_dsp_coproc_1_0 is
 
-  -- One stream beat: a complex sample, I in bits 31:0 and Q in bits 63:32, or a header word
+  -- One stream beat: a complex sample, I in bits 31:0 and Q in bits 63:32, a header word, or a result of
+  -- another kind
   constant c_word_width         : natural := 64;
   subtype  t_word is std_logic_vector(c_word_width-1 downto 0);
   type     t_word_array is array (natural range <>) of t_word;

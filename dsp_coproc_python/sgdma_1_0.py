@@ -13,6 +13,7 @@ See ip/axi_sgdma/hdl/pkg_axi_sgdma_1_0.vhd for the descriptors, and ip/axi_sgdma
     from_software.send(header.to_bytes() + samples)
     packet = to_software.receive()
 """
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Optional, Protocol
@@ -23,6 +24,7 @@ from dsp_coproc_python.registers import axi_sgdma_global_regs_1_0 as global_regs
 
 DMA_ID = 0x44535044
 DMA_VERSION = 1
+CLOCK_HZ = 250_000_000
 FROM_SOFTWARE_WINDOW = 0x400
 TO_SOFTWARE_WINDOW = 0x600
 WINDOW_BYTES = 0x40
@@ -204,23 +206,35 @@ class FromSoftware(Channel):
         self._start(tail=0)
         self.ring.sync_for_device(0, self.descriptors * DESCRIPTOR_BYTES)
         self.released = 0  # the buffers before this one are for software again
+        self.open = False  # the packet that was sent last has no end yet
+        self.unfinished = False  # the last call of send() stopped in the middle
 
-    def send(self, *parts: bytes, timeout: Optional[float] = 1.0) -> None:
+    def send(self, *parts: bytes, end: bool = True, timeout: Optional[float] = 1.0) -> None:
         """Sends one packet: a header and samples, in one or more parts
 
         Returns when all of it is in buffers, which can be before it has left. The packet can be larger
         than all buffers together. Each part starts in a new buffer, so all but the last must be a
         multiple of 16 bytes long; the last one a multiple of 4.
+
+        With end=False the packet goes on with the next call, so samples can be sent as they come in. Then
+        the last part must be a multiple of 16 bytes long too. A packet can only end together with data, at
+        least one whole sample, so keep a piece back until it is known whether another one follows. Until its
+        end the packet keeps its blocks, and packets of other channels to them wait.
+
+        After a TimeoutError in the middle of the data the channel must be stopped and started again.
+        RuntimeError if it is not, because the next packet would be joined to the half that was sent.
         """
+        self._check_finished()
         chunks = [part[at:at + self.buffer_bytes] for part in parts for at in range(0, len(part), self.buffer_bytes)]
-        if not chunks or any(len(chunk) % 16 for chunk in chunks[:-1]) or len(chunks[-1]) % 4:
+        if (not chunks or any(len(chunk) % 16 for chunk in chunks[:-1]) or len(chunks[-1]) % (4 if end else 16)):
             raise ValueError("a part of the packet has a length the DMA cannot send")
         for number, chunk in enumerate(chunks):
             self.wait_for(self._release, timeout)
             offset = self.next * self.buffer_bytes
             self.buffers.write(offset, chunk)
             self.buffers.sync_for_device(offset, len(chunk))
-            self._send_buffer(self.buffers.address + offset, len(chunk), number == len(chunks) - 1)
+            self.unfinished = number < len(chunks) - 1
+            self._send_buffer(self.buffers.address + offset, len(chunk), end and not self.unfinished)
 
     def send_in_place(self, *parts, timeout: Optional[float] = 1.0) -> None:
         """Sends one packet that is in DMA memory already, without copying it
@@ -228,13 +242,20 @@ class FromSoftware(Channel):
         Each part is (buffer from hardware.allocate, offset, size). Each starts at a multiple of 16 bytes,
         and all but the last are a multiple of 16 bytes long. Do not change them before flush() returns.
         """
+        self._check_finished()
         for number, (buffer, offset, size) in enumerate(parts):
             self.wait_for(self._release, timeout)
             buffer.sync_for_device(offset, size)
-            self._send_buffer(buffer.address + offset, size, number == len(parts) - 1)
+            self.unfinished = number < len(parts) - 1
+            self._send_buffer(buffer.address + offset, size, not self.unfinished)
+
+    def _check_finished(self) -> None:
+        if self.unfinished:
+            raise RuntimeError("only a part of the last packet was sent: stop the channel and start it again")
 
     def _send_buffer(self, address: int, size: int, last: bool) -> None:
         self._write_descriptor(self.next, address, size, INTERRUPT | (LAST if last else 0))
+        self.open = not last
         self.next = self.after(self.next)
         self.write(regs.ADDR_TAIL, self.next)
 
@@ -247,7 +268,12 @@ class FromSoftware(Channel):
         return self.after(self.next) != self.released
 
     def flush(self, timeout: Optional[float] = 1.0) -> None:
-        """Waits until all packets have left for their blocks. After this stop() cuts nothing short."""
+        """Waits until all packets have left for their blocks. After this stop() cuts nothing short.
+
+        RuntimeError if the last one has no end yet, because the channel is busy until then.
+        """
+        if self.open:
+            raise RuntimeError("the last packet has no end yet, so the channel stays busy")
         end = None if timeout is None else self.hardware.now() + timeout
         while self.status & regs.STATUS_BUSY:
             if error := self.error:
@@ -269,6 +295,12 @@ class FromSoftware(Channel):
 class ToSoftware(Channel):
     """Receives packets"""
 
+    def __init__(self, *args, max_wait: float, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.max_wait_clocks = math.ceil(max_wait * CLOCK_HZ)
+        if not 0 <= self.max_wait_clocks < 1 << 32:
+            raise ValueError("max_wait is 0 to 17 seconds")
+
     def start(self) -> None:
         """Gives all buffers to the hardware"""
         for index in range(self.descriptors):
@@ -276,6 +308,7 @@ class ToSoftware(Channel):
         self.parts = []  # of a packet that has not arrived completely
         self.ring.sync_for_device(0, self.descriptors * DESCRIPTOR_BYTES)
         self.buffers.sync_for_device(0, self.descriptors * self.buffer_bytes)
+        self.write(regs.ADDR_MAX_WAIT, self.max_wait_clocks)
         self._start(tail=self.descriptors - 1)  # equal to head would mean no buffer at all
 
     def stop(self, discard: bool = False, timeout: float = 1.0) -> None:
@@ -288,16 +321,22 @@ class ToSoftware(Channel):
         Nothing is lost by a timeout: the next call goes on where this one stopped.
         """
         while True:
-            part = self.receive_part(timeout)
-            if part.start:
-                self.parts = []  # the end of what came before was lost when the channel was stopped
-            self.parts.append(part.data)
-            if part.end:
-                data, self.parts = b"".join(self.parts), []
-                return ReceivedPacket(data, part.saturated, part.error)
+            self.parts.append(self._receive_buffer(timeout))
+            if not self.parts[0].start:
+                raise RuntimeError("receive_part() has taken the start of this packet, so it must take the rest too")
+            if self.parts[-1].end:
+                parts, self.parts = self.parts, []
+                return ReceivedPacket(b"".join(part.data for part in parts), parts[-1].saturated, parts[-1].error)
 
     def receive_part(self, timeout: Optional[float] = 1.0) -> ReceivedPart:
-        """The next buffer: for packets that are too long to wait for their end, or too large for memory"""
+        """The next buffer: for packets that are too long to wait for their end, or too large for memory
+
+        It holds less than buffer_bytes at the end of a packet, and when max_wait has passed. What receive() got
+        before its timeout comes first.
+        """
+        return self.parts.pop(0) if self.parts else self._receive_buffer(timeout)
+
+    def _receive_buffer(self, timeout: Optional[float]) -> ReceivedPart:
         status = self.wait_for(self._done, timeout)
         offset = self.next * self.buffer_bytes
         self.buffers.sync_for_cpu(offset, self.buffer_bytes)
@@ -334,8 +373,11 @@ class Sgdma:
         return FromSoftware(self.hardware, FROM_SOFTWARE_WINDOW + channel * WINDOW_BYTES, descriptors, buffer_bytes,
                             device_writes=False)
 
-    def to_software(self, channel: int, descriptors: int = 16, buffer_bytes: int = 65536) -> ToSoftware:
+    def to_software(self, channel: int, descriptors: int = 16, buffer_bytes: int = 65536,
+                    max_wait: float = 1e-3) -> ToSoftware:
+        """max_wait: seconds that data may wait for its buffer to fill up before receive_part() gets it. 0 is
+        until the buffer is full, or the packet ends."""
         if not 0 <= channel < self.num_to_software:
             raise ValueError(f"there is no channel {channel} to software")
         return ToSoftware(self.hardware, TO_SOFTWARE_WINDOW + channel * WINDOW_BYTES, descriptors, buffer_bytes,
-                          device_writes=True)
+                          device_writes=True, max_wait=max_wait)

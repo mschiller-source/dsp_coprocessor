@@ -15,7 +15,7 @@
 --      63:48 fewest averaging cells for a test
 --   2  15:0 threshold, 31:16 smallest magnitude, both in 1/256 dB
 --   3  15:0 distance, 31:16 longest group, 32 chain, see cfar_group
--- A packet with values that are not possible, or with other bits that are not 0, is refused.
+-- A packet with values that are not possible, or with other bits of words 1 to 3 that are not 0, is refused.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause

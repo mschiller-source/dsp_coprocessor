@@ -105,8 +105,8 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 29,433 LUTs (25 %),
-32,099 registers (14 %), 32.5 of 144 block RAMs, 22 of 64 UltraRAMs and 131 of 1,248 DSPs, with 0.28 ns to spare.
+Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 33,870 LUTs (29 %),
+37,203 registers (16 %), 37 of 144 block RAMs, 22 of 64 UltraRAMs and 135 of 1,248 DSPs, with 0.49 ns to spare.
 
 ## Test
 

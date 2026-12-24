@@ -42,6 +42,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D27 | FIR gain | I and Q have a gain each |
 | D28 | Samples in memory | 16+16, 18+18, 24+24 or 32+32 bits, the middle two packed without unused bits. Each packet chooses, for each direction. Detections are not samples and keep their 64 bits |
 | D29 | CFAR | Compares the power of a sample with the mean of up to 256 averaging cells before and 256 after it, behind up to 8 guard cells on each side. The header sets these numbers, the threshold, a smallest magnitude, and how neighbouring crossings are grouped into one detection. A detection is 16 bytes: sample number, magnitude and noise in 1/256 dB, phase to 0.001 degree. A trailer with their number ends every packet |
+| D30 | Data that comes rarely | A DMA channel to software hands over what it has when the oldest of it has waited for a time that software sets. The Python driver sets 1 ms by default. So detections do not wait for the end of a long packet |
 
 ## 3. Overview (proposed)
 
@@ -292,16 +293,17 @@ What exists has been routed for the KR260 part, without the processor block, at 
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| DMA and router, 2 + 1 channels from + to software | 3,811 (3.3 %) | 6 | | | 0.52 ns |
-| DMA and router, 8 + 8 channels, the most there can be | 15,345 (13 %) | 32 | | | 0.22 ns |
+| DMA and router, 2 + 1 channels from + to software | 4,102 (3.5 %) | 6 | | | 0.51 ns |
+| DMA and router, 8 + 8 channels, the most there can be | 22,268 (19 %) | 32 | | | 0.26 ns |
 | `dsp_coproc`: 2 + 1 channels, coefficient memory and multiplier | 6,080 (5.2 %) | 6 | 4 | 8 | 0.46 ns |
 | `pkt_fft`: one FFT of up to 8192 points | 8,632 (7.4 %) | 9 | 9 | 26 | 0.57 ns |
 | `dsp_coproc`: 2 + 1 channels, coefficient memory, multiplier and two FFTs | 23,844 (20 %) | 24 | 22 | 60 | 0.44 ns |
 | `pkt_nco` | 1,250 (1.1 %) | 0.5 | | 5 | 0.90 ns |
 | `dsp_coproc`: the same and the NCO | 25,850 (22 %) | 24.5 | 22 | 65 | 0.41 ns |
 | `pkt_fir`: 32 DSPs each for I and Q | 3,354 (2.9 %) | 8 | | 66 | 0.45 ns |
-| `pkt_cfar` | 2,631 (2.2 %) | 4.5 | | 4 | 0.89 ns |
 | `dsp_coproc`: the same and the FIR | 29,433 (25 %) | 32.5 | 22 | 131 | 0.28 ns |
+| `pkt_cfar` | 2,631 (2.2 %) | 4.5 | | 4 | 1.11 ns |
+| `dsp_coproc`: the same and the CFAR detector | 33,870 (29 %) | 37 | 22 | 135 | 0.49 ns |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.

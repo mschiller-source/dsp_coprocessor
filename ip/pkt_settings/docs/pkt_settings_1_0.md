@@ -48,7 +48,7 @@ is not `g_settings_words`, and when the header ends too early.
 | `i_clk` | in | `std_logic` | Clock |
 | `i_reset` | in | `std_logic` | Synchronous reset, active high |
 | `s_axis_tdata` | in | `std_logic_vector(c_word_width-1 downto 0)` | The stream it listens to: data |
-| `s_axis_tuser` | in | `std_logic_vector(c_tuser_width-1 downto 0)` | The stream: flags. Bit 0 marks a header word |
+| `s_axis_tuser` | in | `std_logic_vector(c_tuser_width-1 downto 0)` | The stream: flags. Bit 0 marks a word that is not a sample, here those of the header |
 | `s_axis_tlast` | in | `std_logic` | The stream: last word of the packet |
 | `s_axis_tvalid` | in | `std_logic` | The stream: there is a word |
 | `s_axis_tready` | in | `std_logic` | The stream: the word is taken. An input here, because another block drives it |

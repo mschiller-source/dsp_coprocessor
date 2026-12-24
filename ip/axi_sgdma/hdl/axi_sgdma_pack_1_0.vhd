@@ -7,6 +7,11 @@
 --              in memory, to even, and saturates them. Words that are not samples (TUSER(0), headers and
 --              detections) keep their 64 bits.
 --              One word per clock.
+--
+-- i_flush makes it put out what it holds, although the burst is not full. The answer is always one burst
+-- with "flush", in its place among the others. When there is nothing to put out it is "empty" as well: no
+-- burst, only the answer. Memory is written in units of 32 bits, so less than 16 bytes stay here when the last
+-- sample ends inside of one, which only 18+18 and 24+24 bits do.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -30,6 +35,9 @@ entity axi_sgdma_pack_1_0 is
     i_discard      : in  std_logic;
     o_between      : out std_logic;  -- i_stop can end now: no packet is left half
     o_empty        : out std_logic;  -- no packet has started, and nothing is on its way through
+    o_holding      : out std_logic;  -- there is data that is not in a burst yet
+
+    i_flush        : in  std_logic;  -- one clock, and not again before the answer
 
     i_stream       : in  t_stream;
     o_stream_ready : out std_logic;
@@ -38,7 +46,7 @@ entity axi_sgdma_pack_1_0 is
     o_beat         : out t_beat;
     o_beat_valid   : out std_logic;
     o_burst        : out std_logic_vector(c_burst_info_width-1 downto 0);
-    o_burst_valid  : out std_logic   -- with the last beat of each burst
+    o_burst_valid  : out std_logic   -- with the last beat of each burst, or later if it has "flush"
   );
 end entity;
 
@@ -80,6 +88,7 @@ architecture rtl of axi_sgdma_pack_1_0 is
   signal first_burst    : std_logic := '1';
   signal saturated      : std_logic := '0';
   signal error          : std_logic := '0';
+  signal flush          : std_logic := '0';  -- not answered yet
 
   -- Whether the bits of value above the lowest dropped ones must be rounded up: to the nearest, and to the
   -- even one when it is in the middle
@@ -94,6 +103,8 @@ begin
   o_stream_ready <= ready;
   o_between      <= not in_packet and not (i_stream.valid and ready);
   o_empty        <= not (in_packet or word.valid or packed_valid or moved_valid or rest or o_beat_valid);
+  o_holding      <= '1' when (word.valid or packed_valid or moved_valid or rest or o_beat_valid) = '1'
+                    or position /= 0 or beat_number /= 0 else '0';
 
   process (i_clk)
     variable header       : std_logic;
@@ -107,6 +118,9 @@ begin
     variable last_unit    : unsigned(1 downto 0);
     variable beat_done    : std_logic;
     variable last_beat    : std_logic;
+    variable burst_done   : std_logic;
+    variable burst_beats  : unsigned(3 downto 0);  -- number of beats - 1
+    variable burst_empty  : std_logic;
 
     -- One value in the upper bits of 24, rounded to the bits of the format. The others are 0.
     procedure p_round(value : in std_logic_vector(31 downto 0); up : in std_logic; bits : in positive) is
@@ -203,11 +217,14 @@ begin
       --------------------------------------------------------------------------
       o_beat_valid  <= '0';
       o_burst_valid <= '0';
-      beats     := (others => '0');
+      beats       := (others => '0');
       beats(127 downto 0) := partial;
-      beat_done := '0';
-      last_beat := '0';
-      last_unit := "11";
+      beat_done   := '0';
+      last_beat   := '0';
+      last_unit   := "11";
+      burst_done  := '0';
+      burst_beats := beat_number;
+      burst_empty := '0';
       v_sat     := saturated;
       v_error   := error;
       if rest = '1' then
@@ -236,6 +253,19 @@ begin
           end if;
           rest_unit <= resize(shift_right(moved_end - 33, 3), 2);
         end if;
+      elsif flush = '1' and packed_valid = '0' then
+        -- position belongs to partial now. When words come so fast that this never happens, a burst fills up
+        -- soon, and is the answer.
+        burst_done := '1';
+        if position(4 downto 3) /= 0 and position(2 downto 0) = 0 then
+          beat_done   := '1';
+          last_unit   := position(4 downto 3) - 1;
+          position    <= (others => '0');
+        elsif beat_number /= 0 then
+          burst_beats := beat_number - 1;  -- they are out already
+        else
+          burst_empty := '1';
+        end if;
       end if;
 
       o_beat    <= beats(127 downto 0);
@@ -246,9 +276,7 @@ begin
         o_beat_valid <= '1';
         beat_number  <= beat_number + 1;
         if beat_number = c_burst_beats - 1 or last_beat = '1' then
-          o_burst_valid <= '1';
-          beat_number   <= (others => '0');
-          first_burst   <= last_beat;
+          burst_done := '1';
         end if;
         if last_beat = '1' then
           saturated <= '0';
@@ -257,12 +285,25 @@ begin
       else
         partial <= beats(127 downto 0);
       end if;
-      o_burst <= f_to_slv(t_burst_info'(last_beat => beat_number,
+      o_burst_valid <= burst_done;
+      if burst_done = '1' then
+        beat_number <= (others => '0');
+        flush       <= '0';
+        if burst_empty = '0' then
+          first_burst <= last_beat;
+        end if;
+      end if;
+      if i_flush = '1' then
+        flush <= '1';
+      end if;
+      o_burst <= f_to_slv(t_burst_info'(last_beat => burst_beats,
                                         last_unit => last_unit,
                                         last      => last_beat,
                                         start     => first_burst,
                                         saturated => v_sat and last_beat,
-                                        error     => v_error and last_beat));
+                                        error     => v_error and last_beat,
+                                        flush     => flush,
+                                        empty     => burst_empty));
 
       if i_stop = '1' or i_reset = '1' then
         o_beat_valid  <= '0';
@@ -274,6 +315,7 @@ begin
         first_burst   <= '1';
         saturated     <= '0';
         error         <= '0';
+        flush         <= '0';
       end if;
       if i_reset = '1' then
         in_packet    <= '0';

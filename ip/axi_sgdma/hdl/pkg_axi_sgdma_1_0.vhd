@@ -16,7 +16,9 @@
 --   a multiple of 16 bytes and are a multiple of 16 bytes long, but the last one of a packet can be any
 --   multiple of 4 long. So the header and the samples can be in buffers of their own.
 -- To software: each packet starts in a new buffer. "End of packet" in word 1 is not used. Buffers start
---   at a multiple of 256 bytes and are a multiple of 256 bytes long.
+--   at a multiple of 256 bytes and are a multiple of 256 bytes long. Software gets a buffer when it is
+--   full, when the packet ends, or when max_wait of the channel has passed. "Bytes written" is a multiple
+--   of 4.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -87,8 +89,10 @@ package pkg_axi_sgdma_1_0 is
     start     : std_logic;             -- the packet starts here
     saturated : std_logic;             -- with last
     error     : std_logic;             -- with last
+    flush     : std_logic;             -- software gets the buffer now, full or not
+    empty     : std_logic;             -- with flush: there is no burst, only that
   end record;
-  constant c_burst_info_width : natural := 10;
+  constant c_burst_info_width : natural := 12;
   function f_to_slv(info : t_burst_info) return std_logic_vector;
   function f_burst_info(bits : std_logic_vector(c_burst_info_width-1 downto 0)) return t_burst_info;
 
@@ -107,6 +111,7 @@ package pkg_axi_sgdma_1_0 is
     ring_base : t_address;
     ring_size : unsigned(15 downto 0);
     tail      : unsigned(15 downto 0);
+    max_wait  : unsigned(31 downto 0);
   end record;
   type t_channel_control_array is array (natural range <>) of t_channel_control;
 
@@ -130,17 +135,19 @@ package body pkg_axi_sgdma_1_0 is
   function f_to_slv(info : t_burst_info) return std_logic_vector is
   begin
     return std_logic_vector(info.last_beat) & std_logic_vector(info.last_unit)
-           & info.last & info.start & info.saturated & info.error;
+           & info.last & info.start & info.saturated & info.error & info.flush & info.empty;
   end function;
 
   function f_burst_info(bits : std_logic_vector(c_burst_info_width-1 downto 0)) return t_burst_info is
   begin
-    return (last_beat => unsigned(bits(9 downto 6)),
-            last_unit => unsigned(bits(5 downto 4)),
-            last      => bits(3),
-            start     => bits(2),
-            saturated => bits(1),
-            error     => bits(0));
+    return (last_beat => unsigned(bits(11 downto 8)),
+            last_unit => unsigned(bits(7 downto 6)),
+            last      => bits(5),
+            start     => bits(4),
+            saturated => bits(3),
+            error     => bits(2),
+            flush     => bits(1),
+            empty     => bits(0));
   end function;
 
   function f_next_in_turn(bits : std_logic_vector; last : natural) return natural is

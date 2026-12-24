@@ -133,3 +133,12 @@ memory-map:
             1 not a header this version understands, 2 ended inside the header, 3 unknown block,
             4 route not possible, 5 channel was stopped
           range: 2-0
+  - reg:
+      name: max_wait
+      description: Only to software. How long data may wait for its buffer to fill up, in clocks of 4 ns
+      comment: |
+        When data has waited this long since it came, or since the last buffer was handed over, software
+        gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches
+        this off. It can be changed at any time.
+      width: 32
+      access: rw

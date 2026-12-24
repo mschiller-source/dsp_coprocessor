@@ -11,16 +11,17 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused, sleep
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
 from dsp_coproc_python.samples_1_0 import pack, unpack
-from dsp_coproc_python.sgdma_1_0 import (EVENT_DROP, FROM_SOFTWARE_WINDOW, TO_SOFTWARE_WINDOW, ChannelError,
+from dsp_coproc_python.sgdma_1_0 import (END, EVENT_DROP, FROM_SOFTWARE_WINDOW, TO_SOFTWARE_WINDOW, ChannelError,
                                          DmaError, DropReason)
 
 set_top_level("dsp_coproc_loopback_1_0", "entity", "dsp_coproc")
+
 
 async def registers_answer(dut):
     """The driver finds the DMA, registers keep their values, and wrong addresses are refused"""
@@ -32,7 +33,8 @@ async def registers_answer(dut):
     values = {}
     for window in windows:
         for register, mask in ((regs.ADDR_RING_BASE, 0xFFFFFFFF), (regs.ADDR_RING_BASE + 4, 0xFFFFFFFF),
-                               (regs.ADDR_RING_SIZE, 0xFFFF), (regs.ADDR_TAIL, 0xFFFF), (regs.ADDR_IRQ_ENABLE, 7)):
+                               (regs.ADDR_RING_SIZE, 0xFFFF), (regs.ADDR_TAIL, 0xFFFF), (regs.ADDR_IRQ_ENABLE, 7),
+                               (regs.ADDR_MAX_WAIT, 0xFFFFFFFF)):
             values[window + register] = bench.rng.getrandbits(32) & mask
             await bench.registers.write_dword(window + register, values[window + register])
     for address, value in values.items():
@@ -44,8 +46,11 @@ async def registers_answer(dut):
     assert dut.o_irq.value == 0
 
 
-async def random_packets(dut, latency, stall, packets):
-    """All channels at once, with packets of any length in either format, over many small buffers"""
+async def random_packets(dut, latency, stall, packets, max_waits=(1e-3,)):
+    """All channels at once, with packets of any length in every format, over many small buffers
+
+    max_waits are used in turn by the channels to software. Short ones cut the packets into many parts.
+    """
     bench = await Bench(dut).start(latency=latency, stall=stall)
     rng = bench.rng
     expected = [{} for _ in range(bench.dma.num_to_software)]  # tag: packet
@@ -68,7 +73,8 @@ async def random_packets(dut, latency, stall, packets):
         channel.stop()
 
     def receiver(number):
-        channel = bench.dma.to_software(number, descriptors=4, buffer_bytes=512)
+        channel = bench.dma.to_software(number, descriptors=4, buffer_bytes=512,
+                                        max_wait=max_waits[number % len(max_waits)])
         channel.start()
         while expected[number]:
             received = channel.receive()
@@ -187,12 +193,17 @@ async def throughput(dut, memory_format, fraction):
     ports = {}
 
     def run():
-        to_software = bench.dma.to_software(0, descriptors=16, buffer_bytes=8192)
+        # A buffer fills up in less than max_wait, so all of them are full
+        to_software = bench.dma.to_software(0, descriptors=16, buffer_bytes=8192, max_wait=20e-6)
         from_software = bench.dma.from_software(0, descriptors=16, buffer_bytes=8192)
         to_software.start()
         from_software.start()
         from_software.send(packet)
-        check(to_software.receive(), packet)
+        parts = [to_software.receive_part()]
+        while not parts[-1].end:
+            assert len(parts[-1].data) == 8192
+            parts.append(to_software.receive_part())
+        assert b"".join(part.data for part in parts) == packet
 
     async def watch():
         """Clocks from the first to the last beat of data that is written"""
@@ -262,6 +273,22 @@ async def impatient_receiver(dut):
                     in_the_middle += to_software.parts != []
         assert in_the_middle > 3
 
+        # What receive() got before its timeout is the start of what receive_part() gives
+        from_software.send(packets[0])
+        while not to_software.parts:
+            try:
+                raise AssertionError(f"{to_software.receive(timeout=0)} came at once")
+            except TimeoutError:
+                pass
+        parts = [to_software.receive_part()]
+        try:
+            raise AssertionError(f"{to_software.receive()} has lost its start")
+        except RuntimeError:
+            pass
+        while not parts[-1].end:
+            parts.append(to_software.receive_part())
+        assert parts[0].start and packets[0].endswith(b"".join(part.data for part in parts[1:]))
+
         # Buffer by buffer
         from_software.send(packets[0])
         parts = [to_software.receive_part()]
@@ -270,6 +297,213 @@ async def impatient_receiver(dut):
         assert b"".join(part.data for part in parts) == packets[0]
         assert [part.start for part in parts] == [True] + [False] * (len(parts) - 1)
         assert all(len(part.data) == 256 for part in parts[:-1])
+
+    await bridge(run)()
+
+
+async def wrong_calls(dut):
+    """The driver refuses what cannot work, and the packet that is open goes on as if nothing had happened"""
+    bench = await Bench(dut).start()
+
+    def run():
+        for max_wait in (-1, 18):
+            refused(ValueError, bench.dma.to_software, 0, max_wait=max_wait)
+        to_software = bench.dma.to_software(0)
+        from_software = bench.dma.from_software(0, descriptors=4, buffer_bytes=1024)
+        to_software.start()
+        from_software.start()
+        header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
+        from_software.send(header, end=False)
+        refused(RuntimeError, from_software.flush)
+        for size, end in ((0, True), (0, False), (6, True), (8, False), (12, False)):
+            refused(ValueError, from_software.send, bytes(size), end=end)
+        refused(ValueError, from_software.send, bytes(8), bytes(16))
+        data = bench.rng.randbytes(24)
+        from_software.send(data)
+        from_software.flush()
+        check(to_software.receive(), header + data)
+
+        # Nobody takes the data of a second packet, so there is no buffer for all of it
+        to_software.stop()
+        long = header + bytes(20 * from_software.buffer_bytes)
+        refused(TimeoutError, from_software.send, long, timeout=20e-6)
+        refused(RuntimeError, from_software.send, header + data)
+        refused(RuntimeError, from_software.flush)
+        to_software.start()  # first, because a packet that cannot move on does not let its channel stop
+        from_software.stop()
+        from_software.start()
+        packet = to_software.receive()  # the start of the long one
+        assert packet.error and long.startswith(packet.data[:16 * (len(packet.data) // 16 - 1)])
+        from_software.send(header + data)
+        check(to_software.receive(), header + data)
+
+    await bridge(run)()
+
+
+async def data_now_and_then(dut, max_wait, between, count=30):
+    """Data that comes now and then is with software soon after max_wait, and not earlier, in a packet that goes on
+
+    between: the time from one piece to the next. When it is shorter than max_wait several of them come
+    together, and the oldest of them counts.
+    """
+    bench = await Bench(dut).start(latency=70)
+    rng = bench.rng
+    margin = 2.5e-6  # for the way through memory and hardware, and for the register accesses of the driver
+    header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
+    pieces = [header, *(rng.randbytes(16 * rng.randint(1, 40)) for _ in range(count))]
+    sent = []  # (position in the packet behind the piece, time)
+
+    def sender():
+        channel = bench.dma.from_software(0)
+        channel.start()
+        channel.write(regs.ADDR_IRQ_ENABLE, 0)  # there is one interrupt for all channels: only the other one counts
+        end = 0
+        for number, piece in enumerate(pieces):
+            end += len(piece)
+            sent.append((end, bench.hardware.now()))
+            channel.send(piece, end=number == len(pieces) - 1)
+            sleep(between * rng.uniform(0.7, 1.3))
+
+    def receiver():
+        channel = bench.dma.to_software(0, max_wait=max_wait)
+        # Without the interrupt bit in the descriptors: there must be an interrupt for these buffers anyway
+        channel._empty_buffer = lambda index: channel._write_descriptor(
+            index, channel.buffers.address + index * channel.buffer_bytes, channel.buffer_bytes, 0)
+        channel.start()
+        data, end, ages = b"", False, []
+        while not end:
+            part = channel.receive_part(timeout=max_wait + between * 1.3 + margin)
+            assert part.start == (data == b"") and not part.saturated and not part.error
+            oldest = min(time for position, time in sent if position > len(data))
+            ages.append(bench.hardware.now() - oldest)
+            assert ages[-1] < max_wait + margin and (part.end or ages[-1] > max_wait), ages
+            data, end = data + part.data, part.end
+        assert data == b"".join(pieces)
+        return ages
+
+    receiving = cocotb.start_soon(bridge(receiver)())
+    await bridge(sleep)(2e-6)
+    await bridge(sender)()
+    ages = await receiving
+    dut._log.info(f"{len(pieces)} pieces in {len(ages)} parts, after {min(ages) * 1e6:.2f} to {max(ages) * 1e6:.2f} us")
+    assert len(ages) > count * 2 // 3 if between > max_wait else len(ages) < count // 2
+
+
+async def switch_max_wait(dut):
+    """0 waits for the end of the packet or of the buffer. The register can be changed at any time."""
+    bench = await Bench(dut).start(latency=20)
+
+    def run():
+        to_software, from_software = bench.dma.to_software(0, max_wait=0), bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        packet = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16) + bench.rng.randbytes(640)
+
+        def nothing_comes():
+            try:
+                to_software.receive_part(timeout=20e-6)
+            except TimeoutError:
+                return
+            raise AssertionError("a part that should have waited")
+
+        from_software.send(packet[:320], end=False)
+        nothing_comes()
+        to_software.write(regs.ADDR_MAX_WAIT, 250)
+        assert to_software.receive_part(timeout=3e-6).data == packet[:320]
+        nothing_comes()  # an empty buffer is not handed over
+        to_software.write(regs.ADDR_MAX_WAIT, 0xFFFFFFFF)
+        from_software.send(packet[320:480], end=False)
+        nothing_comes()
+        to_software.write(regs.ADDR_MAX_WAIT, 1)
+        assert to_software.receive_part(timeout=3e-6).data == packet[320:480]
+        from_software.send(packet[480:])
+        parts = []
+        while not (parts and parts[-1].end):
+            parts.append(to_software.receive_part(timeout=3e-6))
+        assert b"".join(part.data for part in parts) == packet[480:]
+
+    await bridge(run)()
+
+
+async def rest_of_a_sample(dut):
+    """Samples that end inside of 32 bits in memory wait for more of them. No empty buffer comes instead."""
+    bench = await Bench(dut).start(latency=20)
+    header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32, memory_format_out=MemoryFormat.SC18).to_bytes(align=16)
+    samples = bench.rng.randbytes(16 * 5)
+    wanted = Stream.from_sc32(samples).to_memory(MemoryFormat.SC18)[0]
+
+    def run():
+        to_software, from_software = bench.dma.to_software(0, max_wait=1e-6), bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        from_software.send(header, end=False)
+        assert to_software.receive_part(timeout=5e-6).data == header
+        from_software.send(samples[:16], end=False)  # 2 samples are 9 bytes, which cannot be written yet
+        try:
+            part = to_software.receive_part(timeout=10e-6)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError(f"{len(part.data)} bytes that should have waited")
+        from_software.send(samples[16:64], end=False)  # 8 samples are 36 bytes
+        assert to_software.receive_part(timeout=5e-6).data == wanted[:36]
+        from_software.send(samples[64:])
+        part = to_software.receive_part(timeout=5e-6)
+        assert part.data == wanted[36:] and part.end
+
+    await bridge(run)()
+
+
+async def flush_waits_for_buffer(dut):
+    """max_wait passes again and again while there is no buffer. Nothing is lost, and it works after a stop too."""
+    bench = await Bench(dut).start(latency=20)
+    header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=2, buffer_bytes=256, max_wait=20e-9)
+        from_software = bench.dma.from_software(0)
+        from_software.start()
+        for stop in (False, True, False, True, False):
+            to_software.start()
+            packet = header + bench.rng.randbytes(16 * 12)
+            for at in range(0, len(packet), 48):
+                from_software.send(packet[at:at + 48], end=False)
+                sleep(1e-6)  # only the first part gets the one buffer
+            if not stop:
+                from_software.send(bytes(16))
+                check(to_software.receive(timeout=5e-6), packet + bytes(16))
+            to_software.stop()
+            if stop:
+                from_software.send(bytes(16))
+                from_software.flush()
+
+    await bridge(run)()
+
+
+async def no_buffer_left(dut):
+    """A flush with nothing to put out does not keep a channel busy that has no buffer"""
+    bench = await Bench(dut).start(latency=20)
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=2, buffer_bytes=256, max_wait=4e-9)
+        from_software = bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        for _ in range(40):
+            header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes()
+            packet = header + bench.rng.randbytes(8 * bench.rng.randint(1, 8))
+            from_software.send(packet)
+            received = b""
+            while len(received) < len(packet):
+                # There is one buffer at a time, and the next one only when this one has been received
+                if to_software.wait_for(to_software._done, 20e-6) & END:
+                    end = bench.hardware.now() + 5e-6
+                    while to_software.status & regs.STATUS_BUSY:
+                        assert bench.hardware.now() < end, "still busy"
+                part = to_software.receive_part()
+                assert part.data
+                received += part.data
+            assert received == packet and part.end
 
     await bridge(run)()
 
@@ -374,17 +608,24 @@ async def stop_from_software(dut, latency, at_least):
     assert len(cut_short) >= at_least
 
 
-async def stop_to_software(dut, discard, latency=40, stall=0.0):
-    """Stopping the receiving side throws away the rest of a packet, and with discard the next ones too"""
+async def stop_to_software(dut, discard, latency=40, stall=0.0, max_wait=1e-3):
+    """Stopping the receiving side throws away the rest of a packet, and with discard the next ones too
+
+    The first packet saturates, and nothing of that is left in the next one.
+    """
     bench = await Bench(dut).start(latency=latency, stall=stall)
 
     def run():
-        to_software = bench.dma.to_software(0, descriptors=6, buffer_bytes=4096)
+        to_software = bench.dma.to_software(0, descriptors=6, buffer_bytes=4096, max_wait=max_wait)
         from_software = bench.dma.from_software(0, descriptors=16, buffer_bytes=4096)
         from_software.start()
         for _ in range(6):
             to_software.start()
-            first, second, third = (bench.packet(samples=samples) for samples in (2500, 30, 40))
+            second, third = bench.packet(samples=30), bench.packet(samples=40)
+            header = PacketHeader(hops=[Hop(0)], tag=bench.tag + 1, memory_format=MemoryFormat.SC32,
+                                  memory_format_out=MemoryFormat.SC16).to_bytes()
+            bench.tag += 1
+            first = header + b"\xff\xff\xff\x7f" * 5000
             from_software.send(first)
             for _ in range(bench.rng.randrange(10, 30 + latency // 5)):
                 to_software.status
@@ -400,7 +641,7 @@ async def stop_to_software(dut, discard, latency=40, stall=0.0):
                 to_software.start()
                 received = to_software.receive()
                 if received.data[8:12] == first[8:12]:  # it had not arrived yet, so nothing of it was lost
-                    check(received, first)
+                    check(received, header + b"\xff\x7f" * 5000, saturated=True)
                     received = to_software.receive()
                 check(received, second)
             to_software.stop()
@@ -563,6 +804,8 @@ parameterize_test(registers_answer, "registers")
 parameterize_test(random_packets, "random_packets_ddr", latency=70, stall=0.0, packets=60 if LONG else 25)
 parameterize_test(random_packets, "random_packets_slow_memory", latency=150, stall=0.6, packets=40 if LONG else 12)
 parameterize_test(random_packets, "random_packets_fast_memory", latency=0, stall=0.0, packets=60 if LONG else 25)
+parameterize_test(random_packets, "random_packets_in_many_parts", latency=30, stall=0.3, packets=40 if LONG else 15,
+                  max_waits=(4e-9, 300e-9))
 parameterize_test(conversions, "format_conversions")
 parameterize_test(all_lengths, "lengths")
 parameterize_test(separate_buffers, "header_and_samples_apart")
@@ -571,6 +814,15 @@ for sample_format in MemoryFormat:
     parameterize_test(throughput, f"throughput_{sample_format.name.lower()}", memory_format=sample_format, fraction=0.97)
 parameterize_test(no_buffers_nothing_lost, "waits_for_buffers")
 parameterize_test(impatient_receiver, "receive_timeouts")
+parameterize_test(wrong_calls, "driver_refuses")
+parameterize_test(data_now_and_then, "rare_data", max_wait=5e-6, between=12e-6)
+# The way to the channel takes up to 1 us, which hides that a short max_wait ends too early
+parameterize_test(data_now_and_then, "rare_data_long_wait", max_wait=50e-6, between=80e-6, count=5)
+parameterize_test(data_now_and_then, "slow_data", max_wait=10e-6, between=2.5e-6)
+parameterize_test(switch_max_wait, "max_wait_switched")
+parameterize_test(rest_of_a_sample, "max_wait_packed_samples")
+parameterize_test(flush_waits_for_buffer, "max_wait_without_buffer")
+parameterize_test(no_buffer_left, "idle_after_flush")
 parameterize_test(many_short_packets, "short_packets_wait")
 parameterize_test(many_open_bursts, "open_bursts")
 parameterize_test(stop_from_software, "stop_while_sending", latency=40, at_least=4)
@@ -578,6 +830,8 @@ parameterize_test(stop_from_software, "stop_while_sending_slow_memory", latency=
 parameterize_test(stop_to_software, "stop_while_receiving", discard=False)
 parameterize_test(stop_to_software, "stop_while_receiving_slow_memory", discard=False, latency=700, stall=0.8)
 parameterize_test(stop_to_software, "stop_and_discard", discard=True)
+parameterize_test(stop_to_software, "stop_with_short_max_wait", discard=False, stall=0.5, max_wait=20e-9)
+parameterize_test(stop_to_software, "discard_with_short_max_wait", discard=True, latency=300, max_wait=100e-9)
 parameterize_test(errors, "errors_and_recovery")
 parameterize_test(dropped_packets, "drop_reasons")
 parameterize_test(interrupts, "interrupt_events")

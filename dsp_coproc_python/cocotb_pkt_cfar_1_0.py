@@ -16,6 +16,7 @@ from dsp_coproc_python.coco_timing_1_0 import Timing, bit
 from dsp_coproc_python.detections_1_0 import Detections
 from dsp_coproc_python.model_1_0 import Stream, cfar, cfar_crossings
 from dsp_coproc_python.packet_1_0 import WORD_BYTES, Gain, PacketHeader
+from dsp_coproc_python.sgdma_1_0 import ReceivedPacket
 from dsp_coproc_python.tb_pkt_cfar_1_0 import BLOCK_ID
 
 set_top_level("pkt_cfar_cocotb_1_0", "entity", "dsp_coproc")
@@ -75,7 +76,8 @@ class Bench(BlockBench):
     async def detections(self) -> Detections:
         """What software makes of the next packet"""
         frame = await self.sinks[0].recv()
-        return Detections.from_packet(b"".join(int(word).to_bytes(WORD_BYTES, "little") for word in frame.tdata), BLOCK_ID)
+        data = b"".join(int(word).to_bytes(WORD_BYTES, "little") for word in frame.tdata)
+        return Detections.from_packet(ReceivedPacket(data, saturated=False, error=False), BLOCK_ID)
 
 
 def bad_settings() -> list:
@@ -106,7 +108,7 @@ async def compare_packets(dut, source_pause, sink_pause):
         if kind == "good":
             wanted = bench.send_one(samples, settings, gain, flags)
         else:
-            words = {"settings": lambda: rng.choice(bad_settings()), "bad gain": lambda: cfar_hop(settings, random_bad_gain(rng)).settings,
+            words = {"settings": lambda: rng.choice(bad_settings()), "bad gain": lambda: (random_bad_gain(rng).to_word(), *settings.to_words()),
                      "no settings": lambda: None, "empty": lambda: cfar_hop(settings).settings}[kind]()
             header = header_with(rng, BLOCK_ID, words)
             bench.send(StreamPacket(header, samples, flags))
@@ -159,12 +161,23 @@ async def every_sample_a_detection(dut):
     values = FULL_SCALE * 0.9 * np.exp(-np.arange(1500) / 100 + 1j * np.arange(1500))
     wanted = bench.send_one(to_stream(values), settings)
     assert len(wanted.samples) > 2 * 1200
+    bench.sinks[0].clear_pause_generator()  # else it sets pause in each clock
     for _ in range(12):
         bench.sinks[0].pause = True
         await ClockCycles(dut.i_clk, bench.rng.choice((1, 60, 400)))
         bench.sinks[0].pause = False
         await ClockCycles(dut.i_clk, bench.rng.choice((1, 30, 200)))
     await bench.expect(wanted)
+    # An output that stops from the start on, behind headers of any length, with detections from the first samples on.
+    # An assertion in cfar_core watches its FIFO, which gets up to 57 of 64 words here.
+    settings = Cfar(1.0, 1, 0, 0, 0, fewest_cells=1, distance=0)
+    for count in range(70, 140):
+        bench.sinks[0].pause = True
+        wanted = bench.send_one(to_stream(1000 * LSB * 1.05 ** np.arange(count)), settings)
+        assert len(wanted.samples) == 2 * count
+        await ClockCycles(dut.i_clk, 400)
+        bench.sinks[0].pause = False
+        await bench.expect(wanted)
     # And the next packet is not affected
     await bench.expect(bench.send_one(bench.random_signal(300), Cfar(4.0)))
 
@@ -219,6 +232,20 @@ async def level_and_phase(dut):
     assert abs(phase_error).max() < 0.001
 
 
+async def near_silence(dut):
+    """Rounding noise between zeros is no detection, although it is far above the mean. The mean counts as 0 dB."""
+    bench = await Bench(dut).start()
+    settings = Cfar(Cfar.alpha_for(1e-6, 32))  # 12.4 dB
+    for amplitude, count in ((1, 0), (3, 0), (5, 20)):
+        values = np.zeros(2000, np.int64)
+        values[50::100] = amplitude * LSB
+        samples = Stream(values, np.zeros(2000, np.int64))
+        header = header_with(bench.rng, BLOCK_ID, cfar_hop(settings).settings)
+        bench.send(StreamPacket(header, samples))
+        found = await bench.detections()
+        assert len(found) == count and found.num_samples == 2000
+
+
 async def grouping(dut):
     """Which of several crossings are sent, for a few cases by hand"""
     bench = await Bench(dut).start()
@@ -258,6 +285,25 @@ async def long_group(dut):
     for longest, positions in ((0, [61_000]), (60_000, [1000, 61_000, 121_000]), (60_001, [61_000, 121_000])):
         bench.send_one(samples, Cfar(100.0, distance=60_000, longest=longest))
         assert (await bench.detections()).samples.tolist() == positions, longest
+
+
+async def hours_of_samples(dut):
+    """Sample numbers and counts have 48 bits. The counters get a value in the middle of a packet as if hours had passed."""
+    bench = await Bench(dut).start()
+    counters = dut.dut.core.group_cells
+    values = np.full(3000, 100.0 + 0j)
+    values[500::500] = 10_000
+    for hours in (2 ** 18, 2 ** 32 - 1700, 2 ** 48 - 10_000):
+        bench.send_one(to_stream(values * LSB), Cfar(20.0))
+        while counters.position.value.to_unsigned() != 1200:
+            await FallingEdge(dut.i_clk)
+        counters.position.value = hours + 1200
+        counters.detections.value = hours + 2
+        frame = await bench.sinks[0].recv()
+        words = [int(word) & (1 << 48) - 1 for word in frame.tdata[-2 * 6:]]
+        assert words[0:4:2] == [500, 1000]
+        assert words[4:10:2] == [hours + 1500, hours + 2000, hours + 2500]
+        assert words[10:] == [hours + 5, hours + 3000]
 
 
 async def exact_limits(dut):
@@ -375,8 +421,10 @@ parameterize_test(largest_values, "largest_sums")
 parameterize_test(every_sample_a_detection, "dense_detections")
 parameterize_test(full_rate, "one_sample_per_clock")
 parameterize_test(level_and_phase, "exact_level_and_phase")
+parameterize_test(near_silence, "rounding_noise")
 parameterize_test(grouping, "grouping_by_hand")
 parameterize_test(long_group, "long_groups")
+parameterize_test(hours_of_samples, "large_counts")
 parameterize_test(exact_limits, "limits")
 parameterize_test(false_alarms, "false_alarm_rate")
 parameterize_test(reset_in_a_packet, "reset")

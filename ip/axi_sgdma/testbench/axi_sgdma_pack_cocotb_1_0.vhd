@@ -25,6 +25,7 @@ entity axi_sgdma_pack_cocotb_1_0 is
     s_axis_tvalid : in  std_logic;
     s_axis_tready : out std_logic;
     i_room        : in  std_logic;
+    i_flush       : in  std_logic;
     o_beat        : out std_logic_vector(127 downto 0);
     o_beat_valid  : out std_logic;
     o_burst_valid : out std_logic;
@@ -34,7 +35,10 @@ entity axi_sgdma_pack_cocotb_1_0 is
     o_start       : out std_logic;
     o_saturated   : out std_logic;
     o_error       : out std_logic;
-    o_empty       : out std_logic
+    o_flush       : out std_logic;
+    o_no_burst    : out std_logic;
+    o_empty       : out std_logic;
+    o_holding     : out std_logic
   );
 end entity;
 
@@ -51,6 +55,8 @@ begin
       i_discard      => '0',
       o_between      => open,
       o_empty        => o_empty,
+      o_holding      => o_holding,
+      i_flush        => i_flush,
       i_stream.data  => s_axis_tdata,
       i_stream.user  => s_axis_tuser,
       i_stream.last  => s_axis_tlast,
@@ -70,5 +76,7 @@ begin
   o_start     <= info.start;
   o_saturated <= info.saturated;
   o_error     <= info.error;
+  o_flush     <= info.flush;
+  o_no_burst  <= info.empty;
 
 end architecture;

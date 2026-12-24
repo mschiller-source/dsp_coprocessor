@@ -127,15 +127,15 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 
 | Block | What it is | Tests |
 | --- | --- | --- |
-| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 4, and those of `dsp_coproc_loopback` |
+| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 7, and those of `dsp_coproc_loopback` |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
-| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 20 |
-| [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 27 |
+| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 21 |
+| [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 38 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 11 |
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
 | [pkg_sine](ip/pkg_sine/docs/pkg_sine_1_0.md) | Sine and cosine for tables, the same in every simulator and in synthesis | in `pkt_fft` and `pkt_nco` |
-| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 18 |
+| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 20 |
 | [pkt_coeff_memory](ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |
 | [pkt_complex_mult](ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | Processing block: multiplies two streams | 7 |
 | [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 22 |

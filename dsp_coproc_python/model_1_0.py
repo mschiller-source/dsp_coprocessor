@@ -309,7 +309,7 @@ def cfar_crossings(samples: Stream, settings: Cfar, in_shift: int = 0) -> tuple:
         noise += total[end] - total[start]
         cells += end - start
     level = power_db(power)
-    noise_level = power_db(noise) - _DB_COUNT[cells]
+    noise_level = np.maximum(power_db(noise) - _DB_COUNT[cells], 0)  # else single steps between zeros stand out
     crossing = ((power > 0) & (cells >= settings.fewest) & (level - noise_level > 16 * settings.alpha_steps)
                 & (level >= 16 * settings.smallest_steps(in_shift)))
     return power, level, noise_level, crossing

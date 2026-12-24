@@ -69,9 +69,12 @@ The header of each packet says how its samples are in memory, with one format fo
 | 24+24, packed | I in 23:0, Q in 47:24 | 6 |
 | 32+32 | I in 31:0, Q in 63:32 | 8 |
 
+- **I and Q have a sign** (two's complement), and all is little endian. With s bits per sample, bit b of sample n is
+  bit (s\*n + b) mod 8 of byte (s\*n + b) / 8 behind the header.
 - **Packed** samples follow each other without unused bits, so one can start in the middle of a byte. The packet is filled up
-  with 0 to a multiple of 4 bytes. If software sends more than that behind the last sample, the DMA makes a word with the
-  error flag from it.
+  with 0 to a multiple of 4 bytes.
+- **The length of the packet decides how many samples there are,** so send exactly the samples, filled up to a multiple of 4 bytes.
+  More bytes become more samples. Only a rest of 32 bits or more that is not a whole sample gives a word with the error flag.
 - **On the way in** a value goes to the top of its 32 bits.
 - **On the way out** it is rounded, to even when it is in the middle, and saturated. Saturation sets the flag.
 - **Words that are not samples** (TUSER(0): the header, and results such as detections) keep all of their 64 bits, whatever the
@@ -103,6 +106,23 @@ The status is written only when all data is in memory. So software that sees "do
   its data.
 - **Without buffers** a packet to software waits. Nothing is lost, but the blocks on its route stay occupied.
 - **Rate:** more than 0.97 samples per clock for a long packet, with a memory latency of 280 ns in the simulation.
+
+## When software gets a buffer
+
+- **It is full,** or **the packet ends.**
+- **`max_wait` has passed.** This register of each channel to software is a time in clocks of 4 ns, and 0 switches it off. The time
+  counts from the oldest data that software does not have, or from the last buffer that was handed over. When it is over the channel
+  writes what it has to memory, and hands over the buffer as it is. "End of packet" is 0 in its status, and the packet goes on in
+  the next buffer. The channel raises an interrupt for it, also without the interrupt bit in the descriptor.
+
+`max_wait` is for results that come rarely, such as detections in a packet that lasts for hours. A fast stream fills its buffers
+sooner and is not affected. In the test of rare data with 5 us and a memory latency of 280 ns, software had it some 7 us after it was
+sent.
+
+- After a reset it is 0. `to_software` in `sgdma_1_0.py` sets it to 1 ms, or to its argument `max_wait`. `receive_part()` gives each buffer as it comes, and
+  `receive()` still waits for the whole packet.
+- With `send(..., end=False)` software can send a packet in parts too, as samples come in. Until its end the packet keeps the blocks
+  on its route, and packets of other channels to these blocks wait.
 
 ## Stopping a channel
 
@@ -152,8 +172,13 @@ and descriptors that are not allowed stop the channel in the same way. The statu
 - **The last beat of a packet is written whole.** Up to 12 bytes behind the end of a packet, inside its buffer, are
   overwritten.
 - Each packet to software takes a buffer of at least 256 bytes, however short it is.
-- **Results that come rarely stay in the DMA for long.** Data goes to memory in bursts of 256 bytes, and software gets a
-  buffer when it is full or the packet ends. There is no time limit.
+- **Less than 16 bytes of a packet with packed samples can stay behind when `max_wait` has passed,** until more of them come or the packet
+  ends. Memory is written in units of 32 bits, and a sample of 18+18 or 24+24 bits can end inside of one. Nothing stays behind in the
+  other two formats, and no detection in any format.
+- **A very short `max_wait` costs bandwidth.** Each buffer that is handed over takes one more write to memory, and one
+  descriptor.
+- **With `max_wait` a slow stream uses up buffers faster than its data fills them,** one each time it passes. So software may be late by about
+  the number of buffers times `max_wait`: 16 ms with the 16 buffers and 1 ms of the driver. After that the packet waits, and nothing is lost.
 - **There is one idle clock behind each packet to software.** It matters only for packets of a few words.
 - Interrupts are not gathered: each packet to software raises one, if it is enabled.
 - It has not run on a board yet.
@@ -161,8 +186,8 @@ and descriptors that are not allowed stop the channel in the same way. The statu
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,075 LUTs, 3,012 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes
-some 600 LUTs with its registers, and 2 block RAMs.
+3,214 LUTs, 3,641 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
+with its registers, some 800 LUTs from software or 1,300 to software.
 
 ## Test
 

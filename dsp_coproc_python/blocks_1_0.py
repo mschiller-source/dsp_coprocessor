@@ -167,12 +167,13 @@ class Cfar:
     # Samples with fewer averaging cells than this are not tested. None: one whole side is enough.
     fewest_cells: Optional[int] = None
     # Weaker samples are no detections, in dB of full scale at the input of the detector. A correlator fills up its
-    # last frame with zeros. Behind them there is only rounding noise, in which single steps stand out.
+    # last frame with zeros. Behind them there is only rounding noise, which is not like noise at all.
     smallest: float = -math.inf
     distance: int = 2               # 0: every crossing is a detection
     longest: int = 0                # a group ends after this many samples. 0: no limit
     # False: counts distance from the highest crossing of the group so far, not from the latest one. This can tell
-    # targets closer to each other apart, but a pulse that falls slowly can give more than one detection.
+    # targets closer to each other apart, but a pulse that falls slowly can give more than one detection, and a weak
+    # target just before a strong one is lost more easily than one behind it.
     chain: bool = True
 
     @staticmethod
@@ -180,8 +181,9 @@ class Cfar:
         """For this probability of a crossing per sample of noise, with this many averaging cells in all
 
         It is exact for white noise and with all averaging cells. Behind a filter or a correlator with a window
-        neighbours are similar, and there are more: 3 to 7 times as many with a Hamming window, for 1e-4 and 64 to 16
-        cells with 2 + 2 guard cells. There are also more at the ends of a packet, where fewer cells are averaged.
+        neighbours are similar, and there are more: for 1e-4, 2 + 2 guard cells and 64 to 16 averaging cells 2 to 5
+        times as many behind a correlator with a Hamming window for a pulse over 0.8 of the sample rate, and 3 to 7 times
+        for one over 0.4. There are also more at the ends of a packet, where fewer cells are averaged.
         """
         return cells * math.expm1(-math.log(false_alarms) / cells)
 

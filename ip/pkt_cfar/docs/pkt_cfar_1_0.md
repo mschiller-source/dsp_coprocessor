@@ -42,10 +42,12 @@ With p the power of a sample, and S the sum of the powers of the N averaging cel
 
 - **Crossing:** 10\*log10(p) - 10\*log10(S / N) > threshold, p is at least the smallest magnitude, and N at least `fewest_cells`.
 - **Averaging cells** are next to the guard cells, on both sides. At the ends of a packet only the cells inside it count.
-- **Threshold:** `Cfar.alpha_for(false_alarms, cells)` in `blocks_1_0.py` gives the factor for a rate of false alarms
-  in white noise. In the test 16 cells gave 0.1007 per sample for 0.1 wanted, and 64 cells 0.0099 for 0.01.
-- **Smallest magnitude:** where there is no signal at all, only rounding noise, single steps of 1 stand out. A correlator makes such
-  samples at the end, because it fills up its last frame with zeros. Set it some dB below the real noise.
+- **The mean** S / N counts as 0 dB if it is lower. Else each single step of rounding noise between zeros would be a crossing.
+- **Threshold:** for a rate of false alarms in white noise it is 10\*log10(alpha), with alpha = N (rate^(-1/N) - 1) and N averaging
+  cells in all. `Cfar.alpha_for(false_alarms, cells)` in `blocks_1_0.py` gives alpha. In the test 16 cells gave 0.1007 per
+  sample for 0.1 wanted, and 64 cells 0.0099 for 0.01.
+- **Smallest magnitude:** set it some dB below the real noise. Then there are no detections where there is only rounding noise. A
+  correlator makes such samples at the end, because it fills up its last frame with zeros.
 
 **Grouping.** A strong target is above the threshold in several samples. The crossings of one group give one detection, the highest one
 of them, and the first of equal ones.
@@ -55,13 +57,13 @@ of them, and the first of equal ones.
 | `distance` | A group ends when the gap to the next crossing is more than this many samples. 0 sends every crossing |
 | `longest` | A group also ends after this many samples. 0 means no limit |
 | `chain` = 1 | The gap counts from the latest crossing. This is the default: one detection for each run of crossings |
-| `chain` = 0 | The gap counts from the highest crossing of the group so far. Targets closer to each other stay apart, but a pulse that falls slowly gives a detection every `distance` + 1 samples |
+| `chain` = 0 | The gap counts from the highest crossing of the group so far. Targets closer to each other stay apart, but a pulse that falls slowly gives a detection every `distance` + 1 samples, and a weak target just before a strong one is lost more easily than one behind it |
 
 ![Detection of five echoes behind the correlator](../../../docs/detections.png)
 
 ## Settings
 
-`cfar_hop` in `blocks_1_0.py` makes these words. A packet with a value that is not possible, or with any other bit set, is refused.
+`cfar_hop` in `blocks_1_0.py` makes these words. A packet with a value that is not possible, or with any other bit of words 1 to 3 set, is refused.
 
 | Word | Bits | Field |
 | --- | --- | --- |
@@ -88,14 +90,19 @@ they are, whatever the format of samples in the header is.
 | | 55:48 | 0 | 0 |
 | | 63:56 | 1 | 2 |
 | 1 | 15:0 | Magnitude in 1/256 dB | Number of samples in this packet, bits 47:0 |
-| | 31:16 | Mean level of the averaging cells in 1/256 dB | |
-| | 63:32 | Phase in 2^-32 turns, with a sign. +180 degrees comes out as -180 | 63:48 are 0 |
+| | 31:16 | Mean level of the averaging cells in 1/256 dB, at least 0 | |
+| | 63:32 | Phase in 2^-32 turns, with a sign. Half a turn can come out on either side, as almost +180 or almost -180 degrees | 63:48 are 0 |
 
-- **0 dB** is an amplitude of 1 in the 27 bits that the detector sees. Full scale is 156.54 dB there.
+- **0 dB** is an amplitude of 1 in the 27 bits that the detector sees. Full scale is 156.54 dB there. So the level at the input, in dB of
+  full scale, is magnitude / 256 - 156.54 + 6.02 \* input shift. The same is true for the smallest magnitude.
 - **In C** a detection is `struct { uint64_t sample_and_kind; uint16_t magnitude, noise; int32_t phase; }`, little endian.
 - **In Python** `Detections.from_packet` in `detections_1_0.py` gives samples, dB of full scale and degrees. It checks the trailer.
-- **Time of a detection:** `Detections.seconds(...)`, with the blocks in front of the detector as arguments. `DownConverter` and
-  `Correlator` know which input sample belongs to a sample of theirs.
+  Look at its `error` too: if a block in front of the detector refuses the packet, there are no detections and the flag is set.
+  `DetectionReader` does the same for a long packet, while it is still coming in.
+- **When software gets them:** soon after `max_wait` of the DMA channel has passed. The Python driver sets it to 1 ms if it gets no other
+  time. After a reset it is 0, and then they come when the buffer is full or the packet ends. See [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#when-software-gets-a-buffer).
+- **Time of a detection:** `Detections.seconds(...)`, with what is in front of the detector on the route as argument. `Correlator` and
+  `DownConverter` know which input sample belongs to a sample of theirs.
 
 A packet can end in three ways:
 
@@ -147,26 +154,27 @@ an amplitude of 100 steps, 0.3 degree.
 
 ## Known issues
 
-- **Software can see rare detections late.** The DMA hands over a buffer when it is full or the packet ends. In a long
-  packet with few detections use small buffers, 256 bytes hold 16 records, or shorter packets that overlap. See
-  [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
 - **False alarms are only right for white noise and full windows.** Behind a filter or a correlator with a window neighbouring samples
-  are similar, and there are more. In the model, for a rate of 1e-4 behind a correlator with a Hamming window: 3 to 5 times as
-  many with 32 + 32 cells, and 7 to 21 times with 8 + 8, for 2 and 8 guard cells. The first and last samples of a packet have fewer
-  averaging cells, with the same effect: for 1e-6 with 16 + 16 cells both ends together give as many as 97 samples in the middle.
+  are similar, and there are more. Behind a correlator with a Hamming window, for a rate of 1e-4 and a pulse over 0.8 of the
+  sample rate: 2 times as many with 32 + 32 cells, and 5 times with 8 + 8. For a pulse over 0.4 of it: 3 to 5 times and 7 to 20 times,
+  for 2 and 8 guard cells. The first and last samples of a packet have fewer averaging cells, with the same effect: for 1e-6 with 16 + 16
+  cells and 2 + 2 guard cells the 36 samples at both ends give as many as 133 samples in the middle.
+- **Very weak noise is not like noise any more.** Its amplitude should be 4 steps or more, which is a mean level of 12 dB. Below that
+  the rate of false alarms is not what the threshold was set for. This also counts for steps from before: 16 bit samples in memory
+  have steps of 2048 here.
 - **Strong targets hide weaker ones in their averaging cells.** Two equal targets hide each other with fewer than 20 cells at a false alarm rate
   of 1e-6. Use more cells, or put them on one side only.
 - **Wide pulses hide themselves:** a pulse has to be narrower than the guard cells and the cell under test together, or only a little
   wider.
 - **Frames of an FFT are one long row of samples for it.** The averaging cells and groups near the edge of a frame reach into
   the next one.
-- **Two records can be in one DMA buffer only in part.** A buffer can end in the middle of a record if the header has an odd number of words.
-  Software that reads buffer by buffer has to join them, or make the header with `to_bytes(align=16)`.
+- **A DMA buffer can end in the middle of a record.** Software that reads buffer by buffer has to join the two halves, as `DetectionReader`
+  does.
 - **Only a DMA channel can follow it.** Other blocks take the records for a header, and end the packet with the error flag.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz: 2,631 LUTs, 4,163 registers, 4.5 block RAMs and 4 DSPs, with 0.89 ns to spare. The shell is a quarter of
+Routed for the KR260 part at 250 MHz: 2,631 LUTs, 4,162 registers, 4.5 block RAMs and 4 DSPs, with 1.11 ns to spare. The shell is a quarter of
 the LUTs, and another quarter is the CORDIC.
 
 ## Test

@@ -222,7 +222,8 @@ begin
         irq_pending_events_o        => irq_clear,
         irq_pending_wr_o            => irq_write,
         drop_count_count_i          => std_logic_vector(drop_count),
-        drop_reason_reason_i        => last_drop
+        drop_reason_reason_i        => last_drop,
+        unsigned(max_wait_o)        => control(k).max_wait
       );
     control(k).ring_base <= unsigned(ring_base(c_address_width-1 downto 5)) & "00000";
 

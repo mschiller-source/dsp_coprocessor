@@ -138,7 +138,7 @@ architecture rtl of cfar_core_1_0 is
 begin
 
   assert c_limit >= 8 report "the FIFO is too small for the latencies" severity failure;
-  assert c_cordic_phase_latency + 2 <= 40 report "cordic_phase_1_0 is too slow" severity failure;
+  assert c_cordic_phase_latency + 3 <= 40 report "cordic_phase_1_0 is too slow" severity failure;
 
   ------------------------------------------------------------------------------
   -- Cells

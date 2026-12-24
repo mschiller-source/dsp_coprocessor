@@ -38,7 +38,7 @@ architecture rtl of power_db_1_0 is
 
   constant c_scale         : real     := 2.0**c_db_fraction;
   constant c_m_width       : positive := 11;
-  constant c_table_width   : positive := 14;  -- the largest value is 12329
+  constant c_table_width   : positive := 14;  -- the largest value is 12328
 
   type t_table is array (0 to 2**c_m_width-1) of std_logic_vector(c_table_width-1 downto 0);
   type t_exponents is array (0 to 63) of unsigned(19 downto 0);

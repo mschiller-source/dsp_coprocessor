@@ -8,6 +8,7 @@ what each field means. docs/requirements.md explains it with an example.
 This module must work on the board as well as in a simulation, so it does not import cocotb.
 Time and frequency are encoded as in VITA 49.2; the packet as a whole is not VITA 49.2.
 """
+import operator
 from dataclasses import dataclass, field
 from enum import IntEnum
 from fractions import Fraction
@@ -72,6 +73,7 @@ def fixed_to_hz(value: int) -> float:
 
 def put_bits(name: str, value: int, low: int, width: int, signed: bool = False) -> int:
     """value in the bits low+width-1 to low of a word; an error if it does not fit"""
+    value = operator.index(value)  # numpy integers are too narrow for what follows
     lowest, highest = (-(1 << (width - 1)), (1 << (width - 1)) - 1) if signed else (0, (1 << width) - 1)
     if not lowest <= value <= highest:
         raise ValueError(f"{name}={value} is not in the range {lowest} to {highest}")
@@ -146,7 +148,8 @@ def connect_in_order(hops: list, two_outputs=()) -> list:
 class PacketHeader:
     hops: list = field(default_factory=list)
     memory_format: MemoryFormat = MemoryFormat.SC16                # samples from software
-    memory_format_out: Optional[MemoryFormat] = None               # samples to software. None: the same
+    # Samples to software. None: the same. This is decided here, so whoever changes memory_format later changes both.
+    memory_format_out: Optional[MemoryFormat] = None
     source_is_beam: bool = False
     source_id: int = 0
     tag: int = 0
@@ -252,6 +255,13 @@ class PacketHeader:
         With align=16 it gets an unused word at its end if needed, so that it can have a buffer of its own.
         """
         return b"".join(word.to_bytes(WORD_BYTES, "little") for word in self.to_words(align // WORD_BYTES))
+
+    @staticmethod
+    def length_of(data: bytes) -> Optional[int]:
+        """Bytes of the header at the start of data, or None if there is too little of it to tell"""
+        if len(data) < WORD_BYTES:
+            return None
+        return get_bits(int.from_bytes(data[:WORD_BYTES], "little"), 32, 16) * WORD_BYTES
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PacketHeader":

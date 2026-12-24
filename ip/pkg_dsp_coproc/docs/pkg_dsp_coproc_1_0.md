@@ -28,7 +28,7 @@ The stream, `t_stream`. Its ready is a signal of its own, because it goes the ot
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `data` | `t_word`, 64 bits | A header word, or a sample with 32 bit I and Q |
+| `data` | `t_word`, 64 bits | A header word, a sample with 32 bit I and Q, or a result of another kind |
 | `user(0)` | bit | The word is not a sample: it belongs to the header, or is a result of another kind, such as a detection. All of its 64 bits go to memory, whatever the format of samples is |
 | `user(1)` | bit | With `last`: a block saturated somewhere in this packet |
 | `user(2)` | bit | With `last`: a block found an error in this packet |
