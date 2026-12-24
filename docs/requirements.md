@@ -411,9 +411,14 @@ flowchart LR
   coefficient set.
 
 The satellites are 14 to 17 dB above the noise after one period of the code. The simulated design finds PRN 12, 32, 11 and 31 in 5 ms of the
-recording, and nothing for PRN 3, which is not in it. Each run is bit for bit as in the Python model. The model finds all 1000 periods of
-PRN 12 in the whole second, and 23 changes of sign in its data, all of them a multiple of 20 periods apart. The test `gps_one_second` does the
-same with the simulated design. It takes hours, so it only runs with `run.py --long`. The code for it is in `dsp_coproc_python/gps_1_0.py`.
+recording, and nothing for PRN 3, which is not in it. Each run is bit for bit as in the Python model. The code for it is in
+`dsp_coproc_python/gps_1_0.py`.
+
+The test `gps_one_second` sends the whole second through the simulated design. It takes about five hours, so it only runs with `run.py --long`.
+It finds all 1000 periods of PRN 12, on average 17.4 dB above the noise. Its data changes sign 23 times, always a multiple of 20 periods
+apart. In 50 ms of the recording it also finds every whole period of PRN 32, 11 and 31.
+
+![A GPS satellite found by the simulated design](gps.png)
 
 ## 11. Software and operating system
 

@@ -44,7 +44,7 @@ def draw(files: list, output: Path) -> None:
     axes.set_ylim(max(level) - 45, max(level) + 4)
 
     axes = figure.add_subplot(grid[1, 1])
-    prepare(axes, "One code from close up", "The peak is 2 chips wide at its foot, as the code has to have it", "", "Chips from the peak")
+    prepare(axes, "One code from close up", "The peak is 2 chips wide at its foot, as it should be", "", "Chips from the peak")
     number = int(np.argmax(np.where(inside, over, 0)))
     near = np.arange(-24, 25)
     axes.plot(near / 4, level[samples[number] + near], "-o", color=BLUE, linewidth=1.2, markersize=3.5, markeredgewidth=0)
