@@ -28,9 +28,9 @@ on:
         type: boolean
         default: false
 
-# A newer push to the same branch or pull request ends the run that is still going
+# A newer push to the same branch or pull request ends the run that is still going. Runs started by hand go on.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:

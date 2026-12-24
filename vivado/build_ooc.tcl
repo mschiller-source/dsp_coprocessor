@@ -22,9 +22,9 @@ proc step {name args} {
 }
 
 set_param general.maxThreads $threads
-# A generic that the block does not have, which is only a warning otherwise
-set_msg_config -id {Synth 8-3819} -new_severity ERROR
 create_project -in_memory -part $part
+# A generic that the block does not have, which is only a warning otherwise. Such rules belong to the project.
+set_msg_config -id {Synth 8-3819} -new_severity ERROR
 
 set handle [open $source_list]
 set sources [split [string trim [read $handle]] \n]
@@ -48,9 +48,5 @@ report_route_status -file route_status.rpt
 report_drc -file drc.rpt
 report_methodology -file methodology.rpt
 
-# Last, so that it also stands for "the build came to its end"
-set handle [open messages.txt w]
-puts $handle "errors [get_msg_config -severity ERROR -count]"
-puts $handle "critical_warnings [get_msg_config -severity {CRITICAL WARNING} -count]"
-puts $handle "warnings [get_msg_config -severity WARNING -count]"
-close $handle
+# The build came to its end. Vivado's own count of messages is no use: it starts again with every step.
+close [open finished.txt w]

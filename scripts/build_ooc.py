@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 from dsp_coproc_python.compile_dsp_coproc import SOURCES  # noqa: E402
 
 PART = "xck26-sfvc784-2LV-c"  # the one on the KR260
-RESULTS = ("*.rpt", "*.dcp", "messages.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
+RESULTS = ("*.rpt", "*.dcp", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
 STEPS = ("synth_design", "opt_design", "place_design", "phys_opt_design", "route_design")
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
 # What check_timing may find: these two are about ports, which ooc.xdc constrains in another way
@@ -45,7 +45,7 @@ def run_vivado(top: str, generics: list, threads: int, output: Path) -> bool:
         for line in vivado.stdout:
             if PROGRESS.match(line):
                 print(line.rstrip()[:300], flush=True)
-    return vivado.returncode == 0 and (output / "messages.txt").exists()
+    return vivado.returncode == 0 and (output / "finished.txt").exists()
 
 
 def table_rows(text: str) -> list:
@@ -88,9 +88,8 @@ def check(output: Path) -> dict:
         result[name] = [f"{report}: {row[1].lower()} {row[0]}, {row[2]}, {row[3]} times"
                         for row in table_rows((output / report).read_text())
                         if len(row) == 4 and row[1] in ("Error", "Critical Warning")]
-    messages = (line.split() for line in (output / "messages.txt").read_text().splitlines())
-    result["messages"] = [f"{count} {name.replace('_', ' ')} in vivado.log" for name, count in messages
-                          if int(count) and name != "warnings"]
+    log = (output / "vivado.log").read_text(errors="replace")
+    result["messages"] = re.findall(r"^(?:ERROR|CRITICAL WARNING): .*", log, re.MULTILINE)
     latches = used(output)["Register as Latch"][0]
     result["latches"] = [f"{latches:g} latches"] if latches else []
     return result
