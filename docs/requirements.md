@@ -41,6 +41,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D26 | FIR size | Decimation by 1 to 16. A generic sets the number of DSPs, by default 32 for I and 32 for Q. With their pre-adders these are 64 taps without decimation, and that many more for each step of it: 1024 at 16 |
 | D27 | FIR gain | I and Q have a gain each |
 | D28 | Samples in memory | 16+16, 18+18, 24+24 or 32+32 bits, the middle two packed without unused bits. Each packet chooses, for each direction. Detections are not samples and keep their 64 bits |
+| D29 | CFAR | Compares the power of a sample with the mean of up to 256 averaging cells before and 256 after it, behind up to 8 guard cells on each side. The header sets these numbers, the threshold, a smallest magnitude, and how neighbouring crossings are grouped into one detection. A detection is 16 bytes: sample number, magnitude and noise in 1/256 dB, phase to 0.001 degree. A trailer with their number ends every packet |
 
 ## 3. Overview (proposed)
 
@@ -56,13 +57,14 @@ processor; there is no ADC. The first application is a frequency domain correlat
 ```
 
 Every block takes its input from the router and gives its outputs back to it; `═══►` marks the blocks
-with two outputs. The two routes planned first:
+with two outputs. Some routes:
 
 ```
 Correlator:      DMA in ─► FFT ─► coefficient ═╤═► multiplier ─► IFFT ─► DMA out
                                   memory       ╘═►
 Down converter:  DMA in ─► NCO ═╤═► multiplier ─► decimating FIR ─► DMA out
                                 ╘═►
+Detector:        the correlator up to its IFFT ─► CFAR ─► DMA out
 ```
 
 - The number of DMA channels in each direction is a generic: built as 2 in and 1 out, designed for
@@ -237,7 +239,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_nco](../ip/pkt_nco/docs/pkt_nco_1_0.md) | down converter | 48-bit phase step and starting phase, programmable dither, 18+18 bits, spurs at least 80 dB down and preferably 100 dB. Every packet starts at the phase in its header |
 | [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
 | Arbitrary resampler | later | Sizes to be agreed |
-| CFAR detector | later | Detections as a packet to a DMA channel |
+| [pkt_cfar](../ip/pkt_cfar/docs/pkt_cfar_1_0.md) | detector | CFAR detector, D29. Detections go as a packet to a DMA channel |
 
 All of them come together in [dsp_coproc](../ip/dsp_coproc/docs/dsp_coproc_1_0.md). The numbers that packet headers use for the blocks, and the
 registers, stay where they are when a DMA channel or a block is added:
@@ -250,6 +252,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 10, 11 | FFT | none |
 | 12 | NCO | none |
 | 13 | FIR | [0x2000](../ip/pkt_fir/docs/pkt_fir_regs_1_0.md) |
+| 14 | CFAR | none |
 
 ## 9. The correlator
 
@@ -279,11 +282,17 @@ The echoes differ from the theory because of the noise at the peak itself. All F
 nothing can overflow, and the gain at the end makes up for it. `run.py` draws this plot after the
 tests, also in CI. The driver for it is `dsp_coproc_python/correlator_1_0.py`.
 
+With the [CFAR detector](../ip/pkt_cfar/docs/pkt_cfar_1_0.md) at the end of the route only a list of echoes comes back. In the simulation
+five echoes, 3 to 20 dB below the noise, give five detections at the right samples, and no false one. These are
+312 bytes for 81,940 bytes of samples:
+
+![Echoes found by the simulated design](detections.png)
+
 What exists has been routed for the KR260 part, without the processor block, at 250 MHz:
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| DMA and router, 2 + 1 channels from + to software | 2,968 (2.5 %) | 6 | | | 0.53 ns |
+| DMA and router, 2 + 1 channels from + to software | 3,811 (3.3 %) | 6 | | | 0.52 ns |
 | DMA and router, 8 + 8 channels, the most there can be | 15,345 (13 %) | 32 | | | 0.22 ns |
 | `dsp_coproc`: 2 + 1 channels, coefficient memory and multiplier | 6,080 (5.2 %) | 6 | 4 | 8 | 0.46 ns |
 | `pkt_fft`: one FFT of up to 8192 points | 8,632 (7.4 %) | 9 | 9 | 26 | 0.57 ns |
@@ -291,6 +300,7 @@ What exists has been routed for the KR260 part, without the processor block, at 
 | `pkt_nco` | 1,250 (1.1 %) | 0.5 | | 5 | 0.90 ns |
 | `dsp_coproc`: the same and the NCO | 25,850 (22 %) | 24.5 | 22 | 65 | 0.41 ns |
 | `pkt_fir`: 32 DSPs each for I and Q | 3,354 (2.9 %) | 8 | | 66 | 0.45 ns |
+| `pkt_cfar` | 2,631 (2.2 %) | 4.5 | | 4 | 0.89 ns |
 | `dsp_coproc`: the same and the FIR | 29,433 (25 %) | 32.5 | 22 | 131 | 0.28 ns |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
@@ -369,11 +379,11 @@ driver for it is `dsp_coproc_python/down_converter_1_0.py`.
 5. **Correlator** from end to end against a numpy model. *Done in simulation, with
    a reference of 4096 samples and frames of 8192.*
 6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
-7. **Down converter**: NCO and decimating FIR. *Done in simulation.* Then the resampler and CFAR.
+7. **Down converter**: NCO and decimating FIR. *Done in simulation.*
+8. **CFAR detector**. *Done in simulation.* Then the resampler.
 
 ## 15. Still to be decided
 
 | When | What |
 | --- | --- |
 | Before the resampler | Range of ratios, quality |
-| Before the CFAR | Averaging types, window sizes, content of a detection |

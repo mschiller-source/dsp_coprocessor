@@ -80,6 +80,7 @@ Settings word 0 of every block with this shell:
 | `g_second_width` | `positive` | `c_coefficient_width` | The same for the second input |
 | `g_result_width` | `positive` | `c_data_width` | Bits of I and of Q of a result |
 | `g_result_headroom` | `natural` | `0` | Bits at the top of a result that are above full scale, for a core whose results can be larger than its inputs |
+| `g_word_results` | `boolean` | `false` | The results are words from `i_word` and not samples, such as detections. They go out as they are, without output gain, with TUSER(0) set |
 
 ## Inputs and outputs
 
@@ -112,6 +113,7 @@ Settings word 0 of every block with this shell:
 | `i_last` | in | `std_logic` | From the core: it is the last one of the packet |
 | `i_result_i` | in | `signed(g_result_width-1 downto 0)` | From the core: result, I |
 | `i_result_q` | in | `signed(g_result_width-1 downto 0)` | From the core: result, Q |
+| `i_word` | in | `t_word` | From the core: result, instead of the two above. Only for `g_word_results` |
 | `i_saturated` | in | `std_logic` | From the core: this result is saturated |
 | `i_error` | in | `std_logic` | From the core, with `i_last`: something is wrong with the packet |
 
@@ -123,7 +125,8 @@ Settings word 0 of every block with this shell:
 - The flags come with the last word. The samples before it have left by then.
 - The header of the second input is thrown away. If two packets meet in a block, only the settings in the first
   one count.
-- `g_buffered` and `g_two_outputs` cannot be used together.
+- `g_buffered` and `g_two_outputs` cannot be used together, and neither can `g_word_results` and `g_two_outputs`.
+- With `g_word_results` the output gain and shift in the gain word have no effect, but values that are not allowed are still refused.
 
 ## Test
 

@@ -4,11 +4,13 @@
 
 A stream is two numpy arrays of int64, I and Q, with the 32 bits that the blocks pass to each other.
 """
+import math
 from typing import NamedTuple
 
 import numpy as np
 
-from dsp_coproc_python.blocks_1_0 import TURN, Fft, Nco
+from dsp_coproc_python.blocks_1_0 import TURN, Cfar, Fft, Nco
+from dsp_coproc_python.detections_1_0 import KIND_DETECTION, KIND_SHIFT, KIND_TRAILER, RECORD
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain, MemoryFormat
 from dsp_coproc_python.samples_1_0 import pack, unpack
 
@@ -237,3 +239,110 @@ def fir(samples: Stream, half, decimation: int, shift: int, gain_i: Gain, gain_q
         parts.append(part)
         saturated = saturated or saturated_in or saturated_sum or saturated_out
     return Stream(*parts, saturated)
+
+
+# 10 * log10 in steps of 1/4096 dB, from tables as in ip/power_db: of 2**e, of 1 + (m + 1/2) / 2048, and of n
+_DB_EXPONENT = np.array([round(e * 40960 * math.log10(2)) for e in range(64)], dtype=np.int64)
+_DB_FRACTION = np.array([round(40960 * math.log10(1 + (m + 0.5) / 2048)) for m in range(2048)], dtype=np.int64)
+_DB_COUNT = np.array([0] + [round(40960 * math.log10(n)) for n in range(1, 513)], dtype=np.int64)
+
+
+def power_db(values) -> np.ndarray:
+    """10 * log10 of numbers with up to 64 bits, in 1/4096 dB. 0 for 0."""
+    values = np.asarray(values, dtype=np.uint64)
+    exponent = np.zeros(values.shape, dtype=np.uint64)
+    for step in (32, 16, 8, 4, 2, 1):
+        exponent += np.where(values >> exponent >= np.uint64(1 << step), np.uint64(step), np.uint64(0))
+    fraction = (values << (np.uint64(63) - exponent)) >> np.uint64(52) & np.uint64(2047)
+    return np.where(values == 0, 0, _DB_EXPONENT[exponent.astype(int)] + _DB_FRACTION[fraction.astype(int)])
+
+
+_CORDIC_STEPS = 18          # k = 0 to 17, turns by atan(2**-k)
+_CORDIC_X_STEPS = 7         # the first ones, which change x
+_CORDIC_IN_BITS = 21        # of I and Q that are used, without the sign
+_CORDIC_PHASE_BITS = 22     # of a full turn that are used
+_CORDIC_TABLE_STEPS = 6     # directions that are the address of a table
+
+_CORDIC_ANGLES = np.array([[round(sum(math.atan(2.0**-(first + k)) * (-1 if n >> k & 1 else 1) for k in range(_CORDIC_TABLE_STEPS))
+                          / (2 * math.pi) * 2**_CORDIC_PHASE_BITS) for n in range(2**_CORDIC_TABLE_STEPS)]
+                   for first in range(0, _CORDIC_STEPS, _CORDIC_TABLE_STEPS)], dtype=np.int64)
+
+
+def cordic_phase(i, q) -> np.ndarray:
+    """Phase of i + jq as a signed 32 bit fraction of a turn. i and q are integers of up to 32 bits."""
+    i, q = np.broadcast_arrays(np.asarray(i, dtype=np.int64), np.asarray(q, dtype=np.int64))
+    # Up together, until the larger one has no more than its sign in front of its leading bit
+    larger = np.maximum(i ^ (i >> 63), q ^ (q >> 63))       # -1 needs no more bits than 0
+    bits = np.frexp(larger.astype(np.float64))[1].astype(np.int64)
+    x = (i << (32 - bits)) >> (32 - _CORDIC_IN_BITS)
+    y = (q << (32 - bits)) >> (32 - _CORDIC_IN_BITS)
+
+    address = np.zeros(i.shape, dtype=np.int64)
+    for k in range(_CORDIC_STEPS):
+        negative = (x < 0) != (y < 0)
+        address |= negative.astype(np.int64) << k
+        if k < _CORDIC_STEPS - 1:
+            half = (1 << k) >> 1
+            sign = np.where(negative, -1, 1)
+            x, y = (x + sign * ((y + half) >> k) if k < _CORDIC_X_STEPS else x), y - sign * ((x + half) >> k)
+
+    phase = np.where(x < 0, 1 << (_CORDIC_PHASE_BITS - 1), 0)
+    for n, table in enumerate(_CORDIC_ANGLES):
+        phase = phase + table[(address >> (n * _CORDIC_TABLE_STEPS)) & (2**_CORDIC_TABLE_STEPS - 1)]
+    phase = np.where((i == 0) & (q == 0), 0, phase) << (32 - _CORDIC_PHASE_BITS)
+    return ((phase + 2**31) & (2**32 - 1)) - 2**31
+
+
+def cfar_crossings(samples: Stream, settings: Cfar, in_shift: int = 0) -> tuple:
+    """For each sample: (its power, its level, the level of the noise around it, whether it is a crossing), levels in 1/4096 dB"""
+    samples = _shift_in(samples, in_shift, DATA_WIDTH)
+    power = samples.i ** 2 + samples.q ** 2
+    count = len(power)
+    # Modulo 2**64, which is enough for the difference of two of them
+    total = np.concatenate([np.zeros(1, np.uint64), np.cumsum(power.astype(np.uint64), dtype=np.uint64)])
+    position = np.arange(count)
+    noise = np.zeros(count, np.uint64)
+    cells = np.zeros(count, np.int64)
+    for first, length in ((position - settings.guard_before - settings.cells_before, settings.cells_before),
+                          (position + settings.guard_after + 1, settings.cells_after)):
+        start, end = np.clip(first, 0, count), np.clip(first + length, 0, count)
+        noise += total[end] - total[start]
+        cells += end - start
+    level = power_db(power)
+    noise_level = power_db(noise) - _DB_COUNT[cells]
+    crossing = ((power > 0) & (cells >= settings.fewest) & (level - noise_level > 16 * settings.alpha_steps)
+                & (level >= 16 * settings.smallest_steps(in_shift)))
+    return power, level, noise_level, crossing
+
+
+def cfar_groups(power, crossing, settings: Cfar) -> list:
+    """The positions of the crossings that are sent"""
+    sent = []
+    best = first = latest = None
+    for at in np.flatnonzero(crossing).tolist():
+        if best is not None:
+            if (at - (latest if settings.chain else best) > settings.distance
+                    or settings.longest and at - first >= settings.longest):
+                sent.append(best)
+                best = None
+        if best is None:
+            best = first = at
+        elif power[at] > power[best]:
+            best = at
+        latest = at
+    return sent if best is None else sent + [best]
+
+
+def cfar(samples: Stream, settings: Cfar, gain: Gain) -> Stream:
+    """The words behind the header, bits 31:0 in i and 63:32 in q"""
+    narrow = _shift_in(samples, gain.in_shift, DATA_WIDTH)
+    power, level, noise_level, crossing = cfar_crossings(samples, settings, gain.in_shift)
+    sent = np.array(cfar_groups(power, crossing, settings), dtype=np.int64)
+    records = np.zeros(len(sent) + 1, RECORD)
+    records["sample"][:-1] = sent | KIND_DETECTION << KIND_SHIFT
+    records["magnitude"][:-1] = (level[sent] + 8) >> 4
+    records["noise"][:-1] = np.maximum(noise_level[sent] + 8, 0) >> 4
+    records["phase"][:-1] = cordic_phase(narrow.i[sent], narrow.q[sent])
+    trailer = np.array([len(sent) | KIND_TRAILER << KIND_SHIFT, len(samples)], "<u8")
+    words = Stream.from_sc32(records[:-1].tobytes() + trailer.tobytes())
+    return Stream(words.i, words.q, narrow.saturated)

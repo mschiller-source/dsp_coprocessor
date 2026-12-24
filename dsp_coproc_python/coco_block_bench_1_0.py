@@ -14,26 +14,27 @@ from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, random_header, random_p
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Gain
 
-HEADER, SATURATED, ERROR = 1, 2, 4  # TUSER
+NO_SAMPLE, SATURATED, ERROR = 1, 2, 4  # TUSER
 
 
 @dataclass
 class StreamPacket:
-    """A packet between blocks. flags is TUSER of the last word, in addition to HEADER if it is one."""
+    """A packet between blocks. flags is TUSER of the last word, in addition to NO_SAMPLE."""
     header: list    # words
     samples: Stream
     flags: int = 0
+    detections: bool = False  # the words behind the header are not samples
 
     def frame(self) -> AxiStreamFrame:
         words = self.header + pack(self.samples)
-        user = [HEADER] * len(self.header) + [0] * len(self.samples)
+        user = [NO_SAMPLE] * len(self.header) + [NO_SAMPLE * self.detections] * len(self.samples)
         user[-1] |= self.flags
         return AxiStreamFrame(words, tuser=user)
 
     @classmethod
-    def failed(cls, header: list) -> "StreamPacket":
+    def failed(cls, header: list, detections=False) -> "StreamPacket":
         """What a block makes of a packet it cannot process"""
-        return cls(header, Stream(np.zeros(1, np.int64), np.zeros(1, np.int64)), ERROR)
+        return cls(header, Stream(np.zeros(1, np.int64), np.zeros(1, np.int64)), ERROR, detections)
 
 
 def pack(stream: Stream) -> list:
@@ -124,7 +125,9 @@ class BlockBench:
                 assert got == want, (f"{name} {output}: word {at - len(packet.header)} after the header of "
                                      f"{len(packet.samples)} is {got:#018x}, not {want:#018x}")
             assert len(data) == len(wanted.tdata), f"{name} {output}: {len(data)} words, not {len(wanted.tdata)}"
-            assert list(frame.tuser) == wanted.tuser, f"{name} {output}: flags {frame.tuser[-1]}, not {wanted.tuser[-1]}"
+            # cocotbext-axi gives a single number if all words have the same
+            user = [frame.tuser] * len(data) if isinstance(frame.tuser, int) else list(frame.tuser)
+            assert user == wanted.tuser, f"{name} {output}: flags {user[-1]}, not {wanted.tuser[-1]}"
 
     async def expect_two_at_full_rate(self, *packets) -> None:
         """expect, for the only packet: a sample in every clock on both outputs, and the two never far apart"""

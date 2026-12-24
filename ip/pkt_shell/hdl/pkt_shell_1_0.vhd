@@ -55,7 +55,9 @@ entity pkt_shell_1_0 is
     g_result_width    : positive := c_data_width;
     -- Bits at the top of the result that are above full scale of the output, for cores whose
     -- result can be larger than their input
-    g_result_headroom : natural  := 0
+    g_result_headroom : natural  := 0;
+    -- The results are words that are not samples, from i_word. They go out as they are, without gain.
+    g_word_results    : boolean  := false
   );
   port (
     i_clk             : in  std_logic;
@@ -89,8 +91,9 @@ entity pkt_shell_1_0 is
     -- From the core
     i_valid           : in  std_logic;
     i_last            : in  std_logic;
-    i_result_i        : in  signed(g_result_width-1 downto 0);
-    i_result_q        : in  signed(g_result_width-1 downto 0);
+    i_result_i        : in  signed(g_result_width-1 downto 0) := (others => '0');
+    i_result_q        : in  signed(g_result_width-1 downto 0) := (others => '0');
+    i_word            : in  t_word := (others => '0');  -- for g_word_results
     i_saturated       : in  std_logic := '0';  -- with i_valid
     i_error           : in  std_logic := '0'   -- with i_last: the packet gets the error flag
   );
@@ -102,7 +105,14 @@ architecture rtl of pkt_shell_1_0 is
   signal state             : t_state := s_header;
 
   constant c_fifo_log2     : positive := 6;
-  constant c_result_delay  : positive := c_gain_latency + c_shift_round_latency;
+  function f_result_delay return positive is
+  begin
+    if g_word_results then
+      return 1;
+    end if;
+    return c_gain_latency + c_shift_round_latency;
+  end function;
+  constant c_result_delay  : positive := f_result_delay;
   -- Results that can still come when no more samples are let in, and a few clocks to notice
   constant c_margin        : positive := c_shift_round_latency + g_core_latency + c_result_delay + 6;
   -- An output that is only a copy of the input has nothing on its way. Its FIFO holds the samples
@@ -164,6 +174,7 @@ architecture rtl of pkt_shell_1_0 is
   signal product           : t_products;
   signal scaled            : t_words;
   signal out_saturated     : std_logic_vector(0 to 1);
+  signal word              : t_word;
   signal result_valid      : std_logic_vector(1 to c_result_delay) := (others => '0');
   signal result_last       : std_logic_vector(1 to c_result_delay);
 
@@ -187,6 +198,7 @@ architecture rtl of pkt_shell_1_0 is
 begin
 
   assert not (g_buffered and g_two_outputs) report "g_two_outputs needs results at once" severity failure;
+  assert not (g_word_results and g_two_outputs) report "g_word_results is for one output" severity failure;
   assert c_margin < 2**c_fifo_log2 - 4 report "g_core_latency is too large" severity failure;
   assert g_settings_words >= 2 or not g_separate_gains report "Q has no gain word" severity failure;
 
@@ -400,6 +412,8 @@ begin
       result_valid <= i_valid & result_valid(1 to c_result_delay-1);
       result_last  <= i_last & result_last(1 to c_result_delay-1);
 
+      word         <= i_word;
+
       -- One DSP48E2 each, with all of its registers
       result           <= (i_result_i, i_result_q);
       gain_register    <= out_gain;
@@ -427,12 +441,17 @@ begin
   end process;
 
   gen_scale : for k in 0 to 1 generate
-    -- out_gain has 16 bits behind the point, and the stream 32 - g_result_width more bits than the result
-    scale : entity dsp_coproc.shift_round_1_0
-      generic map (g_in_width => g_result_width + 18, g_out_width => 32,
-                   g_base_shift => 16 - (32 - g_result_width) - g_result_headroom)
-      port map (i_clk => i_clk, i_shift => out_shift(k), i_data => product(k),
-                o_data => scaled(k), o_saturated => out_saturated(k));
+    gen_gain : if not g_word_results generate
+      -- out_gain has 16 bits behind the point, and the stream 32 - g_result_width more bits than the result
+      scale : entity dsp_coproc.shift_round_1_0
+        generic map (g_in_width => g_result_width + 18, g_out_width => 32,
+                     g_base_shift => 16 - (32 - g_result_width) - g_result_headroom)
+        port map (i_clk => i_clk, i_shift => out_shift(k), i_data => product(k),
+                  o_data => scaled(k), o_saturated => out_saturated(k));
+    else generate
+      scaled(k)        <= signed(word(32*k + 31 downto 32*k));
+      out_saturated(k) <= '0';
+    end generate;
   end generate;
 
   ------------------------------------------------------------------------------
@@ -452,6 +471,7 @@ begin
     end if;
 
     computed       <= c_stream_idle;
+    computed.user(c_tuser_header) <= '1' when g_word_results else '0';
     if state = s_error then
       computed.valid               <= room;
       computed.last                <= '1';

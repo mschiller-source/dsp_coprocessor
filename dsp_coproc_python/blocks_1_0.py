@@ -7,6 +7,7 @@
     hops = route(coeff_memory_hop(0, 8192), complex_mult_hop(), to_software_hop(0))
     channel.send(PacketHeader(hops=hops).to_bytes() + samples)
 """
+import math
 import operator
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -24,6 +25,7 @@ FFT_0 = 10
 FFT_1 = 11
 NCO = 12
 FIR = 13
+CFAR = 14
 TWO_OUTPUTS = (COEFF_MEMORY, NCO)
 
 COEFF_MEMORY_WINDOW = 0x1000
@@ -139,6 +141,89 @@ def fir_hop(coeff_set: int, gain_i: Gain = Gain(), gain_q: Optional[Gain] = None
     """The coefficients and the decimation are those that the set was loaded with. gain_q None: as for I."""
     return Hop(block_id, settings=(gain_i.to_word(), (gain_i if gain_q is None else gain_q).to_word(),
                                    put_bits("coeff_set", coeff_set, 0, 16)))
+
+
+# The CFAR detector sees the upper 27 bits of a sample. Its levels are relative to an amplitude of 1 there.
+CFAR_FULL_SCALE_DB = 20 * math.log10(1 << 26)
+CFAR_SHIFT_DB = 20 * math.log10(2)  # for each step of the input shift
+
+
+@dataclass
+class Cfar:
+    """What the CFAR detector looks for in a packet
+
+    A sample is a crossing if its power is more than alpha times the mean power of the averaging cells: the
+    given numbers of samples before (earlier) and after it, without the guard cells next to it. At the ends of
+    a packet only the cells that exist are averaged.
+
+    Crossings close to each other are one group, and only the highest one of a group is a detection. A group
+    ends when there is no crossing for more than distance samples.
+    """
+    alpha: float                    # see alpha_for
+    cells_before: int = 16          # 0 to 256
+    cells_after: int = 16
+    guard_before: int = 2           # 0 to 8
+    guard_after: int = 2
+    # Samples with fewer averaging cells than this are not tested. None: one whole side is enough.
+    fewest_cells: Optional[int] = None
+    # Weaker samples are no detections, in dB of full scale at the input of the detector. A correlator fills up its
+    # last frame with zeros. Behind them there is only rounding noise, in which single steps stand out.
+    smallest: float = -math.inf
+    distance: int = 2               # 0: every crossing is a detection
+    longest: int = 0                # a group ends after this many samples. 0: no limit
+    # False: counts distance from the highest crossing of the group so far, not from the latest one. This can tell
+    # targets closer to each other apart, but a pulse that falls slowly can give more than one detection.
+    chain: bool = True
+
+    @staticmethod
+    def alpha_for(false_alarms: float, cells: int) -> float:
+        """For this probability of a crossing per sample of noise, with this many averaging cells in all
+
+        It is exact for white noise and with all averaging cells. Behind a filter or a correlator with a window
+        neighbours are similar, and there are more: 3 to 7 times as many with a Hamming window, for 1e-4 and 64 to 16
+        cells with 2 + 2 guard cells. There are also more at the ends of a packet, where fewer cells are averaged.
+        """
+        return cells * math.expm1(-math.log(false_alarms) / cells)
+
+    @property
+    def alpha_steps(self) -> int:
+        """alpha as the hardware gets it, in 1/256 dB"""
+        return round(2560 * math.log10(self.alpha))
+
+    @property
+    def fewest(self) -> int:
+        """Averaging cells that a sample must have to be tested"""
+        if self.fewest_cells is None:
+            return min(self.cells_before or self.cells_after, self.cells_after or self.cells_before)
+        return self.fewest_cells
+
+    def smallest_steps(self, in_shift: int = 0) -> int:
+        """smallest as the hardware gets it, in 1/256 dB above an amplitude of 1 in the 27 bits of the detector"""
+        return max(0, round(256 * (max(self.smallest, -1000) + CFAR_FULL_SCALE_DB - in_shift * CFAR_SHIFT_DB)))
+
+    def to_words(self, in_shift: int = 0) -> tuple:
+        cells = self.cells_before + self.cells_after
+        for name, value, limit in (("cells_before", self.cells_before, 256), ("cells_after", self.cells_after, 256),
+                                   ("guard_before", self.guard_before, 8), ("guard_after", self.guard_after, 8)):
+            if not 0 <= value <= limit:
+                raise ValueError(f"{name} is 0 to {limit}, not {value}")
+        if not 1 <= self.fewest <= cells:
+            raise ValueError(f"a test needs 1 to {cells} averaging cells, not {self.fewest}")
+        return (put_bits("cells_before", self.cells_before, 0, 16)
+                | put_bits("cells_after", self.cells_after, 16, 16)
+                | put_bits("guard_before", self.guard_before, 32, 8)
+                | put_bits("guard_after", self.guard_after, 40, 8)
+                | put_bits("fewest_cells", self.fewest, 48, 16),
+                put_bits("alpha in 1/256 dB", self.alpha_steps, 0, 16)
+                | put_bits("smallest in 1/256 dB", self.smallest_steps(in_shift), 16, 16),
+                put_bits("distance", self.distance, 0, 16)
+                | put_bits("longest", self.longest, 16, 16)
+                | put_bits("chain", int(self.chain), 32, 1))
+
+
+def cfar_hop(cfar: Cfar, gain: Gain = Gain(), block_id: int = CFAR) -> Hop:
+    """Only the input shift of the gain is used. What comes back is read with detections_1_0."""
+    return Hop(block_id, settings=(gain.to_word(), *cfar.to_words(gain.in_shift)))
 
 
 def route(*hops) -> list:

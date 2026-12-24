@@ -9,15 +9,17 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, CoeffMemory, Fft, FirFilter, Nco,
-                                          coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, Cfar, CoeffMemory, Fft, FirFilter, Nco,
+                                          cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import late_software, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
+from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
-from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, nco, quantize
-from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader
+from dsp_coproc_python.detections_1_0 import Detections
+from dsp_coproc_python.model_1_0 import Stream, cfar, coeff_memory, complex_mult, fft, nco, quantize
+from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
 from dsp_coproc_python.sgdma_1_0 import DropReason
 
 set_top_level("dsp_coproc_1_0", "entity", "dsp_coproc")
@@ -175,12 +177,40 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, 14, 255)):  # no block has them: between others, and after the last
+        for number, block in enumerate((2, 7, 15, 255)):  # no block has them: between others, and after the last
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1
             assert from_software.drop_reason == DropReason.UNKNOWN_BLOCK
             good()
+
+    await bridge(run)()
+
+
+async def detections_to_software(dut):
+    """The words of the CFAR detector, which are not samples, come to software whole in every memory format"""
+    bench = await Bench(dut).start(latency=70, stall=0.2)
+    rng = bench.rng
+
+    def run():
+        to_software, from_software = bench.dma.to_software(1), bench.dma.from_software(2)
+        to_software.start()
+        from_software.start()
+        for number in range(12):
+            count = rng.choice((1, rng.randint(2, 900)))
+            formats = rng.choice(list(MemoryFormat)), list(MemoryFormat)[number % 4]
+            nothing = number % 3 == 1  # a threshold that no sample reaches
+            settings = Cfar(1e6 if nothing else rng.uniform(1, 3), rng.randint(1, 60), rng.randint(0, 60),
+                            distance=rng.randint(0, 9))
+            header = PacketHeader(hops=route(cfar_hop(settings), to_software_hop(1)), tag=number, sample_rate=hz_to_fixed(1e6),
+                                  memory_format=formats[0], memory_format_out=formats[1])
+            data = random_memory(rng, count, formats[0])
+            from_software.send(header.to_bytes() + data)
+            received = to_software.receive()
+            check(received, header.to_bytes() + cfar(Stream.from_memory(data, formats[0]), settings, Gain()).to_sc32())
+            found = Detections.from_packet(received.data)
+            assert found.header == header and not (nothing and len(found))
+            assert found.num_samples == count and found.seconds().tolist() == [at / 1e6 for at in found.samples]
 
     await bridge(run)()
 
@@ -402,8 +432,10 @@ parameterize_test(real_sizes, "default_sizes")
 parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
 parameterize_test(late_software, "filter_to_late_software")
-# The correlator of full size. Four tests, so that they can run at the same time.
+parameterize_test(detections_to_software, "detections")
+# The correlator of full size. Several tests, so that they can run at the same time.
 parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(MemoryFormat.SC32,))
 parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(MemoryFormat.SC32, MemoryFormat.SC16))
 parameterize_test(one_echo, "lfm_packed_samples", window=HAMMING, formats=(MemoryFormat.SC24, MemoryFormat.SC18))
 parameterize_test(echoes_in_noise, "lfm_echoes_in_noise")
+parameterize_test(echoes_to_detections, "detected_echoes")

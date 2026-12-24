@@ -16,6 +16,7 @@ flowchart LR
   router <--> fft1["11: pkt_fft"]
   router <--> nco["12: pkt_nco"]
   router <--> fir["13: pkt_fir"]
+  router <--> cfar["14: pkt_cfar"]
   axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
   decoder --> dma
   decoder --> coeff
@@ -43,6 +44,8 @@ flowchart LR
   c --> d["13: FIR"] --> e["0: DMA"]
 ```
 
+The CFAR detector can be the last block of any route. Then a list of detections comes back instead of samples.
+
 ## Blocks and registers
 
 Both stay the same when a DMA channel or a block is added.
@@ -55,6 +58,7 @@ Both stay the same when a DMA channel or a block is added.
 | 10, 11 | [FFT](../../pkt_fft/docs/pkt_fft_1_0.md), each of them forward or inverse | none |
 | 12 | [NCO](../../pkt_nco/docs/pkt_nco_1_0.md) | none |
 | 13 | [FIR](../../pkt_fir/docs/pkt_fir_1_0.md) | from 0x2000 |
+| 14 | [CFAR detector](../../pkt_cfar/docs/pkt_cfar_1_0.md) | none |
 
 ## Adding a block
 
@@ -94,7 +98,7 @@ Both stay the same when a DMA channel or a block is added.
 - **Software cannot reset it.** If a route hangs, see [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues), only `i_reset`
   helps. The board design has to give software a way to set it.
 - **Reset only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
-- There is one NCO, one multiplier, one coefficient memory and one FIR. So only one correlator or one down converter can run at a time.
+- There is one NCO, one multiplier, one coefficient memory, one FIR and one CFAR detector. So only one correlator or one down converter can run at a time.
 - The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
 
 The documents of the blocks have their own lists.
@@ -107,5 +111,5 @@ Routed for the KR260 part at 250 MHz, without the processor block, with 2 channe
 ## Test
 
 `python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model. The tests `lfm_*` run the
-[correlator at full size](../../../docs/requirements.md#9-the-correlator), and `down_converter` the
-[down converter](../../../docs/requirements.md#10-the-down-converter).
+[correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
+behind it, and `down_converter` the [down converter](../../../docs/requirements.md#10-the-down-converter).

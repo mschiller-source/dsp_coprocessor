@@ -60,11 +60,15 @@ class Correlator:
         self.scale = (gain.out_gain / (1 << GAIN_FRACTION_BITS) * 2.0 ** -gain.out_shift
                       / largest / self.forward.size)
 
-    def hops(self, coeff_set: int, channel: int, forward_block: int = FFT_0, inverse_block: int = FFT_1) -> list:
-        """The route of a packet that goes back to software on this channel"""
+    def hops(self, coeff_set: int, channel: int, forward_block: int = FFT_0, inverse_block: int = FFT_1, then=()) -> list:
+        """The route of a packet that goes back to software on this channel. then: hops behind the correlator"""
         return route(fft_hop(self.forward, block_id=forward_block),
                      coeff_memory_hop(coeff_set, self.forward.size), complex_mult_hop(),
-                     fft_hop(self.inverse, self.gain, inverse_block), to_software_hop(channel))
+                     fft_hop(self.inverse, self.gain, inverse_block), *then, to_software_hop(channel))
+
+    def input_time(self, number):
+        """The sample of the input at which an echo starts that has its peak at this sample of the output"""
+        return np.asarray(number) - (len(self.reference) - 1)
 
     def model(self, samples: Stream) -> Stream:
         """What the hardware makes of the samples, bit for bit"""
