@@ -14,7 +14,7 @@ from dsp_coproc_python.packet_1_0 import (COMMON_WORDS, HEADER_MAGIC, MAX_HOPS, 
 set_top_level("pkg_dsp_coproc_cocotb_1_0", "entity", "dsp_coproc")
 
 SIGNED_FIELDS = ("frequency", "sample_rate")
-UNSIGNED_FIELDS = ("memory_sc32", "source_is_beam", "source_id", "tsi", "tsf", "tag",
+UNSIGNED_FIELDS = ("source_is_beam", "source_id", "tsi", "tsf", "tag",
                    "time_integer", "time_fraction", "num_samples")
 
 
@@ -41,6 +41,8 @@ async def fields_agree(dut):
         assert dut.o_entry_second.value == header.entry.second_input
         for name in UNSIGNED_FIELDS:
             assert int(getattr(dut, f"o_{name}").value) == int(getattr(header, name)), name
+        assert dut.o_format_in.value.to_unsigned() == header.memory_format
+        assert dut.o_format_out.value.to_unsigned() == header.memory_format_out
         for name in SIGNED_FIELDS:
             assert getattr(dut, f"o_{name}").value.to_signed() == getattr(header, name), name
 

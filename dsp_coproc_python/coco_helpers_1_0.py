@@ -14,7 +14,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer
 
-from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, PacketHeader, Tsf, Tsi
+from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, MemoryFormat, PacketHeader, Tsf, Tsi
 
 CLOCK_NS = 4  # 250 MHz, the clock the design is for
 LONG = os.environ.get("DSP_COPROC_LONG_TESTS") == "1"
@@ -97,7 +97,8 @@ def random_header(rng: random.Random, max_settings: int = 6, **fields) -> Packet
                 inputs.remove(later[0])
     values = dict(hops=hops,
                   entry=entry,
-                  memory_sc32=bool(rng.getrandbits(1)),
+                  memory_format=rng.choice(list(MemoryFormat)),
+                  memory_format_out=rng.choice(list(MemoryFormat)),
                   source_is_beam=bool(rng.getrandbits(1)),
                   source_id=rng.getrandbits(16),
                   tag=rng.getrandbits(32),

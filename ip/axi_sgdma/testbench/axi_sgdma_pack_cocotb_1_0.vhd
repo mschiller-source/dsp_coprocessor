@@ -33,7 +33,8 @@ entity axi_sgdma_pack_cocotb_1_0 is
     o_last        : out std_logic;
     o_start       : out std_logic;
     o_saturated   : out std_logic;
-    o_error       : out std_logic
+    o_error       : out std_logic;
+    o_empty       : out std_logic
   );
 end entity;
 
@@ -49,7 +50,7 @@ begin
       i_stop         => '0',
       i_discard      => '0',
       o_between      => open,
-      o_empty        => open,
+      o_empty        => o_empty,
       i_stream.data  => s_axis_tdata,
       i_stream.user  => s_axis_tuser,
       i_stream.last  => s_axis_tlast,

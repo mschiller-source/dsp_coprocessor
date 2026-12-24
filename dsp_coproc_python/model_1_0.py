@@ -9,7 +9,8 @@ from typing import NamedTuple
 import numpy as np
 
 from dsp_coproc_python.blocks_1_0 import TURN, Fft, Nco
-from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain
+from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain, MemoryFormat
+from dsp_coproc_python.samples_1_0 import pack, unpack
 
 DATA_WIDTH = 27         # inside the blocks
 COEFFICIENT_WIDTH = 18
@@ -25,24 +26,22 @@ class Stream(NamedTuple):
         return len(self.i)
 
     @classmethod
-    def from_sc32(cls, data: bytes) -> "Stream":
-        """From samples as they are in memory with memory_sc32"""
-        values = np.frombuffer(data, dtype="<i4").astype(np.int64)
-        return cls(values[0::2], values[1::2])
+    def from_memory(cls, data: bytes, memory_format: MemoryFormat) -> "Stream":
+        """What the DMA makes of samples in memory: they go to the top of the 32 bits"""
+        return cls(*(part << (32 - memory_format.sample_bits // 2) for part in unpack(data, memory_format)))
+
+    def to_memory(self, memory_format: MemoryFormat) -> tuple:
+        """(samples in memory, saturated): the DMA rounds when it writes them"""
+        bits = memory_format.sample_bits // 2
+        (i, saturated_i), (q, saturated_q) = (shift_round(part, 32 - bits, bits) for part in (self.i, self.q))
+        return pack(i, q, memory_format), self.saturated or saturated_i or saturated_q
 
     @classmethod
-    def from_sc16(cls, data: bytes) -> "Stream":
-        """From samples as they are in memory without memory_sc32"""
-        values = np.frombuffer(data, dtype="<i2").astype(np.int64) << 16
-        return cls(values[0::2], values[1::2])
+    def from_sc32(cls, data: bytes) -> "Stream":
+        return cls.from_memory(data, MemoryFormat.SC32)
 
     def to_sc32(self) -> bytes:
-        return np.stack([self.i, self.q], axis=1).astype("<i4").tobytes()
-
-    def to_sc16(self) -> tuple:
-        """(samples in memory, saturated): the DMA rounds when it writes them"""
-        values, saturated = shift_round(np.stack([self.i, self.q], axis=1), 16, 16)
-        return values.astype("<i2").tobytes(), self.saturated or saturated
+        return self.to_memory(MemoryFormat.SC32)[0]
 
 
 def shift_round(values, shift: int, width: int) -> tuple:

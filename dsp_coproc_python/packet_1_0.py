@@ -41,6 +41,26 @@ class Tsf(IntEnum):
     FREE_RUNNING = 3
 
 
+class MemoryFormat(IntEnum):
+    """Samples in memory: this many bits for I, and then for Q. samples_1_0 converts them.
+
+    SC18 and SC24 are packed, without unused bits between samples. Every packet fills up its last 4 bytes with 0.
+    """
+    SC16 = 0
+    SC32 = 1
+    SC18 = 2
+    SC24 = 3
+
+    @property
+    def sample_bits(self) -> int:
+        """Bits of a complex sample"""
+        return (32, 64, 36, 48)[self]
+
+    def data_bytes(self, count: int) -> int:
+        """Bytes in memory for this many samples"""
+        return -(-count * self.sample_bits // 32) * 4
+
+
 def hz_to_fixed(hertz) -> int:
     """A frequency as the header holds it. Give a Fraction or an int where a float is not exact."""
     return round(Fraction(hertz) * (1 << FREQUENCY_FRACTION_BITS))
@@ -125,7 +145,8 @@ def connect_in_order(hops: list, two_outputs=()) -> list:
 @dataclass
 class PacketHeader:
     hops: list = field(default_factory=list)
-    memory_sc32: bool = False
+    memory_format: MemoryFormat = MemoryFormat.SC16                # samples from software
+    memory_format_out: Optional[MemoryFormat] = None               # samples to software. None: the same
     source_is_beam: bool = False
     source_id: int = 0
     tag: int = 0
@@ -137,6 +158,10 @@ class PacketHeader:
     sample_rate: int = 0    # see hz_to_fixed
     num_samples: int = 0
     entry: Destination = Destination(0)
+
+    def __post_init__(self):
+        if self.memory_format_out is None:
+            self.memory_format_out = self.memory_format
 
     def check_route(self) -> None:
         """An error for a route the hardware cannot run"""
@@ -172,12 +197,13 @@ class PacketHeader:
                      | put_bits("version", HEADER_VERSION, 16, 8)
                      | put_bits("num_hops", len(self.hops), 24, 8)
                      | put_bits("header_words", header_words, 32, 16)
-                     | put_bits("memory_sc32", int(self.memory_sc32), 48, 1)
-                     | put_bits("source_is_beam", int(self.source_is_beam), 49, 1)
+                     | put_bits("memory_format", int(self.memory_format), 48, 2)
                      | put_bits("tsi", int(self.tsi), 50, 2)
                      | put_bits("tsf", int(self.tsf), 52, 2)
+                     | put_bits("memory_format_out", int(self.memory_format_out), 54, 2)
                      | put_bits("entry_hop", self.entry.hop, 56, 4)
-                     | put_bits("entry_second", int(self.entry.second_input), 60, 1))
+                     | put_bits("entry_second", int(self.entry.second_input), 60, 1)
+                     | put_bits("source_is_beam", int(self.source_is_beam), 61, 1))
         common[1] = put_bits("tag", self.tag, 0, 32) | put_bits("time_integer", self.time_integer, 32, 32)
         common[2] = put_bits("time_fraction", self.time_fraction, 0, 64)
         common[3] = put_bits("frequency", self.frequency, 0, 64, signed=True)
@@ -206,8 +232,9 @@ class PacketHeader:
                             first_output=_destination(get_bits(word, 8, 6)),
                             second_output=_destination(get_bits(word, 16, 6))))
         return cls(hops=hops,
-                   memory_sc32=bool(get_bits(first, 48, 1)),
-                   source_is_beam=bool(get_bits(first, 49, 1)),
+                   memory_format=MemoryFormat(get_bits(first, 48, 2)),
+                   memory_format_out=MemoryFormat(get_bits(first, 54, 2)),
+                   source_is_beam=bool(get_bits(first, 61, 1)),
                    source_id=get_bits(words[6], 0, 16),
                    tag=get_bits(words[1], 0, 32),
                    tsi=Tsi(get_bits(first, 50, 2)),

@@ -98,6 +98,16 @@ class Hardware(Protocol):
 
 
 @dataclass(frozen=True)
+class ReceivedPart:
+    """What was in one buffer"""
+    data: bytes
+    start: bool      # it is the first one of a packet
+    end: bool        # it is the last one of a packet. The flags below count only then.
+    saturated: bool
+    error: bool
+
+
+@dataclass(frozen=True)
 class ReceivedPacket:
     data: bytes      # the header, and the samples behind it
     saturated: bool
@@ -263,6 +273,7 @@ class ToSoftware(Channel):
         """Gives all buffers to the hardware"""
         for index in range(self.descriptors):
             self._empty_buffer(index)
+        self.parts = []  # of a packet that has not arrived completely
         self.ring.sync_for_device(0, self.descriptors * DESCRIPTOR_BYTES)
         self.buffers.sync_for_device(0, self.descriptors * self.buffer_bytes)
         self._start(tail=self.descriptors - 1)  # equal to head would mean no buffer at all
@@ -272,22 +283,31 @@ class ToSoftware(Channel):
         super().stop(regs.CONTROL_DISCARD if discard else 0, timeout)
 
     def receive(self, timeout: Optional[float] = 1.0) -> ReceivedPacket:
-        """The next packet. An error if it does not start or go on within this time, in seconds."""
-        data = []
+        """The next packet. TimeoutError if it does not start or go on within this time, in seconds.
+
+        Nothing is lost by a timeout: the next call goes on where this one stopped.
+        """
         while True:
-            status = self.wait_for(self._done, timeout)
-            offset = self.next * self.buffer_bytes
-            self.buffers.sync_for_cpu(offset, self.buffer_bytes)
-            if status & START:
-                data = []  # the end of what came before was lost when the channel was stopped
-            data.append(self.buffers.read(offset, status & 0xFFFFFFFF))
-            self.buffers.sync_for_device(offset, self.buffer_bytes)
-            self._empty_buffer(self.next)
-            # The buffer before it is given back: this one stays, so that tail never catches up with head
-            self.write(regs.ADDR_TAIL, self.next)
-            self.next = self.after(self.next)
-            if status & END:
-                return ReceivedPacket(b"".join(data), bool(status & SATURATED), bool(status & ERROR))
+            part = self.receive_part(timeout)
+            if part.start:
+                self.parts = []  # the end of what came before was lost when the channel was stopped
+            self.parts.append(part.data)
+            if part.end:
+                data, self.parts = b"".join(self.parts), []
+                return ReceivedPacket(data, part.saturated, part.error)
+
+    def receive_part(self, timeout: Optional[float] = 1.0) -> ReceivedPart:
+        """The next buffer: for packets that are too long to wait for their end, or too large for memory"""
+        status = self.wait_for(self._done, timeout)
+        offset = self.next * self.buffer_bytes
+        self.buffers.sync_for_cpu(offset, self.buffer_bytes)
+        data = self.buffers.read(offset, status & 0xFFFFFFFF)
+        self.buffers.sync_for_device(offset, self.buffer_bytes)
+        self._empty_buffer(self.next)
+        # The buffer before it is given back: this one stays, so that tail never catches up with head
+        self.write(regs.ADDR_TAIL, self.next)
+        self.next = self.after(self.next)
+        return ReceivedPart(data, *(bool(status & flag) for flag in (START, END, SATURATED, ERROR)))
 
     def _empty_buffer(self, index: int) -> None:
         self._write_descriptor(index, self.buffers.address + index * self.buffer_bytes, self.buffer_bytes, INTERRUPT)

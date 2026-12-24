@@ -24,7 +24,8 @@ entity pkg_dsp_coproc_cocotb_1_0 is
     o_header_ok      : out std_logic;
     o_num_hops       : out unsigned(7 downto 0);
     o_header_words   : out unsigned(15 downto 0);
-    o_memory_sc32    : out std_logic;
+    o_format_in      : out unsigned(1 downto 0);
+    o_format_out     : out unsigned(1 downto 0);
     o_source_is_beam : out std_logic;
     o_tsi            : out unsigned(1 downto 0);
     o_tsf            : out unsigned(1 downto 0);
@@ -72,7 +73,8 @@ begin
     o_header_ok      <= '1' when f_header_ok(start) else '0';
     o_num_hops       <= start.num_hops;
     o_header_words   <= start.header_words;
-    o_memory_sc32    <= start.memory_sc32;
+    o_format_in      <= unsigned(start.format_in);
+    o_format_out     <= unsigned(start.format_out);
     o_source_is_beam <= start.source_is_beam;
     o_tsi            <= start.tsi;
     o_tsf            <= start.tsf;

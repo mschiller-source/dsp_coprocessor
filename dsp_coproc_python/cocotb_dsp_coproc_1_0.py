@@ -13,11 +13,11 @@ from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, Coe
                                           coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import late_software, packets_without_gap, weak_signals
-from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
 from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, nco, quantize
-from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, PacketHeader
+from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.sgdma_1_0 import DropReason
 
 set_top_level("dsp_coproc_1_0", "entity", "dsp_coproc")
@@ -27,15 +27,10 @@ def random_coefficients(rng, count) -> tuple:
     return tuple(np.array([rng.randrange(-1 << 17, 1 << 17) for _ in range(count)]) for _ in "iq")
 
 
-def random_memory(rng, count, sc32) -> tuple:
+def random_samples(rng, count, memory_format) -> tuple:
     """(samples as they are in memory, the same as a stream)"""
-    data = rng.randbytes(count * (8 if sc32 else 4))
-    return data, Stream.from_sc32(data) if sc32 else Stream.from_sc16(data)
-
-
-def in_memory(stream: Stream, sc32: bool) -> tuple:
-    """(samples as the DMA writes them, saturated)"""
-    return (stream.to_sc32(), stream.saturated) if sc32 else stream.to_sc16()
+    data = random_memory(rng, count, memory_format)
+    return data, Stream.from_memory(data, memory_format)
 
 
 async def random_correlations(dut, latency, stall, packets):
@@ -48,15 +43,16 @@ async def random_correlations(dut, latency, stall, packets):
     queues = []
 
     def multiplied(to):
-        sc32 = rng.random() < 0.5
+        formats = rng.choices(list(MemoryFormat), k=2)
         number, block_length = rng.randrange(len(sets)), rng.randint(1, memory.set_size)
         gains = random_gain(rng), random_gain(rng)
         bench.tag += 1
         header = PacketHeader(hops=route(coeff_memory_hop(number, block_length, gains[0]), complex_mult_hop(gains[1]),
-                                         to_software_hop(to)), memory_sc32=sc32, tag=bench.tag).to_bytes()
-        data, samples = random_memory(rng, rng.choice((1, 2, 3, rng.randint(4, 900))), sc32)
+                                         to_software_hop(to)), memory_format=formats[0], memory_format_out=formats[1],
+                              tag=bench.tag).to_bytes()
+        data, samples = random_samples(rng, rng.choice((1, 2, 3, rng.randint(4, 900))), formats[0])
         result = complex_mult(samples, coeff_memory(samples, sets[number], block_length, gains[0]), gains[1])
-        data_out, saturated = in_memory(result, sc32)
+        data_out, saturated = result.to_memory(formats[1])
         expected[to][bench.tag] = header + data_out, saturated
         return header + data
 
@@ -107,16 +103,16 @@ async def two_packets_multiplied(dut):
             tag = rng.getrandbits(32)
             headers, data, samples = [], [], []
             for second in (False, True):
-                sc32 = rng.random() < 0.5
-                headers.append(PacketHeader(hops=hops, memory_sc32=sc32, tag=tag, entry=Destination(0, second)))
-                memory, stream = random_memory(rng, count, sc32)
+                memory_format = rng.choice(list(MemoryFormat))
+                headers.append(PacketHeader(hops=hops, memory_format=memory_format, tag=tag, entry=Destination(0, second)))
+                memory, stream = random_samples(rng, count, memory_format)
                 data.append(memory)
                 samples.append(stream)
             order = [0, 1]
             rng.shuffle(order)
             for k in order:
                 channels[k].send(headers[k].to_bytes() + data[k])
-            data_out, saturated = in_memory(complex_mult(*samples, gain), headers[0].memory_sc32)
+            data_out, saturated = complex_mult(*samples, gain).to_memory(headers[0].memory_format)
             check(to_software.receive(), headers[0].to_bytes() + data_out, saturated=saturated)
 
     await bridge(run)()
@@ -138,8 +134,8 @@ async def both_outputs_to_software(dut):
         for block_length in (1, 5, memory.set_size):
             hop = coeff_memory_hop(1, block_length)
             hop.first_output, hop.second_output = Destination(1), Destination(2)
-            header = PacketHeader(hops=[hop, Hop(0), Hop(1)], memory_sc32=True).to_bytes()
-            data, samples = random_memory(rng, 300, True)
+            header = PacketHeader(hops=[hop, Hop(0), Hop(1)], memory_format=MemoryFormat.SC32).to_bytes()
+            data, samples = random_samples(rng, 300, MemoryFormat.SC32)
             from_software.send(header + data)
             check(channels[0].receive(), header + data)
             check(channels[1].receive(),
@@ -165,7 +161,7 @@ async def bad_packets(dut):
             hops = [coeff_memory_hop(coeff_set, 4), complex_mult_hop(gain), to_software_hop(0)]
             if block is not None:
                 hops[1].block_id = block
-            return PacketHeader(hops=route(*hops), memory_sc32=True).to_bytes()
+            return PacketHeader(hops=route(*hops), memory_format=MemoryFormat.SC32).to_bytes()
 
         def good():
             samples = Stream.from_sc32(data)
@@ -224,13 +220,13 @@ async def correlator(dut):
             from_software.send(header + data)
             received = to_software.receive()
 
-            values = fft(Stream.from_sc16(data), forward, Gain())
+            values = fft(Stream.from_memory(data, MemoryFormat.SC16), forward, Gain())
             values = complex_mult(values, coeff_memory(values, coefficients, size, Gain()), Gain())
-            data_out, saturated = in_memory(fft(values, inverse, gain), False)
+            data_out, saturated = fft(values, inverse, gain).to_memory(MemoryFormat.SC16)
             check(received, header + data_out, saturated=saturated)
             assert not saturated
             # Sample n of the output is the reference compared with the input up to and with sample n
-            result = Stream.from_sc16(received.data[len(header):])
+            result = Stream.from_memory(received.data[len(header):], MemoryFormat.SC16)
             magnitude = np.hypot(result.i, result.q)
             assert len(magnitude) == 6 * 96
             peak = int(np.argmax(magnitude))
@@ -257,7 +253,7 @@ async def mixer(dut):
             tone = 0.5 * np.exp(2j * np.pi * (frequency / rate * np.arange(first, first + count) + 0.1))
             data = np.rint(np.stack([tone.real, tone.imag], axis=1) * (1 << 31)).astype("<i4").tobytes()
             header = PacketHeader(hops=route(nco_hop(oscillator), complex_mult_hop(), to_software_hop(0)),
-                                  memory_sc32=True, tag=seed).to_bytes()
+                                  memory_format=MemoryFormat.SC32, tag=seed).to_bytes()
             from_software.send(header + data)
             samples = Stream.from_sc32(data)
             result = complex_mult(samples, nco(samples, oscillator, Gain()), Gain())
@@ -281,14 +277,14 @@ async def signal_generator(dut):
         from_software = bench.dma.from_software(0)
         to_software.start()
         from_software.start()
-        for sc32 in (True, False):
+        for memory_format in MemoryFormat:
             chirp = Nco.tuned(-20e6, 125e6, chirp_rate=1e12)
             hop = nco_hop(chirp, Gain(out_shift=1))
             hop.second_output = Destination(1)
-            header = PacketHeader(hops=[hop, to_software_hop(0)], memory_sc32=sc32).to_bytes()
-            data, samples = random_memory(bench.rng, 1500, sc32)
+            header = PacketHeader(hops=[hop, to_software_hop(0)], memory_format=memory_format).to_bytes()
+            data, samples = random_samples(bench.rng, 1500, memory_format)
             from_software.send(header + data)
-            data_out, saturated = in_memory(nco(samples, chirp, Gain(out_shift=1)), sc32)
+            data_out, saturated = nco(samples, chirp, Gain(out_shift=1)).to_memory(memory_format)
             check(to_software.receive(), header + data_out, saturated=saturated)
 
     await bridge(run)()
@@ -308,7 +304,7 @@ async def two_ffts_at_once(dut):
         for number in range(8):
             settings = Fft(3 + (number + channel) % 5, inverse=bool(number % 2 ^ channel), output_centered=number % 3 == 0)
             header = PacketHeader(hops=route(fft_hop(settings, block_id=block_id), to_software_hop(channel)),
-                                  memory_sc32=True, tag=number).to_bytes()
+                                  memory_format=MemoryFormat.SC32, tag=number).to_bytes()
             data = rng.integers(-1 << 30, 1 << 30, 2 * int(rng.integers(1, 500))).astype("<i4").tobytes()
             result = fft(Stream.from_sc32(data), settings, Gain())
             expected.append((header + result.to_sc32(), result.saturated))
@@ -331,14 +327,14 @@ async def throughput(dut):
         coefficients = random_coefficients(bench.rng, memory.set_size)
         memory.load(0, *coefficients)
         header = PacketHeader(hops=route(coeff_memory_hop(0, 50), complex_mult_hop(Gain(1)), to_software_hop(0)))
-        data, samples = random_memory(bench.rng, count, False)
+        data, samples = random_samples(bench.rng, count, MemoryFormat.SC16)
         result = complex_mult(samples, coeff_memory(samples, coefficients, 50, Gain()), Gain(1))
         to_software = bench.dma.to_software(0, buffer_bytes=8192)
         from_software = bench.dma.from_software(0, buffer_bytes=8192)
         to_software.start()
         from_software.start()
         from_software.send(header.to_bytes() + data)
-        data_out, saturated = in_memory(result, False)
+        data_out, saturated = result.to_memory(MemoryFormat.SC16)
         check(to_software.receive(), header.to_bytes() + data_out, saturated=saturated)
 
     async def watch():
@@ -374,9 +370,9 @@ async def real_sizes(dut):
                 whole[start:start + 20] = few[part]
         # Blocks of the whole set, and only parts of the memory that have been written are compared
         header = PacketHeader(hops=route(coeff_memory_hop(3, 8192), complex_mult_hop(), to_software_hop(0)),
-                              memory_sc32=True).to_bytes()
+                              memory_format=MemoryFormat.SC32).to_bytes()
         count = 8192 + 20
-        data, samples = random_memory(bench.rng, count, True)
+        data, samples = random_samples(bench.rng, count, MemoryFormat.SC32)
         result = complex_mult(samples, coeff_memory(samples, coefficients, 8192, Gain()), Gain()).to_sc32()
         to_software = bench.dma.to_software(0)
         from_software = bench.dma.from_software(0)
@@ -406,7 +402,8 @@ parameterize_test(real_sizes, "default_sizes")
 parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
 parameterize_test(late_software, "filter_to_late_software")
-# The correlator of full size. Three tests, so that they can run at the same time.
-parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(True,))
-parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(True, False))
+# The correlator of full size. Four tests, so that they can run at the same time.
+parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(MemoryFormat.SC32,))
+parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(MemoryFormat.SC32, MemoryFormat.SC16))
+parameterize_test(one_echo, "lfm_packed_samples", window=HAMMING, formats=(MemoryFormat.SC24, MemoryFormat.SC18))
 parameterize_test(echoes_in_noise, "lfm_echoes_in_noise")

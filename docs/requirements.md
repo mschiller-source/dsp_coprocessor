@@ -40,6 +40,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D25 | Documents | Every block has one in its `docs` folder, with a description, a block diagram, inputs and outputs, and known issues. A timing diagram where the timing is tricky |
 | D26 | FIR size | Decimation by 1 to 16. A generic sets the number of DSPs, by default 32 for I and 32 for Q. With their pre-adders these are 64 taps without decimation, and that many more for each step of it: 1024 at 16 |
 | D27 | FIR gain | I and Q have a gain each |
+| D28 | Samples in memory | 16+16, 18+18, 24+24 or 32+32 bits, the middle two packed without unused bits. Each packet chooses, for each direction. Detections are not samples and keep their 64 bits |
 
 ## 3. Overview (proposed)
 
@@ -105,12 +106,13 @@ The fields in detail:
 | | 23:16 | Header version, 1 |
 | | 31:24 | Number of hops, 1 to 16 |
 | | 47:32 | Length of the whole header in words |
-| | 48 | Samples in memory: 0 is 16+16 bit, 1 is 32+32 bit |
-| | 49 | Source is 0 an antenna element, 1 a beam |
+| | 49:48 | Samples in memory, from software: 0 is 16+16 bits, 1 is 32+32, 2 is 18+18 packed, 3 is 24+24 packed |
 | | 51:50 | TSI, VITA 49.2 code: none, UTC, GPS, other |
 | | 53:52 | TSF, VITA 49.2 code: none, sample count, picoseconds, free running |
+| | 55:54 | Samples in memory, to software: the same codes |
 | | 59:56 | Entry: the hop the packet goes to first, normally 0 |
 | | 60 | Entry: 1 is the second input of that hop |
+| | 61 | Source is 0 an antenna element, 1 a beam |
 | 1 | 31:0 | Tag for software, passed through |
 | | 63:32 | Capture time of the first sample, integer seconds |
 | 2 | 63:0 | Capture time, fraction |
@@ -161,9 +163,25 @@ The definition is in `ip/pkg_dsp_coproc/hdl/pkg_dsp_coproc_1_0.vhd` for VHDL and
 
 ## 5. Streams between blocks (proposed)
 
-AXI-Stream with 64-bit TDATA (I in 31:0, Q in 63:32), TLAST, and 3 bits of TUSER: header word,
-saturated, error. No TKEEP, TSTRB, TID or TDEST. Every block honours TREADY at all times. With no
-ADC, stalling loses nothing.
+AXI-Stream with 64-bit TDATA (I in 31:0, Q in 63:32), TLAST, and 3 bits of TUSER: not a sample,
+saturated, error. Words that are not samples are those of the header, and results of another kind,
+such as the detections of the CFAR. No TKEEP, TSTRB, TID or TDEST. Every block honours TREADY at all
+times. With no ADC, stalling loses nothing.
+
+Between blocks a sample always has 32+32 bits. Only in memory there are four formats, one for the
+samples from software and one for those to software, in the header of each packet:
+
+| Format | Bytes per sample | At 250 MSPS | |
+| --- | --- | --- | --- |
+| 16+16 bits | 4 | 1 GB/s | The usual one for samples from an ADC |
+| 18+18 bits, packed | 4.5 | 1.125 GB/s | A little more memory for 12 dB less rounding noise |
+| 24+24 bits, packed | 6 | 1.5 GB/s | Results as accurate as with 32+32 bits |
+| 32+32 bits | 8 | 2 GB/s | Nothing to convert for software |
+
+Packed means that there are no unused bits between samples. The end of the packet is filled up to 4
+bytes with 0. In every format full scale is full scale of the stream. The DMA rounds on the way to
+memory. `samples_1_0.py` converts for software. Words that are not samples go to memory with all of
+their 64 bits, in every format.
 
 ## 6. Routes (proposed)
 
@@ -278,9 +296,9 @@ What exists has been routed for the KR260 part, without the processor block, at 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.
 
-Memory bandwidth: a stream is 1 GB/s with 16+16 bit samples and 2 GB/s with 32+32. One 128-bit
-port carries at most 4 GB/s in each direction, and the DDR peaks at 19.2 GB/s. Two inputs of 32+32
-bits would need all of one port, so 16+16 is the normal format in memory.
+Memory bandwidth: a stream is 1 GB/s with 16+16 bit samples and 2 GB/s with 32+32, see section 5. One
+128-bit port carries at most 4 GB/s in each direction, and the DDR peaks at 19.2 GB/s. Two inputs of
+32+32 bits would need all of one port. With packed 24+24 bits they need three quarters of it.
 
 ## 10. The down converter
 

@@ -25,7 +25,7 @@ package pkg_dsp_coproc_1_0 is
   type     t_word_array is array (natural range <>) of t_word;
 
   -- TUSER
-  constant c_tuser_header       : natural := 0;  -- the beat is a header word, not a sample
+  constant c_tuser_header       : natural := 0;  -- not a sample: a header word, or a result like a detection
   constant c_tuser_saturated    : natural := 1;  -- with TLAST: a block saturated in this packet
   constant c_tuser_error        : natural := 2;  -- with TLAST: a block found an error in this packet
   constant c_tuser_width        : natural := 3;
@@ -51,19 +51,28 @@ package pkg_dsp_coproc_1_0 is
   constant c_max_hops           : natural := 16;
   constant c_common_words       : natural := 8;
 
+  -- Samples in memory: bits of I, then of Q. The packed formats have no unused bits between samples. In
+  -- each of them full scale is full scale of the stream.
+  subtype  t_memory_format is std_logic_vector(1 downto 0);
+  constant c_memory_sc16        : t_memory_format := "00";  -- 16+16 bits
+  constant c_memory_sc32        : t_memory_format := "01";  -- 32+32 bits
+  constant c_memory_sc18        : t_memory_format := "10";  -- 18+18 bits, packed: 4.5 bytes
+  constant c_memory_sc24        : t_memory_format := "11";  -- 24+24 bits, packed: 6 bytes
+
   -- Word 0 has all that is needed to read the rest of the header
   type t_header_start is record
     magic          : std_logic_vector(15 downto 0);
     version        : unsigned(7 downto 0);
     num_hops       : unsigned(7 downto 0);   -- 1 to c_max_hops
     header_words   : unsigned(15 downto 0);  -- length of the whole header
-    memory_sc32    : std_logic;              -- samples in memory: '0' 16+16 bit, '1' 32+32 bit
-    source_is_beam : std_logic;              -- source_id is '0' an antenna element, '1' a beam
+    format_in      : t_memory_format;        -- samples in memory, from software
+    format_out     : t_memory_format;        -- samples in memory, to software
     tsi            : unsigned(1 downto 0);   -- time_integer: 0 none, 1 UTC, 2 GPS, 3 other
     tsf            : unsigned(1 downto 0);   -- time_fraction: 0 none, 1 sample count,
                                              -- 2 picoseconds, 3 free running count
     entry_hop      : unsigned(3 downto 0);   -- hop the packet goes to first
     entry_second   : std_logic;              -- ... '1': to its second input
+    source_is_beam : std_logic;              -- source_id is '0' an antenna element, '1' a beam
   end record;
 
   type t_metadata is record
@@ -99,6 +108,9 @@ package pkg_dsp_coproc_1_0 is
     out_gain       : signed(17 downto 0);    -- 65536 is a gain of 1
   end record;
 
+  -- Bits of a sample in memory, in units of 4
+  function f_memory_size(memory_format : t_memory_format) return natural;
+
   function f_header_start(word : t_word) return t_header_start;
   function f_metadata(words : t_word_array(0 to c_common_words-1)) return t_metadata;
   function f_hop(word : t_word) return t_hop;
@@ -114,6 +126,16 @@ end package;
 
 package body pkg_dsp_coproc_1_0 is
 
+  function f_memory_size(memory_format : t_memory_format) return natural is
+  begin
+    case memory_format is
+      when c_memory_sc32 => return 16;
+      when c_memory_sc18 => return 9;
+      when c_memory_sc24 => return 12;
+      when others        => return 8;
+    end case;
+  end function;
+
   function f_header_start(word : t_word) return t_header_start is
     variable start : t_header_start;
   begin
@@ -121,12 +143,13 @@ package body pkg_dsp_coproc_1_0 is
     start.version        := unsigned(word(23 downto 16));
     start.num_hops       := unsigned(word(31 downto 24));
     start.header_words   := unsigned(word(47 downto 32));
-    start.memory_sc32    := word(48);
-    start.source_is_beam := word(49);
+    start.format_in      := word(49 downto 48);
+    start.format_out     := word(55 downto 54);
     start.tsi            := unsigned(word(51 downto 50));
     start.tsf            := unsigned(word(53 downto 52));
     start.entry_hop      := unsigned(word(59 downto 56));
     start.entry_second   := word(60);
+    start.source_is_beam := word(61);
     return start;
   end function;
 

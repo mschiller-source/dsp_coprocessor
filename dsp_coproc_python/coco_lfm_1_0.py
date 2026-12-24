@@ -18,26 +18,20 @@ from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, output_file_path
 from dsp_coproc_python.correlator_1_0 import Correlator, lfm, response
 from dsp_coproc_python.model_1_0 import Stream
-from dsp_coproc_python.packet_1_0 import Gain, PacketHeader, hz_to_fixed
+from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat, PacketHeader, hz_to_fixed
+from dsp_coproc_python.samples_1_0 import to_memory
 
 LENGTH = 4096
 SAMPLE_RATE = 125e6
 PULSE = lfm(LENGTH, 0.8)  # 100 MHz
 HAMMING = np.hamming(LENGTH)
 ONE = 1 << 31
+# To the peak, in dB. With 24 and 32 bits the rounding inside the blocks is all there is.
+LARGEST_ERROR = {MemoryFormat.SC16: -80, MemoryFormat.SC18: -91, MemoryFormat.SC24: -98, MemoryFormat.SC32: -98}
 
 
 def db(ratio) -> float:
     return float(20 * np.log10(np.abs(ratio)))
-
-
-def to_memory(samples, sc32) -> bytes:
-    parts = np.stack([samples.real, samples.imag], axis=1)
-    return np.rint(parts * (1 << (31 if sc32 else 15))).astype("<i4" if sc32 else "<i2").tobytes()
-
-
-def from_memory(data, sc32) -> Stream:
-    return Stream.from_sc32(data) if sc32 else Stream.from_sc16(data)
 
 
 def as_complex(stream) -> np.ndarray:
@@ -60,14 +54,14 @@ class CorrelatorBench:
         self.to_software.start()
         self.from_software.start()
 
-    def run(self, samples, sc32) -> tuple:
+    def run(self, samples, memory_format) -> tuple:
         """(input, output, a function that compares the output with the model)"""
-        header = PacketHeader(hops=self.correlator.hops(1, 0), memory_sc32=sc32,
+        header = PacketHeader(hops=self.correlator.hops(1, 0), memory_format=memory_format,
                               sample_rate=hz_to_fixed(SAMPLE_RATE)).to_bytes()
-        data = to_memory(samples, sc32)
-        given = from_memory(data, sc32)
+        data = to_memory(samples, memory_format)
+        given = Stream.from_memory(data, memory_format)
         expected = self.correlator.model(given)
-        data_out, saturated = (expected.to_sc32(), expected.saturated) if sc32 else expected.to_sc16()
+        data_out, saturated = expected.to_memory(memory_format)
         begin = get_sim_time("us")
         self.from_software.send(header + data)
         received = self.to_software.receive()
@@ -76,7 +70,7 @@ class CorrelatorBench:
         def compare():
             assert not saturated
             check(received, header + data_out)
-        return as_complex(given), as_complex(from_memory(received.data[len(header):], sc32)), compare
+        return as_complex(given), as_complex(Stream.from_memory(received.data[len(header):], memory_format)), compare
 
 
 async def start(dut) -> Bench:
@@ -97,22 +91,22 @@ async def one_echo(dut, window, formats):
         peak = begin + LENGTH - 1
         results = dict(sample_rate=SAMPLE_RATE, peak=peak)
         outputs = []
-        for sc32 in formats:
-            given, output, compare = correlator.run(samples, sc32)
+        for memory_format in formats:
+            given, output, compare = correlator.run(samples, memory_format)
             ideal = correlator.correlator.ideal(given)
             # The twiddle factors are 1 - 2**-17 at most, so there is a very small loss. The rest is noise.
             gain = np.vdot(ideal, output) / np.vdot(ideal, ideal)
             error = output - gain * ideal
-            outputs.append((sc32, output, compare, ideal, gain, error))
-            name = "sc32" if sc32 else "sc16"
+            outputs.append((memory_format, output, compare, ideal, gain, error))
+            name = memory_format.name.lower()
             results.update({f"{name}_output": output, f"{name}_error": error, "sidelobe": response(ideal)["sidelobe"]})
         np.savez_compressed(output_file_path("correlator.npz"), **results)
 
-        for sc32, output, compare, ideal, gain, error in outputs:
+        for memory_format, output, compare, ideal, gain, error in outputs:
             compare()
             measured, wanted = response(output), response(ideal)
             largest = db(np.max(np.abs(error)) / np.max(np.abs(ideal)))
-            dut._log.info(f"{'32' if sc32 else '16'} bit samples: peak at {measured['position']:.2f}, "
+            dut._log.info(f"{memory_format.sample_bits // 2} bit samples: peak at {measured['position']:.2f}, "
                           f"{measured['width']:.2f} samples wide, sidelobes {measured['sidelobe']:.2f} dB, "
                           f"in theory {wanted['sidelobe']:.2f} dB, gain {db(gain):.4f} dB, "
                           f"largest error {largest:.1f} dB")
@@ -121,7 +115,7 @@ async def one_echo(dut, window, formats):
             assert abs(measured["width"] - wanted["width"]) < 0.1
             assert abs(measured["sidelobe"] - wanted["sidelobe"]) < 0.02
             assert abs(db(gain)) < 0.002
-            assert largest < (-98 if sc32 else -80)
+            assert largest < LARGEST_ERROR[memory_format]
 
     await bridge(run)()
 
@@ -142,7 +136,7 @@ async def echoes_in_noise(dut):
         for begin, ratio in echoes.items():
             samples[begin:begin + LENGTH] += noise * 10 ** (ratio / 20) * PULSE
         beats.clear()
-        given, output, compare = correlator.run(samples, False)
+        given, output, compare = correlator.run(samples, MemoryFormat.SC16)
 
         level = np.abs(output)
         peaks = [begin + LENGTH - 1 for begin in echoes]

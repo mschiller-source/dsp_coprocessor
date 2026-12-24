@@ -10,8 +10,15 @@ from cocotbext.axi import AxiLiteBus, AxiLiteMaster
 from dsp_coproc_python.coco_axi_memory_1_0 import AxiMemory
 from dsp_coproc_python.coco_hardware_1_0 import SimHardware
 from dsp_coproc_python.coco_helpers_1_0 import start_clock_and_reset
-from dsp_coproc_python.packet_1_0 import Hop, PacketHeader
+from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
+from dsp_coproc_python.samples_1_0 import pack, unpack
 from dsp_coproc_python.sgdma_1_0 import Sgdma
+
+
+def random_memory(rng, count, memory_format) -> bytes:
+    """Random samples as they are in memory"""
+    data = rng.randbytes(memory_format.data_bytes(count))
+    return pack(*unpack(data, memory_format), memory_format)  # what fills up the last bytes is 0
 
 
 class Bench:
@@ -34,15 +41,15 @@ class Bench:
         self.dma = await bridge(Sgdma)(self.hardware)
         return self
 
-    def packet(self, channel=0, samples=None, sc32=None, max_settings=5, **fields) -> bytes:
+    def packet(self, channel=0, samples=None, memory_format=None, max_settings=5, **fields) -> bytes:
         """A packet to this channel to software, with random settings and samples"""
         rng = self.rng
         self.tag += 1
-        sc32 = rng.random() < 0.3 if sc32 is None else sc32
+        memory_format = rng.choice(list(MemoryFormat)) if memory_format is None else memory_format
         samples = rng.choice((1, 2, 3, 4, 5, rng.randint(6, 700))) if samples is None else samples
         settings = tuple(rng.getrandbits(64) for _ in range(rng.randint(0, max_settings)))
-        header = PacketHeader(hops=[Hop(channel, settings=settings)], memory_sc32=sc32, tag=self.tag, **fields)
-        return header.to_bytes() + rng.randbytes(samples * (8 if sc32 else 4))
+        header = PacketHeader(hops=[Hop(channel, settings=settings)], memory_format=memory_format, tag=self.tag, **fields)
+        return header.to_bytes() + random_memory(rng, samples, memory_format)
 
 
 def check(received, sent: bytes, error=False, saturated=False) -> None:

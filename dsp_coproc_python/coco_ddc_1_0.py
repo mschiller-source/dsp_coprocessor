@@ -8,10 +8,11 @@ from cocotb.triggers import ClockCycles
 from dsp_coproc_python.blocks_1_0 import FirFilter, fir_hop, route, to_software_hop
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import output_file_path
-from dsp_coproc_python.coco_lfm_1_0 import as_complex, from_memory, to_memory
+from dsp_coproc_python.coco_lfm_1_0 import as_complex
 from dsp_coproc_python.down_converter_1_0 import DownConverter
-from dsp_coproc_python.model_1_0 import fir
-from dsp_coproc_python.packet_1_0 import Gain, PacketHeader, hz_to_fixed
+from dsp_coproc_python.model_1_0 import Stream, fir
+from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat, PacketHeader, hz_to_fixed
+from dsp_coproc_python.samples_1_0 import to_memory
 
 SAMPLE_RATE = 125e6
 TUNED = 17.3e6
@@ -52,11 +53,11 @@ async def packets_without_gap(dut):
             signal = (rng.normal(size=count) + 1j * rng.normal(size=count)) * 0.1
 
             def convert(begin, end):
-                header = PacketHeader(hops=converter.hops(coeff_set, 0, start=begin), memory_sc32=True).to_bytes()
-                data = to_memory(signal[begin:end], True)
+                header = PacketHeader(hops=converter.hops(coeff_set, 0, start=begin), memory_format=MemoryFormat.SC32).to_bytes()
+                data = to_memory(signal[begin:end], MemoryFormat.SC32)
                 from_software.send(header + data)
                 received = to_software.receive()
-                wanted = converter.model(from_memory(data, True), start=begin)
+                wanted = converter.model(Stream.from_memory(data, MemoryFormat.SC32), start=begin)
                 check(received, header + wanted.to_sc32(), saturated=wanted.saturated)
                 assert len(wanted) == (end - begin - converter.taps) // decimation
                 return received.data[len(header):]
@@ -70,7 +71,7 @@ async def late_software(dut):
     """Software takes the results late: the filter waits, and nothing is lost"""
     bench = await start(dut)
     rng = np.random.default_rng(bench.rng.getrandbits(32))
-    header = PacketHeader(hops=route(fir_hop(0), to_software_hop(0)), memory_sc32=True).to_bytes()
+    header = PacketHeader(hops=route(fir_hop(0), to_software_hop(0)), memory_format=MemoryFormat.SC32).to_bytes()
     data = rng.integers(-1 << 30, 1 << 30, 2 * 2000).astype("<i4").tobytes()
 
     def send():
@@ -80,7 +81,7 @@ async def late_software(dut):
         from_software = bench.dma.from_software(0)
         from_software.start()
         from_software.send(header + data)
-        return fir(from_memory(data, True), half, 1, 0, Gain(), Gain())
+        return fir(Stream.from_memory(data, MemoryFormat.SC32), half, 1, 0, Gain(), Gain())
 
     def receive(wanted):
         to_software = bench.dma.to_software(0)
@@ -103,17 +104,17 @@ async def weak_signals(dut):
         count = converter.taps + results * decimation
         # Noise of one step makes the rounding to 16 bits harmless
         noise = (rng.uniform(-1, 1, count) + 1j * rng.uniform(-1, 1, count)) / (1 << 15)
-        data = to_memory(tones(count, WANTED + OTHERS) + noise, False)
+        data = to_memory(tones(count, WANTED + OTHERS) + noise, MemoryFormat.SC16)
         # 32 bit samples from the 16 bit ones, so that the results are not rounded to 16 bits
         data = (np.frombuffer(data, "<i2").astype("<i4") << 16).tobytes()
-        header = PacketHeader(hops=converter.hops(5, 0), memory_sc32=True, sample_rate=hz_to_fixed(SAMPLE_RATE)).to_bytes()
+        header = PacketHeader(hops=converter.hops(5, 0), memory_format=MemoryFormat.SC32, sample_rate=hz_to_fixed(SAMPLE_RATE)).to_bytes()
         to_software, from_software = bench.dma.to_software(0), bench.dma.from_software(0)
         to_software.start()
         from_software.start()
         from_software.send(header + data)
         received = to_software.receive()
-        given = from_memory(data, True)
-        output = as_complex(from_memory(received.data[len(header):], True))
+        given = Stream.from_memory(data, MemoryFormat.SC32)
+        output = as_complex(Stream.from_memory(received.data[len(header):], MemoryFormat.SC32))
         np.savez_compressed(output_file_path("down_converter.npz"), given=as_complex(given), output=output,
                             sample_rate=SAMPLE_RATE, decimation=decimation, tuned=TUNED, wanted=WANTED, others=OTHERS)
         wanted = converter.model(given)

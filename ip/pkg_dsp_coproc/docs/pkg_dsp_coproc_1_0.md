@@ -29,7 +29,7 @@ The stream, `t_stream`. Its ready is a signal of its own, because it goes the ot
 | Field | Type | Description |
 | --- | --- | --- |
 | `data` | `t_word`, 64 bits | A header word, or a sample with 32 bit I and Q |
-| `user(0)` | bit | The word belongs to the header |
+| `user(0)` | bit | The word is not a sample: it belongs to the header, or is a result of another kind, such as a detection. All of its 64 bits go to memory, whatever the format of samples is |
 | `user(1)` | bit | With `last`: a block saturated somewhere in this packet |
 | `user(2)` | bit | With `last`: a block found an error in this packet |
 | `last` | bit | The last word of the packet |
@@ -39,6 +39,7 @@ The functions:
 
 | Function | Parameter | Result |
 | --- | --- | --- |
+| `f_memory_size` | `t_memory_format` | Bits of a sample in this format, in units of 4 |
 | `f_header_start` | Word 0 | `t_header_start`: version, number of hops, length, entry |
 | `f_metadata` | Words 0 to 7 | `t_metadata`: tag, time, frequency, sample rate, source |
 | `f_hop` | A hop word | `t_hop`: block number, destinations, where the settings are |

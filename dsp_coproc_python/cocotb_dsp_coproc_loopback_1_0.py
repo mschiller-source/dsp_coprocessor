@@ -13,8 +13,10 @@ from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, LONG, parameterize_test
-from dsp_coproc_python.packet_1_0 import Hop, PacketHeader
+from dsp_coproc_python.model_1_0 import Stream
+from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
+from dsp_coproc_python.samples_1_0 import pack, unpack
 from dsp_coproc_python.sgdma_1_0 import (EVENT_DROP, FROM_SOFTWARE_WINDOW, TO_SOFTWARE_WINDOW, ChannelError,
                                          DmaError, DropReason)
 
@@ -80,6 +82,37 @@ async def random_packets(dut, latency, stall, packets):
     assert bench.memory.max_open_reads > 1 or stall
 
 
+async def conversions(dut):
+    """From each memory format to each other one. A packet that ends inside a sample gets the error flag."""
+    bench = await Bench(dut).start(latency=10)
+    rng = bench.rng
+
+    def run():
+        to_software, from_software = bench.dma.to_software(0), bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        for format_in in MemoryFormat:
+            for format_out in MemoryFormat:
+                for count in (1, 8, rng.randint(2, 300)):
+                    packet = bench.packet(samples=count, memory_format=format_in, memory_format_out=format_out)
+                    header = PacketHeader.from_bytes(packet).to_bytes()
+                    samples = Stream.from_memory(packet[len(header):], format_in)
+                    largest = rng.randrange(count)  # rounding up makes some of them too large
+                    samples.i[largest] = (1 << 31) - (1 << (32 - format_in.sample_bits // 2))
+                    data = pack(*(part >> (32 - format_in.sample_bits // 2) for part in samples[:2]), format_in)
+                    wanted, saturated = samples.to_memory(format_out)
+                    from_software.send(header + data)
+                    check(to_software.receive(), header + wanted, saturated=saturated)
+                    if count == 8 and format_in is not MemoryFormat.SC16:
+                        from_software.send(header + data + rng.randbytes(4))
+                        received = to_software.receive()
+                        assert received.error and len(received.data) == len(header) + format_out.data_bytes(9)
+                        i, q = unpack(received.data[len(header):], format_out)
+                        assert pack(i[:8], q[:8], format_out) == wanted
+
+    await bridge(run)()
+
+
 async def all_lengths(dut):
     """Every way the end of a packet can fall into a beat and into a burst"""
     bench = await Bench(dut).start(latency=10)
@@ -89,9 +122,9 @@ async def all_lengths(dut):
         from_software = bench.dma.from_software(0, buffer_bytes=1024)
         to_software.start()
         from_software.start()
-        for sc32 in (False, True):
+        for memory_format in MemoryFormat:
             for samples in [*range(1, 20), *range(100, 140, 3)]:
-                packet = bench.packet(samples=samples, sc32=sc32)
+                packet = bench.packet(samples=samples, memory_format=memory_format)
                 from_software.send(packet)
                 check(to_software.receive(), packet)
 
@@ -146,11 +179,11 @@ async def in_place(dut):
     await bridge(run)()
 
 
-async def throughput(dut, sc32, fraction):
+async def throughput(dut, memory_format, fraction):
     """A long packet moves at close to one sample per clock through the whole design"""
     bench = await Bench(dut).start(latency=70)  # 280 ns
-    samples = 12000 if not sc32 else 6000
-    packet = bench.packet(samples=samples, sc32=sc32)
+    samples = 48000 * 8 // memory_format.sample_bits
+    packet = bench.packet(samples=samples, memory_format=memory_format)
     ports = {}
 
     def run():
@@ -182,7 +215,7 @@ async def throughput(dut, sc32, fraction):
 async def no_buffers_nothing_lost(dut):
     """Without buffers a packet waits. Channels that have some are not held up by it."""
     bench = await Bench(dut).start()
-    waiting = [bench.packet(0, samples=5000, sc32=False), bench.packet(0, samples=10)]
+    waiting = [bench.packet(0, samples=5000, memory_format=MemoryFormat.SC16), bench.packet(0, samples=10)]
     other = [bench.packet(1, samples=1000) for _ in range(5)]
 
     def run():
@@ -204,6 +237,39 @@ async def no_buffers_nothing_lost(dut):
             check(to_blocked.receive(), packet)
         blocked.flush()
         assert not blocked.status & regs.STATUS_BUSY
+
+    await bridge(run)()
+
+
+async def impatient_receiver(dut):
+    """receive() with a timeout that is much too short loses nothing, not even in the middle of a packet"""
+    bench = await Bench(dut).start()
+    packets = [bench.packet(0, samples=1000) for _ in range(3)]
+
+    def run():
+        from_software = bench.dma.from_software(0)
+        to_software = bench.dma.to_software(0, buffer_bytes=256)
+        to_software.start()
+        from_software.start()
+        in_the_middle = 0
+        for packet in packets:
+            from_software.send(packet)
+            while True:
+                try:
+                    check(to_software.receive(timeout=0), packet)
+                    break
+                except TimeoutError:
+                    in_the_middle += to_software.parts != []
+        assert in_the_middle > 3
+
+        # Buffer by buffer
+        from_software.send(packets[0])
+        parts = [to_software.receive_part()]
+        while not parts[-1].end:
+            parts.append(to_software.receive_part())
+        assert b"".join(part.data for part in parts) == packets[0]
+        assert [part.start for part in parts] == [True] + [False] * (len(parts) - 1)
+        assert all(len(part.data) == 256 for part in parts[:-1])
 
     await bridge(run)()
 
@@ -232,7 +298,7 @@ async def many_open_bursts(dut):
     """More bursts on their way to a slow but parallel memory than the DMA can keep track of"""
     bench = await Bench(dut).start(latency=600, max_open=64)
     channels = range(bench.dma.num_from_software)
-    packets = [bench.packet(channel % 2, samples=5000, sc32=False) for channel in channels]
+    packets = [bench.packet(channel % 2, samples=5000, memory_format=MemoryFormat.SC16) for channel in channels]
 
     def run():
         to_software = [bench.dma.to_software(k, buffer_bytes=8192) for k in range(2)]
@@ -263,9 +329,15 @@ async def stop_from_software(dut, latency, at_least):
         if not received.error:
             check(received, sent)
             return
-        header_bytes = int.from_bytes(sent[4:6], "little") * 8
-        end = 8 if len(received.data) <= header_bytes else 4
-        assert received.data == sent[:len(received.data) - end] + bytes(end)
+        header = PacketHeader.from_bytes(sent)
+        header_bytes = len(header.to_words()) * 8
+        if len(received.data) <= header_bytes:
+            assert received.data == sent[:len(received.data) - 8] + bytes(8)
+        else:
+            assert received.data[:header_bytes] == sent[:header_bytes]
+            parts = zip(*(unpack(data[header_bytes:], header.memory_format) for data in (received.data, sent)))
+            for got, whole in parts:
+                assert got.tolist() == whole[:len(got) - 1].tolist() + [0]
         cut_short.append(len(received.data))
 
     def run():
@@ -280,7 +352,7 @@ async def stop_from_software(dut, latency, at_least):
             bench.hardware.wait_interrupt(bench.rng.choice((0, latency * CLOCK_NS * 1e-9)))
 
             from_software.start()
-            first = bench.packet(samples=3500, sc32=False)
+            first = bench.packet(samples=3500)
             from_software.send(first)
             for _ in range(bench.rng.randrange(max(60, latency // 5))):
                 from_software.status  # takes some time
@@ -369,7 +441,7 @@ async def errors(dut):
             check(received, packet)
 
         def send():
-            from_software.send(bench.packet(samples=300, sc32=False))
+            from_software.send(bench.packet(samples=300, memory_format=MemoryFormat.SC16))
             from_software.wait_for(lambda: False, 20e-6)
 
         def restart():
@@ -491,12 +563,14 @@ parameterize_test(registers_answer, "registers")
 parameterize_test(random_packets, "random_packets_ddr", latency=70, stall=0.0, packets=60 if LONG else 25)
 parameterize_test(random_packets, "random_packets_slow_memory", latency=150, stall=0.6, packets=40 if LONG else 12)
 parameterize_test(random_packets, "random_packets_fast_memory", latency=0, stall=0.0, packets=60 if LONG else 25)
+parameterize_test(conversions, "format_conversions")
 parameterize_test(all_lengths, "lengths")
 parameterize_test(separate_buffers, "header_and_samples_apart")
 parameterize_test(in_place, "send_without_copying")
-parameterize_test(throughput, "throughput_sc16", sc32=False, fraction=0.97)
-parameterize_test(throughput, "throughput_sc32", sc32=True, fraction=0.97)
+for sample_format in MemoryFormat:
+    parameterize_test(throughput, f"throughput_{sample_format.name.lower()}", memory_format=sample_format, fraction=0.97)
 parameterize_test(no_buffers_nothing_lost, "waits_for_buffers")
+parameterize_test(impatient_receiver, "receive_timeouts")
 parameterize_test(many_short_packets, "short_packets_wait")
 parameterize_test(many_open_bursts, "open_bursts")
 parameterize_test(stop_from_software, "stop_while_sending", latency=40, at_least=4)
