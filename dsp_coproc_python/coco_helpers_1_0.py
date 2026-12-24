@@ -19,19 +19,19 @@ from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, MemoryForma
 
 CLOCK_NS = 4  # 250 MHz, the clock the design is for
 # Simulated time after which a test fails. Without it a design that never stops, or never answers,
-# would keep the test running for ever. The longest test takes 1.8 ms.
+# would keep the test running for ever. The longest test takes 1.8 ms, but for the long one, which sets its own limit.
 LIMIT_MS = 6
 LOG_BUSES = os.environ.get("DSP_COPROC_LOG_BUSES") == "1"
 BUSES = ("s_axil", "s_axis", "m_axis", *(f"{side}{number}_axis" for side in "sm" for number in range(16)))
 
 
-def parameterize_test(coroutine, test_name, *args, **kwargs):
+def parameterize_test(coroutine, test_name, *args, limit_ms=LIMIT_MS, **kwargs):
     """Make a cocotb test named test_name of coroutine(dut, *args, **kwargs), in the calling module.
 
     Use this in place of vcst.utils.parameterize_test. It does the same and also ends every test on
     a timer: GHDL ignores a request to finish that cocotb makes from a value change callback, which
     is where a test ends whose last await was for a clock edge. The simulation then never returns.
-    A test that has not ended after LIMIT_MS of simulated time fails.
+    A test that has not ended after limit_ms of simulated time fails.
     """
     module_globals = sys._getframe(1).f_globals
     if test_name in module_globals:
@@ -53,7 +53,7 @@ def parameterize_test(coroutine, test_name, *args, **kwargs):
     test_helper.__name__ = test_name
     test_helper.__qualname__ = test_name
     test_helper.__module__ = module_globals["__name__"]
-    test = cocotb.test(timeout_time=LIMIT_MS, timeout_unit="ms")(test_helper)
+    test = cocotb.test(timeout_time=limit_ms, timeout_unit="ms")(test_helper)
     module_globals[test_name] = test
     return test
 

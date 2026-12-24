@@ -6,6 +6,7 @@
 # nvc_sim       every testbench with NVC, after lint
 # ghdl_sim      the same with GHDL, started by hand
 # questa_sim    the same with Questa, started by hand
+# nvc_long      the tests that take more than 45 minutes each, which the other jobs leave out, with NVC, started by hand
 # vivado_ooc    synthesis, place and route of the coprocessor at 250 MHz, out of context. Runs by itself
 #               when a push changes the design or the build, otherwise started by hand
 #
@@ -64,6 +65,16 @@ nvc_sim:
   extends: .sim
   variables:
     VUNIT_SIMULATOR: nvc
+
+# This takes hours, and other jobs wait for it if the runner has only one slot
+nvc_long:
+  extends: .sim
+  when: manual
+  allow_failure: true
+  timeout: 24h
+  variables:
+    VUNIT_SIMULATOR: nvc
+    RUN_ARGS: "--long"
 
 ghdl_sim:
   extends: .sim

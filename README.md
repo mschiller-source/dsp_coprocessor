@@ -52,6 +52,7 @@ licenses/          Licences of code taken from other projects
 docs/              requirements and design documents
 dsp_coproc_python/ Python package: testbench configurations (tb_*.py), cocotb tests (cocotb_*.py),
                    fixed point models, register map constants, code that can be run in either simulation or for hardware testing.
+test_data/         recordings that tests use, with their sources and licences, in Git LFS
 scripts/           helper scripts: virtual environment, checks used by CI, Vivado build
 vivado/            Vivado build script and constraints
 run.py             runs the testbenches, see below
@@ -89,19 +90,22 @@ The Python package versions are pinned in `requirements_ci.txt` and `requirement
 `run.py` runs every testbench with [VUnit](https://vunit.github.io) and [VCST](https://github.com/joshrsmith/vcst) (cocotb tests under VUnit). The simulator is chosen with the `VUNIT_SIMULATOR` environment variable: `nvc`, `ghdl` or `modelsim` (Questa).
 
 ```
-VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)      # all VHDL-only testbenches
+VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)      # all tests but the long one
 python run.py "*skidbuffer*"                                  # the tests that match a pattern
 python run.py --list                                          # list the tests
+python run.py --long                                          # only the tests that take more than 45 minutes each
 python run.py --known-failures                                # also the tests that show a known, open problem
 python run.py --seed <seed> <test>                            # repeat a run with the seed it printed
 ```
 
 Things to know:
 
-- `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"`, `resampler.png` after `"*tone_error*"` and `detections.png` after `"*detected_echoes*"`. In CI they are among the artifacts of the job.
+- `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"`, `resampler.png` after `"*tone_error*"`, `detections.png` after `"*detected_echoes*"` and `gps.png` after `--long`. In CI they are among the artifacts of the job.
 - Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too. With `DSP_COPROC_LOG_BUSES=1` in the environment the output also has every transfer on the AXI buses.
 - GHDL is much slower than NVC and Questa: up to 25 minutes for one test at the full size.
-- A test counts as long if it takes more than 45 minutes on its own. No test does, so there is no option or CI job for long tests: every run has all of them. Tests with the attribute `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
+- A test counts as long if it takes more than 45 minutes on its own. Such tests only run with `--long`. There is one: `gps_one_second` sends one second of a GPS recording through all blocks, which takes more than two hours with NVC.
+- The tests `gps_*` need the recording in [test_data](test_data/README.md). `git lfs pull` gets it. `--without-attributes .recording` leaves them out.
+- Tests with the attribute `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
 - Use `--unique-sim` with Questa (`VUNIT_SIMULATOR=modelsim`). Now and then it does not return after a test has finished, and with a simulator per test `run.py` ends it.
 - Questa 2025.2 can give a wrong size to an array in a function that has no arguments. It happens when the size comes from a generic, the array has no initial value, and the test sets the generic: Questa then takes the generic's default. Give such an array an initial value.
 
@@ -148,6 +152,7 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
 | `ghdl_sim` | the same with GHDL | started by hand |
 | `questa_sim` | all testbenches with Questa | started by hand |
+| `nvc_long` | the tests that take more than 45 minutes each, which the other jobs leave out, with NVC | started by hand |
 | `vivado_ooc` | the build of the coprocessor with Vivado, see above. Its artifacts are the reports and the routed design | after `nvc_sim` when a push changes the design or the build, otherwise started by hand |
 
 All jobs have the `fpga` tag and run on the runner that has the tool installs and the license.
@@ -163,7 +168,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 7, and those of `dsp_coproc_loopback` |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
-| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 23 |
+| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 28, and a long one |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 38 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 11 |
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |

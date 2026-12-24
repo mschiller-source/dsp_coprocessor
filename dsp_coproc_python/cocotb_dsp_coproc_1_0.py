@@ -17,6 +17,7 @@ from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused
 from dsp_coproc_python.coco_full_blocks_1_0 import every_block_waits
+from dsp_coproc_python.coco_gps_1_0 import SATELLITES, absent_satellite, one_satellite, whole_recording
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
@@ -527,3 +528,8 @@ parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(MemoryFormat
 parameterize_test(one_echo, "lfm_packed_samples", window=HAMMING, formats=(MemoryFormat.SC24, MemoryFormat.SC18))
 parameterize_test(echoes_in_noise, "lfm_echoes_in_noise")
 parameterize_test(echoes_to_detections, "detected_echoes")
+# A recording of GPS satellites, through all blocks on one route
+for number, (prn, _) in enumerate(SATELLITES):
+    parameterize_test(one_satellite, f"gps_prn_{prn}", coeff_set=number, milliseconds=5)
+parameterize_test(absent_satellite, "gps_not_there", milliseconds=5)
+parameterize_test(whole_recording, "gps_one_second", milliseconds=1000, others=50, limit_ms=100)

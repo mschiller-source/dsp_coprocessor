@@ -40,7 +40,8 @@ defaults:
   run:
     shell: bash
 
-# The files in Git LFS are pictures for the documents. No job needs them, so the checkouts leave them out.
+# Git LFS has pictures for the documents, and a recording that some tests use, 62 MB in all. Only the simulations get them,
+# because GitHub limits the LFS traffic of each month.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -78,6 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          lfs: true
       - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
       - name: Run the testbenches
         run: python run.py --xunit-xml sim.xml --num-threads "$(nproc)" ${TEST_PATTERN:+"$TEST_PATTERN"}

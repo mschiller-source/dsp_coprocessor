@@ -351,6 +351,30 @@ behind the FIR. In the simulation of the complete design the FIR decimates 122.8
 from that. Next to three tones of -12, -40 and -70 dB in the band there are two strong ones outside. Without the FIR both would
 alias into the band, one of them already when it decimates. Without the three wanted tones, at their exact places in time, -102 dB of full scale are left.
 
+### Down converter and correlator on one route: GPS satellites
+
+This test uses a [recording](../test_data/README.md) of GPS L1 at 15.36 MSPS. It is no GPS receiver. It shows that the C/A code of a certain
+satellite is in the recording, with every block of the design on one route:
+
+```mermaid
+flowchart LR
+  a["DMA<br/>15.36 MSPS"] --> b["NCO,<br/>multiplier 9"] --> c["FIR<br/>decimates by 3<br/>5.12 MSPS"] --> d["Resampler<br/>4.092 MSPS"]
+  d --> e["FFT"] --> f["Coefficients,<br/>multiplier 16"] --> g["Inverse<br/>FFT"] --> h["CFAR"] --> i["DMA"]
+```
+
+- The NCO takes out the carrier offset of the satellite, which has to be known to about 250 Hz.
+- 4.092 MSPS are 4 samples for each chip of the code. The reference of the correlator is one period of the code: 1023 chips, 4092 samples,
+  1 ms.
+- So there is a detection every millisecond. The bits of the satellite's data take 20 ms each. Where a bit has another sign than the one
+  before, the phase of the detections turns by 180 degrees.
+- For another satellite the same samples go through the same route again. Only the header changes, with another carrier and another
+  coefficient set.
+
+The satellites are 14 to 17 dB above the noise after one period of the code. The simulated design finds PRN 12, 32, 11 and 31 in 5 ms of the
+recording, and nothing for PRN 3, which is not in it. Each run is bit for bit as in the Python model. The model finds all 1000 periods of
+PRN 12 in the whole second, and 23 changes of sign in its data, all of them a multiple of 20 periods apart. The test `gps_one_second` does the
+same with the simulated design. It takes hours, so it only runs with `run.py --long`. The code for it is in `dsp_coproc_python/gps_1_0.py`.
+
 ## 11. Software and operating system
 
 - **Ubuntu 24.04** for the KR260. The repository holds what we add to it, not the system itself: the
@@ -406,3 +430,4 @@ alias into the band, one of them already when it decimates. Without the three wa
 7. **Down converter**: NCO and decimating FIR. *Done in simulation.*
 8. **CFAR detector**. *Done in simulation.*
 9. **Arbitrary resampler**. *Done in simulation.*
+10. **GPS satellites in a recording**, with all blocks on one route. *Done in simulation.*

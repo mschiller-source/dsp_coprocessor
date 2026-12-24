@@ -27,8 +27,14 @@ cli.parser.add_argument("--known-failures", action="store_true",
                         help="also run the tests that show a known, open problem of a design")
 cli.parser.add_argument("--update-timing", action="store_true",
                         help='with "*.timing": write the timing diagrams of the documentation and do not compare them')
+cli.parser.add_argument("--long", action="store_true",
+                        help="run the tests that take more than 45 minutes each, and only them. Otherwise they are left out")
 args = cli.parse_args()
 args.without_attributes = list(args.without_attributes or [])
+if args.long:
+    args.with_attributes = [*(args.with_attributes or []), ".long"]
+else:
+    args.without_attributes.append(".long")
 if not args.known_failures:
     args.without_attributes.append(".known_failure")
 # The cocotb tests run in the simulator and cannot see the option

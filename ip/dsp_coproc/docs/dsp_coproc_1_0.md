@@ -130,3 +130,5 @@ The tightest paths are in the FIR, where one register controls all taps.
 [correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
 behind it, `down_converter` the
 [down converter](../../../docs/requirements.md#10-the-down-converter), and `down_converter_new_rate` the same with the resampler behind it.
+The tests `gps_*` find the codes of [GPS satellites](../../../docs/requirements.md#down-converter-and-correlator-on-one-route-gps-satellites) in a
+recording, with all blocks on one route.
