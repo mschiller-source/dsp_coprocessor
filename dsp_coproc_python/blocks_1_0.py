@@ -20,13 +20,14 @@ from dsp_coproc_python.sgdma_1_0 import Hardware
 
 # Numbers 0 to 7 are the DMA channels to software
 COEFF_MEMORY = 8
-COMPLEX_MULT = 9
+COMPLEX_MULT_0 = 9
 FFT_0 = 10
 FFT_1 = 11
 NCO = 12
 FIR = 13
 CFAR = 14
 RESAMPLER = 15
+COMPLEX_MULT_1 = 16
 TWO_OUTPUTS = (COEFF_MEMORY, NCO)
 
 COEFF_MEMORY_WINDOW = 0x1000
@@ -49,7 +50,7 @@ def coeff_memory_hop(coeff_set: int, block_length: int, gain: Gain = Gain(), blo
                                    | put_bits("block_length", block_length, 32, 16)))
 
 
-def complex_mult_hop(gain: Gain = Gain(), block_id: int = COMPLEX_MULT) -> Hop:
+def complex_mult_hop(gain: Gain = Gain(), block_id: int = COMPLEX_MULT_0) -> Hop:
     return Hop(block_id, settings=(gain.to_word(),))
 
 

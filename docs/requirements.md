@@ -44,6 +44,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D29 | CFAR | Compares the power of a sample with the mean of up to 256 averaging cells before and 256 after it, behind up to 8 guard cells on each side. The header sets these numbers, the threshold, a smallest magnitude, and how neighbouring crossings are grouped into one detection. A detection is 16 bytes: sample number, magnitude and noise in 1/256 dB, phase to 0.001 degree. A trailer with their number ends every packet |
 | D30 | Data that comes rarely | A DMA channel to software hands over what it has when the oldest of it has waited for a time that software sets. The Python driver sets 1 ms by default. So detections do not wait for the end of a long packet |
 | D31 | Resampler | Any ratio of sample rates, for example from 30.72 to 20.46 MSPS, with a Farrow filter. It only lowers the rate. The FIR in front gets close to the output rate and takes away what would alias |
+| D32 | Two multipliers | A down converter and a correlator each need a complex multiplier. With two of them both fit on one route, or run at the same time on two routes, if each has a DMA channel to software of its own |
 
 ## 3. Overview (proposed)
 
@@ -68,12 +69,13 @@ Down converter:  DMA in ─► NCO ═╤═► multiplier ─► decimating FIR
                                 ╘═►
                  the same up to the FIR ─► resampler ─► DMA out
 Detector:        the correlator up to its IFFT ─► CFAR ─► DMA out
+All in one:      the down converter up to the resampler ─► the detector, with the second multiplier
 ```
 
 - The number of DMA channels in each direction is a generic: built as 2 in and 1 out, designed for
   up to 8 and 8.
-- The blocks of section 8 come to 12 router inputs and 10 router outputs, counting two FFTs, two inputs
-  on the multiplier and two outputs each on the NCO and the coefficient memory.
+- The blocks of section 8 and the DMA channels come to 13 router inputs and 12 router outputs, counting two
+  FFTs, two multipliers with two inputs each, and two outputs each on the NCO and the coefficient memory.
 - A 16 x 16 crossbar with 64-bit data was built as a trial for this device: 6,455 LUTs (5.5 %),
   meeting 300 MHz after routing, on its own. A full crossbar is affordable.
 
@@ -193,7 +195,8 @@ their 64 bits, in every format.
 A long packet occupies every block on its route at once. This has three consequences:
 
 1. **A route cannot use the same block twice.** The front of the packet would wait for a block that
-   the rest of the same packet still occupies. The correlator therefore has two FFT instances.
+   the rest of the same packet still occupies. The correlator therefore has two FFT instances, and there
+   is a second multiplier for a down converter in front of it.
 2. **Two packets that share blocks in a different order can block each other forever.** The route
    controller prevents this: it reads the header and starts a packet only when *all* blocks on its
    route are free, then reserves them together. Each is released when the packet's TLAST leaves it.
@@ -237,7 +240,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_router](../ip/pkt_router/docs/pkt_router_1_0.md) | correlator | Router and route controller, sections 3 and 6 |
 | [pkt_shell](../ip/pkt_shell/docs/pkt_shell_1_0.md) | correlator | Block shell with gain control, section 7 |
 | [pkt_fft](../ip/pkt_fft/docs/pkt_fft_1_0.md) | correlator | 8 to 8192 points, one sample per clock. Size, direction, a shift behind each stage, output order and overlap/save can change with each packet. Two of them, each forward or inverse |
-| [pkt_complex_mult](../ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | correlator | Multiplies two inputs, sample by sample. The second is rounded to 18 bits |
+| [pkt_complex_mult](../ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | correlator, down converter | Multiplies two inputs, sample by sample. The second is rounded to 18 bits. Two of them |
 | [pkt_coeff_memory](../ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | correlator | 4 sets of 8192 coefficients of 18+18 bits (generics). The header chooses the set and the block length after which it repeats. Software cannot write a set that a packet is using |
 | [pkt_nco](../ip/pkt_nco/docs/pkt_nco_1_0.md) | down converter | 48-bit phase step and starting phase, programmable dither, 18+18 bits, spurs at least 80 dB down and preferably 100 dB. Every packet starts at the phase in its header |
 | [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
@@ -257,6 +260,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 13 | FIR | [0x2000](../ip/pkt_fir/docs/pkt_fir_regs_1_0.md) |
 | 14 | CFAR | none |
 | 15 | Resampler | none |
+| 16 | Second complex multiplier | none |
 
 ## 9. The correlator
 
@@ -297,7 +301,7 @@ What exists has been routed for the KR260 part, without the processor, at 250 MH
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 36,603 (31 %) | 37 | 22 | 219 | 0.08 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 38,567 (33 %) | 37 | 22 | 225 | 0.20 ns |
 | DMA and router alone, 2 + 1 channels | 4,117 (3.5 %) | 6 | | | 0.49 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be | 22,339 (19 %) | 32 | | | 0.28 ns |
 
@@ -309,9 +313,9 @@ The blocks of the complete coprocessor:
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
 | DMA | 3,213 | 6 | | |
-| Router, with all blocks connected | 5,161 | | | |
+| Router, with all blocks connected | 5,956 | | | |
 | Coefficient memory | 804 | | 4 | 2 |
-| Complex multiplier | 1,182 | | | 6 |
+| Complex multiplier, each of the two | 1,182 | | | 6 |
 | FFT of up to 8192 points, each of the two | 8,607 | 9 | 9 | 26 |
 | NCO | 1,131 | 0.5 | | 5 |
 | FIR, 32 DSPs each for I and Q | 3,298 | 8 | | 66 |

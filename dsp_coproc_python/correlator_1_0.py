@@ -12,7 +12,7 @@ with sample n, so an echo that starts at sample d has its peak at d + len(refere
 """
 import numpy as np
 
-from dsp_coproc_python.blocks_1_0 import (FFT_0, FFT_1, Fft, coeff_memory_hop, complex_mult_hop, fft_hop, route,
+from dsp_coproc_python.blocks_1_0 import (COMPLEX_MULT_1, FFT_0, FFT_1, Fft, coeff_memory_hop, complex_mult_hop, fft_hop, route,
                                           to_software_hop)
 from dsp_coproc_python.model_1_0 import Stream, coeff_memory, complex_mult, fft, quantize
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain
@@ -60,10 +60,14 @@ class Correlator:
         self.scale = (gain.out_gain / (1 << GAIN_FRACTION_BITS) * 2.0 ** -gain.out_shift
                       / largest / self.forward.size)
 
-    def hops(self, coeff_set: int, channel: int, forward_block: int = FFT_0, inverse_block: int = FFT_1, then=()) -> list:
-        """The route of a packet that goes back to software on this channel. then: hops behind the correlator"""
-        return route(fft_hop(self.forward, block_id=forward_block),
-                     coeff_memory_hop(coeff_set, self.forward.size), complex_mult_hop(),
+    def hops(self, coeff_set: int, channel: int, forward_block: int = FFT_0, inverse_block: int = FFT_1, before=(), then=()) -> list:
+        """The route of a packet that goes back to software on this channel
+
+        before and then are the hops in front of the correlator and behind it. It has the second multiplier, so the
+        first one, which a DownConverter uses, can be on the same route.
+        """
+        return route(*before, fft_hop(self.forward, block_id=forward_block),
+                     coeff_memory_hop(coeff_set, self.forward.size), complex_mult_hop(block_id=COMPLEX_MULT_1),
                      fft_hop(self.inverse, self.gain, inverse_block), *then, to_software_hop(channel))
 
     def input_time(self, number):

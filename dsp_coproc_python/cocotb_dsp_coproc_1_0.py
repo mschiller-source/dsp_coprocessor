@@ -11,7 +11,7 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, FFT_0, FFT_1, RESAMPLER, Cfar, CoeffMemory, Fft, FirFilter, Nco,
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, COMPLEX_MULT_0, COMPLEX_MULT_1, FFT_0, FFT_1, Cfar, CoeffMemory, Fft, FirFilter, Nco,
                                           cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
@@ -53,7 +53,8 @@ async def random_correlations(dut, latency, stall, packets):
         number, block_length = rng.randrange(len(sets)), rng.randint(1, memory.set_size)
         gains = random_gain(rng), random_gain(rng)
         bench.tag += 1
-        header = PacketHeader(hops=route(coeff_memory_hop(number, block_length, gains[0]), complex_mult_hop(gains[1]),
+        header = PacketHeader(hops=route(coeff_memory_hop(number, block_length, gains[0]),
+                                         complex_mult_hop(gains[1], rng.choice((COMPLEX_MULT_0, COMPLEX_MULT_1))),
                                          to_software_hop(to)), memory_format=formats[0], memory_format_out=formats[1],
                               tag=bench.tag).to_bytes()
         data, samples = random_samples(rng, rng.choice((1, 2, 3, rng.randint(4, 900))), formats[0])
@@ -93,7 +94,7 @@ async def random_correlations(dut, latency, stall, packets):
 
 
 async def two_packets_multiplied(dut):
-    """Two packets from two channels meet in the multiplier"""
+    """Two packets from two channels meet in a multiplier"""
     bench = await Bench(dut).start(latency=30)
     rng = bench.rng
 
@@ -102,10 +103,10 @@ async def two_packets_multiplied(dut):
         to_software = bench.dma.to_software(0)
         for channel in (*channels, to_software):
             channel.start()
-        for _ in range(12):
+        for number in range(12):
             gain = random_gain(rng)
             count = rng.randint(1, 600)
-            hops = route(complex_mult_hop(gain), to_software_hop(0))
+            hops = route(complex_mult_hop(gain, (COMPLEX_MULT_0, COMPLEX_MULT_1)[number % 2]), to_software_hop(0))
             tag = rng.getrandbits(32)
             headers, data, samples = [], [], []
             for second in (False, True):
@@ -181,7 +182,7 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, RESAMPLER + 1, 255)):  # no block has them: between others, and after the last
+        for number, block in enumerate((2, 7, COMPLEX_MULT_1 + 1, 255)):  # no block has them: between others, and after the last
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1

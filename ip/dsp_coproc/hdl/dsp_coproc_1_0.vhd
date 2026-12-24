@@ -7,7 +7,7 @@
 -- Block numbers in the packet header. They stay the same when a DMA channel is added.
 --   0 to 7  DMA channels to software, as many as there are
 --   8       coefficient memory
---   9       complex multiplier
+--   9, 16   complex multiplier
 --   10, 11  FFT, each of them forward or inverse
 --   12      NCO
 --   13      decimating FIR filter
@@ -103,20 +103,21 @@ end entity;
 architecture rtl of dsp_coproc_1_0 is
 
   constant c_block_coeff_memory : natural := 8;
-  constant c_block_complex_mult : natural := 9;
+  constant c_num_complex_mults  : natural := 2;
   constant c_block_fft          : natural := 10;  -- the first one
   constant c_num_ffts           : natural := 2;
   constant c_block_nco          : natural := 12;
   constant c_block_fir          : natural := 13;
   constant c_block_cfar         : natural := 14;
   constant c_block_resampler    : natural := 15;
-  constant c_num_blocks         : natural := 16;
+  constant c_num_blocks         : natural := 17;
+  type t_blocks is array (natural range <>) of natural;
+  constant c_block_complex_mult : t_blocks(0 to c_num_complex_mults-1) := (9, 16);
 
   -- Router ports. DMA channels come first in the ones to the blocks.
   constant c_to_coeff_memory    : natural := g_num_to_software;
-  constant c_to_complex_mult_1  : natural := g_num_to_software + 1;
-  constant c_to_complex_mult_2  : natural := g_num_to_software + 2;
-  constant c_to_fft             : natural := g_num_to_software + 3;
+  constant c_to_complex_mult    : natural := g_num_to_software + 1;  -- two ports each
+  constant c_to_fft             : natural := c_to_complex_mult + 2*c_num_complex_mults;
   constant c_to_nco             : natural := c_to_fft + c_num_ffts;
   constant c_to_fir             : natural := c_to_nco + 1;
   constant c_to_cfar            : natural := c_to_fir + 1;
@@ -125,7 +126,7 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_from_coeff_1       : natural := 0;
   constant c_from_coeff_2       : natural := 1;
   constant c_from_complex_mult  : natural := 2;
-  constant c_from_fft           : natural := 3;
+  constant c_from_fft           : natural := c_from_complex_mult + c_num_complex_mults;
   constant c_from_nco_1         : natural := c_from_fft + c_num_ffts;
   constant c_from_nco_2         : natural := c_from_nco_1 + 1;
   constant c_from_fir           : natural := c_from_nco_2 + 1;
@@ -141,8 +142,10 @@ architecture rtl of dsp_coproc_1_0 is
     end loop;
     blocks(c_block_coeff_memory) := (in_1  => c_to_coeff_memory, in_2 => c_no_port,
                                      out_1 => c_from_coeff_1, out_2 => c_from_coeff_2);
-    blocks(c_block_complex_mult) := (in_1  => c_to_complex_mult_1, in_2 => c_to_complex_mult_2,
-                                     out_1 => c_from_complex_mult, out_2 => c_no_port);
+    for k in 0 to c_num_complex_mults-1 loop
+      blocks(c_block_complex_mult(k)) := (in_1  => c_to_complex_mult + 2*k, in_2 => c_to_complex_mult + 2*k + 1,
+                                          out_1 => c_from_complex_mult + k, out_2 => c_no_port);
+    end loop;
     for k in 0 to c_num_ffts-1 loop
       blocks(c_block_fft + k) := (in_1  => c_to_fft + k, in_2 => c_no_port,
                                   out_1 => c_from_fft + k, out_2 => c_no_port);
@@ -294,18 +297,20 @@ begin
       i_out_2_ready => from_blocks_ready(c_from_coeff_2)
     );
 
-  complex_mult : entity dsp_coproc.pkt_complex_mult_1_0
-    generic map (g_block_id => c_block_complex_mult)
-    port map (
-      i_clk        => i_clk,
-      i_reset      => reset,
-      i_in_1       => to_blocks(c_to_complex_mult_1),
-      o_in_1_ready => to_blocks_ready(c_to_complex_mult_1),
-      i_in_2       => to_blocks(c_to_complex_mult_2),
-      o_in_2_ready => to_blocks_ready(c_to_complex_mult_2),
-      o_out        => from_blocks(c_from_complex_mult),
-      i_out_ready  => from_blocks_ready(c_from_complex_mult)
-    );
+  gen_complex_mults : for k in 0 to c_num_complex_mults-1 generate
+    complex_mult : entity dsp_coproc.pkt_complex_mult_1_0
+      generic map (g_block_id => c_block_complex_mult(k))
+      port map (
+        i_clk        => i_clk,
+        i_reset      => reset,
+        i_in_1       => to_blocks(c_to_complex_mult + 2*k),
+        o_in_1_ready => to_blocks_ready(c_to_complex_mult + 2*k),
+        i_in_2       => to_blocks(c_to_complex_mult + 2*k + 1),
+        o_in_2_ready => to_blocks_ready(c_to_complex_mult + 2*k + 1),
+        o_out        => from_blocks(c_from_complex_mult + k),
+        i_out_ready  => from_blocks_ready(c_from_complex_mult + k)
+      );
+  end generate;
 
   gen_ffts : for k in 0 to c_num_ffts-1 generate
     fft : entity dsp_coproc.pkt_fft_1_0

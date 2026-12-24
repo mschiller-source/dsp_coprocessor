@@ -87,12 +87,14 @@ class DownConverter:
             raise ValueError(f"with the resampler packets have to start at a multiple of {self.decimation} samples")
         return self.resampler.after(start // self.decimation)
 
+    def blocks(self, coeff_set: int, start: int = 0) -> list:
+        """The hops of a packet, for a route that goes on to other blocks. start: its first sample in the signal"""
+        return [nco_hop(self.oscillator.after(start)), complex_mult_hop(self.mixer_gain), fir_hop(coeff_set, *self.gains),
+                *([resampler_hop(self._resampler_at(start))] if self.resampler else [])]
+
     def hops(self, coeff_set: int, channel: int, start: int = 0) -> list:
-        """The route of a packet that goes back to software on this channel. start: its first sample in the signal"""
-        return route(nco_hop(self.oscillator.after(start)), complex_mult_hop(self.mixer_gain),
-                     fir_hop(coeff_set, *self.gains),
-                     *([resampler_hop(self._resampler_at(start))] if self.resampler else []),
-                     to_software_hop(channel))
+        """The route of a packet that goes back to software on this channel"""
+        return route(*self.blocks(coeff_set, start), to_software_hop(channel))
 
     def model(self, samples: Stream, start: int = 0) -> Stream:
         """What the hardware makes of a packet, bit for bit"""
