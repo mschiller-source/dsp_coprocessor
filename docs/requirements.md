@@ -289,21 +289,30 @@ five echoes, 3 to 20 dB below the noise, give five detections at the right sampl
 
 ![Echoes found by the simulated design](detections.png)
 
-What exists has been routed for the KR260 part, without the processor block, at 250 MHz:
+What exists has been routed for the KR260 part, without the processor, at 250 MHz
+([how](../README.md#building-with-vivado)):
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| DMA and router, 2 + 1 channels from + to software | 4,102 (3.5 %) | 6 | | | 0.51 ns |
-| DMA and router, 8 + 8 channels, the most there can be | 22,268 (19 %) | 32 | | | 0.26 ns |
-| `dsp_coproc`: 2 + 1 channels, coefficient memory and multiplier | 6,080 (5.2 %) | 6 | 4 | 8 | 0.46 ns |
-| `pkt_fft`: one FFT of up to 8192 points | 8,632 (7.4 %) | 9 | 9 | 26 | 0.57 ns |
-| `dsp_coproc`: 2 + 1 channels, coefficient memory, multiplier and two FFTs | 23,844 (20 %) | 24 | 22 | 60 | 0.44 ns |
-| `pkt_nco` | 1,250 (1.1 %) | 0.5 | | 5 | 0.90 ns |
-| `dsp_coproc`: the same and the NCO | 25,850 (22 %) | 24.5 | 22 | 65 | 0.41 ns |
-| `pkt_fir`: 32 DSPs each for I and Q | 3,354 (2.9 %) | 8 | | 66 | 0.45 ns |
-| `dsp_coproc`: the same and the FIR | 29,433 (25 %) | 32.5 | 22 | 131 | 0.28 ns |
-| `pkt_cfar` | 2,631 (2.2 %) | 4.5 | | 4 | 1.11 ns |
-| `dsp_coproc`: the same and the CFAR detector | 33,870 (29 %) | 37 | 22 | 135 | 0.49 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 33,874 (29 %) | 37 | 22 | 135 | 0.17 ns |
+| DMA and router alone, 2 + 1 channels | 4,117 (3.5 %) | 6 | | | 0.49 ns |
+| DMA and router alone, 8 + 8 channels, the most there can be | 22,339 (19 %) | 32 | | | 0.28 ns |
+
+Vivado stops improving a design once it meets the timing, so the slack goes up and down by some tenths
+of a nanosecond from one version to the next.
+
+The blocks of the complete coprocessor:
+
+| | LUT | Block RAM | UltraRAM | DSP |
+| --- | --- | --- | --- | --- |
+| DMA | 3,209 | 6 | | |
+| Router, with all blocks connected | 4,454 | | | |
+| Coefficient memory | 803 | | 4 | 2 |
+| Complex multiplier | 1,182 | | | 6 |
+| FFT of up to 8192 points, each of the two | 8,602 | 9 | 9 | 26 |
+| NCO | 1,131 | 0.5 | | 5 |
+| FIR, 32 DSPs each for I and Q | 3,299 | 8 | | 66 |
+| CFAR detector | 2,590 | 4.5 | | 4 |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.

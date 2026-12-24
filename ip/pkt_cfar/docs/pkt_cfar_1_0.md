@@ -174,7 +174,8 @@ an amplitude of 100 steps, 0.3 degree.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz: 2,631 LUTs, 4,162 registers, 4.5 block RAMs and 4 DSPs, with 1.11 ns to spare. The shell is a quarter of
+As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
+2,590 LUTs, 4,162 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
 the LUTs, and another quarter is the CORDIC.
 
 ## Test

@@ -150,6 +150,10 @@ architecture rtl of dsp_coproc_1_0 is
   end function;
   constant c_blocks : t_block_ports_array(0 to c_num_blocks-1) := f_blocks;
 
+  -- The reset goes to thousands of registers. It starts at a register here and not at the port, so that
+  -- a build of this block on its own routes it and checks its timing.
+  signal reset               : std_logic := '1';
+
   signal axil_in             : t_axil_to_slave;
   signal axil_out            : t_axil_from_slave;
   signal axil_to_blocks      : t_axil_to_slave_array(0 to 2);
@@ -167,6 +171,13 @@ architecture rtl of dsp_coproc_1_0 is
   signal from_blocks_ready   : std_logic_vector(0 to c_num_from_blocks-1);
 
 begin
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      reset <= i_reset;
+    end if;
+  end process;
 
   axil_in <= (awaddr  => s_axil_awaddr,
               awvalid => s_axil_awvalid,
@@ -199,7 +210,7 @@ begin
     generic map (g_windows => (0, 1, 2), g_window_log2 => 12)
     port map (
       i_clk    => i_clk,
-      i_reset  => i_reset,
+      i_reset  => reset,
       i_master => axil_in,
       o_master => axil_out,
       o_slaves => axil_to_blocks,
@@ -210,7 +221,7 @@ begin
     generic map (g_num_from_software => g_num_from_software, g_num_to_software => g_num_to_software)
     port map (
       i_clk           => i_clk,
-      i_reset         => i_reset,
+      i_reset         => reset,
       i_axil          => axil_to_blocks(0),
       o_axil          => axil_from_blocks(0),
       o_irq           => o_irq,
@@ -249,7 +260,7 @@ begin
     generic map (g_num_packets => g_num_from_software, g_blocks => c_blocks)
     port map (
       i_clk               => i_clk,
-      i_reset             => i_reset,
+      i_reset             => reset,
       i_packets           => packets,
       o_packets_ready     => packets_ready,
       o_to_blocks         => to_blocks,
@@ -266,7 +277,7 @@ begin
     generic map (g_block_id => c_block_coeff_memory, g_num_sets => g_coeff_sets, g_set_size_log2 => g_coeff_set_log2)
     port map (
       i_clk         => i_clk,
-      i_reset       => i_reset,
+      i_reset       => reset,
       i_axil        => axil_to_blocks(1),
       o_axil        => axil_from_blocks(1),
       i_in          => to_blocks(c_to_coeff_memory),
@@ -281,7 +292,7 @@ begin
     generic map (g_block_id => c_block_complex_mult)
     port map (
       i_clk        => i_clk,
-      i_reset      => i_reset,
+      i_reset      => reset,
       i_in_1       => to_blocks(c_to_complex_mult_1),
       o_in_1_ready => to_blocks_ready(c_to_complex_mult_1),
       i_in_2       => to_blocks(c_to_complex_mult_2),
@@ -295,7 +306,7 @@ begin
       generic map (g_block_id => c_block_fft + k, g_max_log2 => g_fft_max_log2)
       port map (
         i_clk       => i_clk,
-        i_reset     => i_reset,
+        i_reset     => reset,
         i_in        => to_blocks(c_to_fft + k),
         o_in_ready  => to_blocks_ready(c_to_fft + k),
         o_out       => from_blocks(c_from_fft + k),
@@ -307,7 +318,7 @@ begin
     generic map (g_block_id => c_block_nco)
     port map (
       i_clk         => i_clk,
-      i_reset       => i_reset,
+      i_reset       => reset,
       i_in          => to_blocks(c_to_nco),
       o_in_ready    => to_blocks_ready(c_to_nco),
       o_out_1       => from_blocks(c_from_nco_1),
@@ -320,7 +331,7 @@ begin
     generic map (g_block_id => c_block_fir, g_num_dsps => g_fir_num_dsps)
     port map (
       i_clk       => i_clk,
-      i_reset     => i_reset,
+      i_reset     => reset,
       i_axil      => axil_to_blocks(2),
       o_axil      => axil_from_blocks(2),
       i_in        => to_blocks(c_to_fir),
@@ -333,7 +344,7 @@ begin
     generic map (g_block_id => c_block_cfar)
     port map (
       i_clk       => i_clk,
-      i_reset     => i_reset,
+      i_reset     => reset,
       i_in        => to_blocks(c_to_cfar),
       o_in_ready  => to_blocks_ready(c_to_cfar),
       o_out       => from_blocks(c_from_cfar),

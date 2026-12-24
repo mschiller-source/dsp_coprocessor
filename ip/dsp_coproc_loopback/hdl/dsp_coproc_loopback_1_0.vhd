@@ -87,14 +87,19 @@ end entity;
 architecture rtl of dsp_coproc_loopback_1_0 is
 
   function f_blocks return t_block_ports_array is
-    variable blocks : t_block_ports_array(0 to g_num_to_software-1);
+    -- Questa 2025.2 needs the initial value: without it the array has the size of the generic's default
+    variable blocks : t_block_ports_array(0 to g_num_to_software-1) := (others => c_no_block);
   begin
     for k in blocks'range loop
-      blocks(k) := (in_1 => k, in_2 => c_no_port, out_1 => c_no_port, out_2 => c_no_port);
+      blocks(k).in_1 := k;
     end loop;
     return blocks;
   end function;
   constant c_blocks : t_block_ports_array(0 to g_num_to_software-1) := f_blocks;
+
+  -- The reset goes to thousands of registers. It starts at a register here and not at the port, so that
+  -- a build of this block on its own routes it and checks its timing.
+  signal reset               : std_logic := '1';
 
   signal axil_to_dma         : t_axil_to_slave;
   signal axil_from_dma       : t_axil_from_slave;
@@ -111,6 +116,13 @@ architecture rtl of dsp_coproc_loopback_1_0 is
   signal from_blocks         : t_stream_array(0 to 0) := (others => c_stream_idle);
 
 begin
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      reset <= i_reset;
+    end if;
+  end process;
 
   axil_to_dma <= (awaddr  => s_axil_awaddr,
                   awvalid => s_axil_awvalid,
@@ -143,7 +155,7 @@ begin
     generic map (g_num_from_software => g_num_from_software, g_num_to_software => g_num_to_software)
     port map (
       i_clk           => i_clk,
-      i_reset         => i_reset,
+      i_reset         => reset,
       i_axil          => axil_to_dma,
       o_axil          => axil_from_dma,
       o_irq           => o_irq,
@@ -182,7 +194,7 @@ begin
     generic map (g_num_packets => g_num_from_software, g_blocks => c_blocks)
     port map (
       i_clk               => i_clk,
-      i_reset             => i_reset,
+      i_reset             => reset,
       i_packets           => packets,
       o_packets_ready     => packets_ready,
       o_to_blocks         => to_blocks,
