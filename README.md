@@ -79,9 +79,9 @@ python run.py --seed <seed> <test>                            # repeat a run wit
 Things to know:
 
 - `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"` and `detections.png` after `"*detected_echoes*"`. In CI they are among the artifacts of the job.
-- Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too.
+- Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too. With `DSP_COPROC_LOG_BUSES=1` in the environment the output also has every transfer on the AXI buses.
 - Testbenches that a simulator cannot run in reasonable time carry an attribute: `.noghdl` (very slow in GHDL, or not possible in it), `.noquestafree` (not with the free Questa Altera Starter edition). Leave them out with `--without-attributes .noghdl`.
-- Tests with the attribute `.long_only` take hours and only run with `--long`. Tests with `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
+- Tests with the attribute `.long` try more random packets with `--long`. Those with `.long_only` only run with it; at the moment no test has this one. Tests with `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
 - Questa works on a machine that has it (`VUNIT_SIMULATOR=modelsim`), but CI does not use it. Use `--unique-sim` with it: Questa now and then does not return after a test has finished, and with a simulator per test `run.py` ends it.
 
 ## Adding a testbench
@@ -117,7 +117,7 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | `lint` | `ruff` on the Python sources, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, analysis of all VHDL with NVC and GHDL | always |
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
 | `ghdl_sim` | the same with GHDL, without `.noghdl` | started by hand |
-| `nvc_long_sim` | NVC with `--long`, only the testbenches it makes longer (`--with-attributes .long`), many hours | started by hand |
+| `nvc_long_sim` | NVC with `--long`, only the testbenches it makes longer (`--with-attributes .long`), a few minutes | started by hand |
 
 All jobs have the `fpga` tag and run on the runner that has the tool installs and the license.
 

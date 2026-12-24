@@ -6,6 +6,7 @@
 #   SPDX-License-Identifier: BSD-2-Clause
 """Helpers for the cocotb testbenches"""
 import asyncio
+import logging
 import os
 import random
 import sys
@@ -21,6 +22,8 @@ LONG = os.environ.get("DSP_COPROC_LONG_TESTS") == "1"
 # Simulated time after which a test fails. Without it a design that never stops, or never answers,
 # would keep the test running for ever. The longest test takes 0.4 ms.
 LIMIT_MS = 6 if LONG else 2.5
+LOG_BUSES = os.environ.get("DSP_COPROC_LOG_BUSES") == "1"
+BUSES = ("s_axil", "s_axis", "m_axis", *(f"{side}{number}_axis" for side in "sm" for number in range(16)))
 
 
 def parameterize_test(coroutine, test_name, *args, **kwargs):
@@ -66,7 +69,14 @@ def output_file_path(filename) -> str:
 
 
 async def start_clock_and_reset(dut, cycles: int = 5) -> None:
-    """Start i_clk and hold i_reset for some cycles. Call it before making AXI bus objects."""
+    """Start i_clk and hold i_reset for some cycles. Call it before making AXI bus objects.
+
+    It also keeps the bus objects from logging each transfer. This was nine tenths of the output of all tests,
+    and GitLab does not read a test report of more than 30 MB.
+    """
+    if not LOG_BUSES:
+        for bus in BUSES:
+            logging.getLogger(f"cocotb.{dut._name}.{bus}").setLevel(logging.WARNING)
     dut.i_reset.value = 1
     Clock(dut.i_clk, CLOCK_NS, unit="ns").start()
     await ClockCycles(dut.i_clk, cycles)
