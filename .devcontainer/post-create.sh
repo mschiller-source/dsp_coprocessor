@@ -10,6 +10,14 @@ if ! git submodule update --init --recursive; then
     echo "Could not fetch the submodules; fix Git access and run .devcontainer/post-create.sh again" >&2
 fi
 
+# Pictures and other binary files are in Git LFS, see .gitattributes
+if ! command -v git-lfs > /dev/null; then
+    sudo apt-get update -qq && sudo apt-get install -y -qq git-lfs
+fi
+if ! { git lfs install && git lfs pull; }; then
+    echo "Could not get the files in Git LFS; run .devcontainer/post-create.sh again" >&2
+fi
+
 # Only installs what the image does not already have in these versions
 if ! pip install --quiet --upgrade -r requirements_ci.txt; then
     echo "Could not install requirements_ci.txt; run .devcontainer/post-create.sh again" >&2

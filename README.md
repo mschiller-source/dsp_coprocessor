@@ -48,11 +48,14 @@ an incompatible change makes a new file (`_2_0`) next to the old one, so designs
 
 ## Getting started
 
-Clone with the submodules:
+Install [Git LFS](https://git-lfs.com) first: pictures and other binary files are in it, see `.gitattributes`. Then clone with the submodules:
 
 ```
+git lfs install                       # once per user
 git clone --recurse-submodules <url>
 ```
+
+In a clone made without Git LFS those files are only small text files. `git lfs pull` gets their content. The dev container installs Git LFS.
 
 The simulators and Python packages come from the `fpga_docker` image, which the CI jobs also use. Either open the checkout in the dev container (`.devcontainer`, for VS Code), or make a virtual environment on a machine that has a simulator:
 The FPGA docker image in use is from https://github.com/mschiller-source/fpga_docker (published as ghcr.io/mschiller-source/fpga_docker:latest)
