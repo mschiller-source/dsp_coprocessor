@@ -75,6 +75,8 @@ git clone --recurse-submodules <url>
 
 In a clone made without Git LFS those files are only small text files. `git lfs pull` gets their content. The dev container installs Git LFS.
 
+The dev container also has `tmux` and the `claude` command, and goes on running when VS Code is closed. [Claude Code without VS Code](https://github.com/mschiller-source/fpga_docker#claude-code-without-vs-code) has the commands for a session that survives a lost connection.
+
 The simulators and Python packages come from the `fpga_docker` image, which the CI jobs also use. Either open the checkout in the dev container (`.devcontainer`, for VS Code), or make a virtual environment on a machine that has a simulator:
 The FPGA docker image in use is from https://github.com/mschiller-source/fpga_docker (published as ghcr.io/mschiller-source/fpga_docker:latest)
 

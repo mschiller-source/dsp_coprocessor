@@ -28,4 +28,10 @@ if [ -f setup.py ] || [ -f pyproject.toml ]; then
     pip install --quiet -e .
 fi
 
+# The claude command, for sessions in tmux that go on when VS Code loses its connection:
+# https://github.com/mschiller-source/fpga_docker#claude-code-without-vs-code
+if ! install-claude; then
+    echo "Could not install Claude Code; run .devcontainer/post-create.sh again" >&2
+fi
+
 fpga-env-check || true
