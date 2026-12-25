@@ -30,10 +30,9 @@ entity fft_twiddle_1_0 is
   );
   port (
     i_clk       : in  std_logic;
-    i_reset     : in  std_logic;  -- synchronous, active high
-    i_start     : in  std_logic;  -- before the first sample of a packet
+    i_clear     : in  std_logic;  -- synchronous, active high: at a reset, and before a packet
 
-    -- Stable for a whole packet
+    -- Stable for a whole packet, from some clocks before its first sample
     i_bypass    : in  std_logic;
     i_paired    : in  std_logic;  -- for g_pair: the first of the two stages is not bypassed
 
@@ -86,15 +85,27 @@ architecture rtl of fft_twiddle_1_0 is
   constant c_table_latency : positive := 3;
   constant c_latency      : positive := c_table_latency + 4 + c_shift_round_latency;
 
+  -- Copies next to where they are used, because the originals are far away and go to all stages
+  signal clear            : std_logic := '1';
+  attribute keep          : string;
+  attribute keep of clear : signal is "true";  -- or synthesis makes one register of the copies in all units
+  signal bypass           : std_logic := '1';
+  signal paired           : std_logic;
+
   signal count            : unsigned(g_size_log2-1 downto 0) := (others => '0');
   signal step             : unsigned(1 downto 0);
   signal exponent         : unsigned(g_size_log2-1 downto 0) := (others => '0');
-  type t_quadrants is array (1 to 2) of unsigned(1 downto 0);
-  signal quadrant         : t_quadrants;
+  signal quadrant         : unsigned(1 downto 0);
+  signal exchange         : std_logic;  -- of sine and cosine
+  signal negative_i       : std_logic;
+  signal negative_q       : std_logic;
   signal table_data       : std_logic_vector(2*c_coefficient_width-1 downto 0);
   signal table_data_2     : std_logic_vector(2*c_coefficient_width-1 downto 0);
   signal w_i              : t_factor;
   signal w_q              : t_factor;
+  -- Behind an adder, so not in the DSPs: they can be far away, and have a register of their own
+  attribute keep of w_i   : signal is "true";
+  attribute keep of w_q   : signal is "true";
 
   signal samples          : t_fft_sample_array(1 to c_latency) := (others => c_fft_idle);
   signal product_i        : signed(c_data_width+c_coefficient_width downto 0);
@@ -103,13 +114,37 @@ architecture rtl of fft_twiddle_1_0 is
   signal result_q         : t_fft_part;
   signal saturated        : std_logic_vector(1 to 2);
 
+  -- One LUT for each bit, in front of the carry chain
+  function f_choose(
+    a, b                  : t_factor;
+    use_b                 : std_logic;
+    negative              : std_logic
+  ) return t_factor is
+    variable value        : t_factor;
+  begin
+    value := b when use_b = '1' else a;
+    if negative = '1' then
+      value := not value;
+    end if;
+    return value + ('0' & negative);
+  end function;
+
 begin
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      clear  <= i_clear;
+      bypass <= i_bypass;
+      paired <= i_paired;
+    end if;
+  end process;
 
   ------------------------------------------------------------------------------
   -- Exponent
   ------------------------------------------------------------------------------
   gen_step : if g_pair generate
-    step <= count(g_size_log2-2) & (count(g_size_log2-1) and i_paired);
+    step <= count(g_size_log2-2) & (count(g_size_log2-1) and paired);
   else generate
     step <= '0' & count(g_size_log2-1);
   end generate;
@@ -124,7 +159,7 @@ begin
           exponent <= (others => '0');
         end if;
       end if;
-      if i_reset = '1' or i_start = '1' then
+      if clear = '1' then
         count    <= (others => '0');
         exponent <= (others => '0');
       end if;
@@ -141,15 +176,16 @@ begin
     if rising_edge(i_clk) then
       table_data   <= c_table(to_integer(exponent(c_table_log2-1 downto 0)));
       table_data_2 <= table_data;
-      quadrant     <= exponent(g_size_log2-1 downto g_size_log2-2) & quadrant(1);
+      quadrant     <= exponent(g_size_log2-1 downto g_size_log2-2);
 
       cosine := signed(table_data_2(c_coefficient_width-1 downto 0));
       sine   := signed(table_data_2(2*c_coefficient_width-1 downto c_coefficient_width));
-      case quadrant(2) is
-        when "00"   => w_i <= cosine;  w_q <= -sine;
-        when "01"   => w_i <= -sine;   w_q <= -cosine;
-        when others => w_i <= -cosine; w_q <= sine;  -- e is less than 3/4 * M
-      end case;
+      -- cosine - j * sine, times -j for each quarter of the circle. e is less than 3/4 * M.
+      exchange     <= quadrant(0);
+      negative_i   <= quadrant(0) or quadrant(1);
+      negative_q   <= not quadrant(1);
+      w_i          <= f_choose(cosine, sine, exchange, negative_i);
+      w_q          <= f_choose(sine, cosine, exchange, negative_q);
     end if;
   end process;
 
@@ -160,7 +196,7 @@ begin
   begin
     if rising_edge(i_clk) then
       samples <= i_sample & samples(1 to c_latency-1);
-      if i_reset = '1' then
+      if clear = '1' then
         for k in samples'range loop
           samples(k).valid <= '0';
         end loop;
@@ -194,12 +230,12 @@ begin
     if rising_edge(i_clk) then
       o_sample    <= samples(c_latency);
       o_saturated <= '0';
-      if i_bypass = '0' then
+      if bypass = '0' then
         o_sample.i  <= result_i;
         o_sample.q  <= result_q;
         o_saturated <= samples(c_latency).valid and (or saturated);
       end if;
-      if i_reset = '1' then
+      if clear = '1' then
         o_sample.valid <= '0';
       end if;
     end if;

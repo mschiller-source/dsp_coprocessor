@@ -13,7 +13,7 @@ flowchart LR
   stream --> hop["Hop words<br/>find g_block_id"]
   stream --> regs["Settings registers<br/>g_settings_words"]
   pos --> hop
-  hop -- "first word" --> regs
+  hop -- "words until they come" --> regs
   start --> valid["Check"]
   hop -- "number of words" --> valid
   valid --> ovalid(["o_valid"])

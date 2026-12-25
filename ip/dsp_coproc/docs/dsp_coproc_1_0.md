@@ -21,8 +21,9 @@ flowchart LR
   router <--> mult1["16: pkt_complex_mult"]
   axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
   decoder --> dma
-  decoder --> coeff
-  decoder --> fir
+  decoder --> async["axil_async<br/>axil_decoder"]
+  async --> coeff
+  async --> fir
   dma --> irq(["o_irq"])
 ```
 
@@ -59,6 +60,23 @@ flowchart LR
   a["DMA"] --> b["down converter<br/>12, 9, 13, 15"] --> c["correlator<br/>10, 8, 16, 11"] --> d["14: CFAR"] --> e["0: DMA"]
 ```
 
+## Two clocks
+
+| Clock | MHz | What works with it |
+| --- | --- | --- |
+| `i_clk` | 300 | Both AXI ports, the DMA with its registers and the interrupt |
+| `i_clk_flow` | 350 | The router and all processing blocks: one sample per clock on each route |
+
+The two can have any ratio and phase, and can also be the same clock. Data crosses in the DMA, as [beats of 128 bits](../../axi_sgdma/docs/axi_sgdma_1_0.md#two-clocks).
+The registers of the processing blocks are behind an [axil_async](../../axil_async/docs/axil_async_1_0.md). A write to them still has its response only when the block has the
+value.
+
+**Each clock has its own reset, and either one resets the whole design.** [sync_reset](../../sync_bits/docs/sync_bits_1_0.md#resets) keeps both sides in reset together for long enough, whichever ends first,
+and lets the side of the registers out last. Until then the design accepts no access to a register, so software has to wait. Both clocks have to run for this.
+
+**One MMCM can make both clocks:** from 100 MHz, times 10.5 to a VCO of 1050 MHz, then divided by 3.5 to 300 MHz and by 3 to 350 MHz. Only output 0 can divide by 3.5. The VCO
+has to be between 800 and 1600 MHz in this speed grade.
+
 ## Blocks and registers
 
 Both stay the same when a DMA channel or a block is added.
@@ -78,8 +96,8 @@ Both stay the same when a DMA channel or a block is added.
 ## Adding a block
 
 1. Write its core and put a [pkt_shell](../../pkt_shell/docs/pkt_shell_1_0.md) around it.
-2. Give it the next block number, and its router ports in `f_blocks`.
-3. Give it a window of the decoder if it has registers.
+2. Give it the next block number, and its router ports in `f_blocks`. It gets `i_clk_flow` and its own bit of `reset_block`.
+3. If it has registers, give it a window of `decoder_flow`, the decoder behind the `axil_async`.
 4. Add it to `blocks_1_0.py`, and its arithmetic to `model_1_0.py`.
 
 ## Generics
@@ -97,8 +115,10 @@ Both stay the same when a DMA channel or a block is added.
 
 | Name | Direction | Type | Description |
 | --- | --- | --- | --- |
-| `i_clk` | in | `std_logic` | The one clock of the design, 250 MHz. Both AXI ports use it |
+| `i_clk` | in | `std_logic` | Clock of both AXI ports, the DMA and the interrupt, 300 MHz |
 | `i_reset` | in | `std_logic` | Synchronous reset, active high. See the known issues |
+| `i_clk_flow` | in | `std_logic` | Clock of the router and the processing blocks, 350 MHz |
+| `i_reset_flow` | in | `std_logic` | Synchronous reset, active high |
 | `o_irq` | out | `std_logic` | Interrupt, active high, as long as an enabled event is pending |
 | `s_axil_*` | bus | | Registers, AXI4-Lite slave with 16 bit addresses and 32 bit data |
 | `m_axi_aw*` | bus | | Memory, AXI4 master, write address: 40 bits, INCR bursts of up to 16 beats |
@@ -113,6 +133,8 @@ Both stay the same when a DMA channel or a block is added.
 - **Software cannot reset it.** If a route hangs, see [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues), only `i_reset`
   helps. The board design has to give software a way to set it.
 - **Reset only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
+- **After a reset load all coefficients again.** The memories keep their content, but a write can be repeated just before the reset gets to them.
+- **`i_reset_flow` alone takes some clocks to get to `i_clk`.** An access to a register that begins within 10 clocks after it can stay without an answer. `i_reset` works at once.
 - There is one NCO, one coefficient memory, one FIR, one resampler and one CFAR detector. So only one correlator and one down converter can run at a time. For both at once, `g_num_to_software` has to be at least 2.
 - The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
 
@@ -120,13 +142,14 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part at 250 MHz, without the processor block, with 2 channels from software and 1 to software: 38,557 LUTs (33 %),
-48,803 registers (21 %), 37 of 144 block RAMs, 22 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.21 ns to spare.
-The tightest paths are in the FIR, from the counter of its phase through the delay lines to the DSPs.
+Routed for the KR260 part with 300 and 350 MHz, without the processor block, with 2 channels from software and 1 to software: 34,034 LUTs (29 %),
+52,457 registers (22 %), 37 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.05 ns to spare.
+The tightest paths are in the FIR, from the delay lines to the DSPs and to the next delay line.
 
 ## Test
 
-`python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model. The tests `lfm_*` run the
+`python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model, with 300 and 350 MHz. The tests `*_any_clocks` use random
+clocks from 1:3 to 3:1. The tests `lfm_*` run the
 [correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
 behind it, `down_converter` the
 [down converter](../../../docs/requirements.md#10-the-down-converter), and `down_converter_new_rate` the same with the resampler behind it.

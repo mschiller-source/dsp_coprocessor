@@ -9,9 +9,9 @@ its mathematics and one shell.
 
 ```mermaid
 flowchart LR
-  in1(["i_in_1"]) --> ctl["Packet<br/>control"]
-  in2(["i_in_2"]) --> ctl
-  in1 -.-> set["pkt_settings"]
+  in1(["i_in_1"]) --> reg1["Register"] --> ctl["Packet<br/>control"]
+  in2(["i_in_2"]) --> reg2["Register"] --> ctl
+  reg1 -.-> set["pkt_settings"]
   ctl -- "samples" --> shin["Input shift<br/>shift_round"]
   set -- "o_settings" --> core
   shin --> core[["Core, not part<br/>of the shell"]]
@@ -44,8 +44,9 @@ Settings word 0 of every block with this shell:
 
 A block that gets a part of its settings from AXI registers writes what it had into the header, so that software finds it in the header that comes
 back. `i_write_mask(k)` has a 1 for each bit of settings word k that the block writes, and `i_write_data(k)` has the values. The values can depend
-on the word itself, such as the number of a set: it is on `i_in_1` in the clock in which `o_settings_taken(k)` is high, and `i_write_data(k)` has to be
-there in the same clock. The settings that the core gets on `o_settings` are those that came in.
+on the word itself, such as the number of a set: it is on `o_settings_word` in the clock in which `o_settings_taken(k)` is high, and `i_write_data(k)`
+has to be there in the same clock. That is not the clock in which the word is on `i_in_1`, which is earlier. The settings that the core gets on
+`o_settings` are those that came in.
 
 What the block writes must still be true when the samples come, which can be much later. So it must not change
 
@@ -59,13 +60,15 @@ clocks between the two.
 
 ![Timing between shell and core](pkt_shell_timing.svg)
 
-- **`o_start`** comes 5 clocks before the first sample. The settings are stable from then on until `o_active` falls.
+- **Each input has a register** that keeps its word until the shell takes it. Everything is decided behind it, so there is no path from an
+  input straight to an output. The first sample, D0, is in this register while the shell checks the settings, and D1 waits outside.
+- **`o_start`** comes at least 5 clocks before the first sample. The settings are stable from then on until `o_active` falls.
 - **The core never stops.** It takes a sample whenever `o_valid` is high, and gives each result with `i_valid` at most
   `g_core_latency` clocks later. The shell takes samples only while its FIFO has room for all results on their way.
   A core can also keep a result back until the next one is ready or the packet ends, as the FIR does. That needs no more room.
 - **One `i_last` for each `o_last`.** A core can give fewer results than it gets samples, but always the last one.
-- **Latency of a block:** 14 clocks and that of its core, or 8 with `g_word_results`, where there is no output gain. Here a sample goes in during clock 18 and its result
-  comes out in clock 40.
+- **Latency of a block:** 14 clocks and that of its core, or 8 with `g_word_results`, where there is no output gain. Here D1 goes in during clock 20 and its result
+  comes out in clock 43. A header word, and a sample that is only copied to the first output, takes 3 clocks.
 - **`g_buffered`** is for a core with memory of its own, like the FFT. It can give more or fewer results than it
   gets samples. It gets samples while `i_ready` is high, and up to 9 more after that. It gives results while `o_room` is
   high, and the last one at most `g_core_latency` clocks after that.
@@ -112,9 +115,10 @@ clocks between the two.
 | `o_out_2` | out | `t_stream` | Second output stream |
 | `i_out_2_ready` | in | `std_logic` | Its ready |
 | `o_settings` | out | `t_word_array(0 to g_settings_words-1)` | To the core: its settings. Word 0 is the gain word |
-| `i_settings_ok` | in | `std_logic` | From the core: it can work with these settings |
+| `i_settings_ok` | in | `std_logic` | From the core: it can work with these settings. The shell looks at it in the clock after their last word was taken, the first one with `o_settings_valid`. So a core that checks them with a register can only do that with the words before the last one, as the FFT does |
 | `o_settings_valid` | out | `std_logic` | To the core: the packet needs its settings. High from the clock after their last word to the last result, or until the packet is refused |
 | `o_settings_taken` | out | `std_logic_vector(0 to g_settings_words-1)` | To the core: bit k is high in the clock in which word k of the settings goes by |
+| `o_settings_word` | out | `t_word` | To the core: that word |
 | `i_write_data` | in | `t_word_array(0 to g_settings_words-1)` | From the core: what it writes into its settings in the header, see above |
 | `i_write_mask` | in | `t_word_array(0 to g_settings_words-1)` | From the core: the bits that it writes |
 | `o_active` | out | `std_logic` | To the core: high from `o_start` to the last result |
@@ -138,7 +142,7 @@ clocks between the two.
 ## Known issues
 
 - **One packet at a time.** The next packet comes in only when the last result of the one before is in the output FIFO.
-  So between two packets a block is idle for its latency. That is 22 clocks for the NCO and the multiplier, but two
+  So between two packets a block is idle for its latency. That is 23 clocks for the NCO, but two
   frames for the [FFT](../../pkt_fft/docs/pkt_fft_1_0.md#known-issues).
 - The flags come with the last word. The samples before it have left by then.
 - The header of the second input is thrown away. If two packets meet in a block, only the settings in the first

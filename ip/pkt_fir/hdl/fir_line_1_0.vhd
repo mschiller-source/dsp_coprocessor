@@ -5,6 +5,8 @@
 -- Description: A piece of a delay line for samples: a memory in LUTs with 32 words. A word can be read
 --              in the clock after it was written, and until the end of the clock in which it is
 --              written again.
+--              The addresses and i_write come a clock before the data that they are for. Their registers
+--              are here, one set for each memory, so that they can be next to it.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -15,7 +17,8 @@ use ieee.numeric_std.all;
 
 entity fir_line_1_0 is
   generic (
-    g_width         : positive
+    g_width         : positive;
+    g_one_address   : boolean  -- the two addresses are the same: only i_write_address is used
   );
   port (
     i_clk           : in  std_logic;
@@ -34,17 +37,42 @@ architecture rtl of fir_line_1_0 is
   attribute ram_style  : string;
   attribute ram_style of ram : signal is "distributed";
 
+  signal write         : std_logic := '0';
+  signal write_address : unsigned(4 downto 0) := (others => '0');
+  signal read_address  : unsigned(4 downto 0) := (others => '0');
+  -- Without this Vivado makes one register out of those of all memories
+  attribute keep       : string;
+  attribute keep of write         : signal is "true";
+  attribute keep of write_address : signal is "true";
+
 begin
 
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      if i_write = '1' then
-        ram(to_integer(i_write_address)) <= i_data;
+      write         <= i_write;
+      write_address <= i_write_address;
+      if write = '1' then
+        ram(to_integer(write_address)) <= i_data;
       end if;
     end if;
   end process;
 
-  o_data <= ram(to_integer(i_read_address));
+  gen_address : if g_one_address generate
+    read_address <= write_address;
+  else generate
+    signal local : unsigned(4 downto 0) := (others => '0');
+    attribute keep of local : signal is "true";
+  begin
+    process (i_clk)
+    begin
+      if rising_edge(i_clk) then
+        local <= i_read_address;
+      end if;
+    end process;
+    read_address <= local;
+  end generate;
+
+  o_data <= ram(to_integer(read_address));
 
 end architecture;

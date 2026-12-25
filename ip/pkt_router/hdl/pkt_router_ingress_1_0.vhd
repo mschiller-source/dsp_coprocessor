@@ -43,7 +43,7 @@ end entity;
 
 architecture rtl of pkt_router_ingress_1_0 is
 
-  type t_state is (s_store, s_wait, s_replay, s_pass, s_drop);
+  type t_state is (s_store, s_short, s_wait, s_replay, s_pass, s_drop);
   signal state     : t_state := s_store;
 
   signal words     : t_word_array(0 to 31);  -- the first c_common_words + c_max_hops are used
@@ -56,8 +56,16 @@ architecture rtl of pkt_router_ingress_1_0 is
   signal last_word : unsigned(4 downto 0);                     -- position of the last hop
   signal start     : t_header_start;
   signal tag       : std_logic_vector(31 downto 0);
+  -- Word 0 is checked when it comes out of the memory again, in two steps: the parts of f_header_ok, then all of it.
+  -- That is done 4 clocks after it came in, and long before the end of the list of hops in a good header.
+  signal checking   : std_logic_vector(1 to 3) := (others => '0');  -- word 0 is in the memory, in read_word, in parts
+  signal version_ok : std_logic;
+  signal hops_ok    : std_logic;
+  signal length_ok  : std_logic;
+  signal is_good    : std_logic;
+  signal is_bad     : std_logic := '0';
   signal advance   : std_logic;
-  signal waiting   : std_logic;
+  signal waiting   : std_logic := '0';       -- state = s_wait, in a register of its own for the controller
   signal replay_valid : std_logic := '0';
   signal replay_done  : std_logic := '0';  -- the word in read_word is the last one
 
@@ -78,10 +86,12 @@ begin
     end if;
   end process;
 
-  address <= to_unsigned(c_common_words, 5) + i_hop when state = s_wait else count;
+  with state select address <=
+    to_unsigned(c_common_words, 5) + i_hop when s_wait,
+    count                                  when s_replay,
+    (others => '0')                        when others;
   advance <= '1' when state = s_wait or replay_valid = '0' or i_stream_ready = '1' else '0';
 
-  waiting   <= '1' when state = s_wait else '0';
   o_request <= (waiting      => waiting,
                 tag          => tag,
                 num_hops     => start.num_hops(4 downto 0),
@@ -119,32 +129,51 @@ begin
     variable header : t_header_start;
   begin
     if rising_edge(i_clk) then
-      o_drop <= '0';
+      o_drop     <= '0';
+      checking   <= '0' & checking(1 to 2);
+      header     := f_header_start(read_word);
+      version_ok <= '1' when header.magic = c_header_magic and header.version = c_header_version else '0';
+      hops_ok    <= '1' when header.num_hops >= 1 and header.num_hops <= c_max_hops
+                    and header.entry_hop < header.num_hops else '0';
+      length_ok  <= '1' when header.header_words >= c_common_words + resize(header.num_hops, 16) else '0';
+      if checking(3) = '1' then
+        is_good <= version_ok and hops_ok and length_ok;
+        is_bad  <= not (version_ok and hops_ok and length_ok);
+      end if;
 
       case state is
         when s_store =>
-          header := f_header_start(i_packet.data);
           if i_packet.valid = '1' then
             count <= count + 1;
             if count = 0 then
-              start     <= header;
-              last_word <= to_unsigned(c_common_words - 1, 5) + header.num_hops(4 downto 0);
+              start       <= f_header_start(i_packet.data);
+              last_word   <= to_unsigned(c_common_words - 1, 5) + unsigned(i_packet.data(28 downto 24));  -- num_hops
+              checking(1) <= '1';
+              is_good     <= '0';
             elsif count = 1 then
               tag <= i_packet.data(31 downto 0);
             end if;
+          end if;
 
-            if i_packet.last = '1' then
-              -- Not even one word behind the list of hops
-              o_drop        <= '1';
-              o_drop_reason <= c_drop_header when count = 0 and not f_header_ok(header) else c_drop_short;
-              count         <= (others => '0');
-            elsif count = 0 and not f_header_ok(header) then
-              o_drop        <= '1';
-              o_drop_reason <= c_drop_header;
-              state         <= s_drop;
-            elsif count /= 0 and count = last_word then
-              state         <= s_wait;
-            end if;
+          if i_packet.valid = '1' and i_packet.last = '1' then
+            -- Not even one word behind the list of hops
+            state         <= s_short;
+          elsif is_bad = '1' then
+            o_drop        <= '1';
+            o_drop_reason <= c_drop_header;
+            state         <= s_drop;
+          elsif i_packet.valid = '1' and is_good = '1' and count = last_word then
+            waiting       <= '1';
+            state         <= s_wait;
+          end if;
+
+        when s_short =>
+          count <= (others => '0');
+          if is_good = '1' or is_bad = '1' then
+            o_drop        <= '1';
+            o_drop_reason <= c_drop_header when is_bad = '1' else c_drop_short;
+            is_bad        <= '0';
+            state         <= s_store;
           end if;
 
         when s_wait =>
@@ -152,8 +181,10 @@ begin
           replay_valid <= '0';
           replay_done  <= '0';
           if i_start = '1' then
+            waiting       <= '0';
             state         <= s_replay;
           elsif i_reject = '1' then
+            waiting       <= '0';
             o_drop        <= '1';
             o_drop_reason <= i_reject_reason;
             state         <= s_drop;
@@ -180,7 +211,8 @@ begin
           end if;
 
         when s_drop =>
-          count <= (others => '0');
+          count  <= (others => '0');
+          is_bad <= '0';
           if i_packet.valid = '1' and i_packet.last = '1' then
             state <= s_store;
           end if;
@@ -189,6 +221,9 @@ begin
       if i_reset = '1' then
         state        <= s_store;
         count        <= (others => '0');
+        checking     <= (others => '0');
+        waiting      <= '0';
+        is_bad       <= '0';
         replay_valid <= '0';
         o_drop       <= '0';
       end if;

@@ -4,7 +4,8 @@
 -- Unit name:   axil_decoder_1_0
 -- Description: Connects one AXI4-Lite master to several slaves, by address. The address space is
 --              divided into windows of 2**g_window_log2 bytes; g_windows gives the window of each
---              slave. An access to any other window is answered with DECERR.
+--              slave, and c_axil_others those that no other one has. Without such a slave an access to
+--              any other window is answered with DECERR.
 --              One write and one read at a time, meant for registers.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
@@ -68,6 +69,12 @@ architecture rtl of axil_decoder_1_0 is
     slave  <= 0;
     found  := false;
     for k in 0 to c_num_slaves-1 loop
+      if g_windows(g_windows'low + k) = c_axil_others then
+        slave <= k;
+        found := true;
+      end if;
+    end loop;
+    for k in 0 to c_num_slaves-1 loop
       if g_windows(g_windows'low + k) = window then
         slave <= k;
         found := true;
@@ -91,10 +98,11 @@ begin
                     rready  => '1');
   end generate;
 
-  o_master.awready <= '1' when wr_state = s_idle and have_aw = '0' else '0';
-  o_master.wready  <= '1' when wr_state = s_idle and have_w = '0' else '0';
+  -- Not in reset: the reset can go on after the master is out of its own, and what is taken then is lost
+  o_master.awready <= '1' when wr_state = s_idle and have_aw = '0' and i_reset = '0' else '0';
+  o_master.wready  <= '1' when wr_state = s_idle and have_w = '0' and i_reset = '0' else '0';
   o_master.bvalid  <= bvalid;
-  o_master.arready <= '1' when rd_state = s_idle else '0';
+  o_master.arready <= '1' when rd_state = s_idle and i_reset = '0' else '0';
   o_master.rvalid  <= rvalid;
 
   process (i_clk)

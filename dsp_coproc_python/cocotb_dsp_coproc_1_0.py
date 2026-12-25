@@ -1,6 +1,9 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
-"""dsp_coproc: packets from software through the processing blocks and back, bit for bit as in model_1_0"""
+"""dsp_coproc: packets from software through the processing blocks and back, bit for bit as in model_1_0
+
+The clocks are those of the real design, 300 and 350 MHz, but for the tests that end with _any_clocks.
+"""
 from itertools import pairwise
 
 import cocotb
@@ -15,11 +18,11 @@ from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, COMPLEX_MULT_0, C
                                           cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
-from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused, with_clocks
 from dsp_coproc_python.coco_flow_1_0 import calculated_flows, times_of_echoes, times_of_tones
-from dsp_coproc_python.coco_full_blocks_1_0 import every_block_waits
+from dsp_coproc_python.coco_full_blocks_1_0 import every_block_waits, resets_at_any_time
 from dsp_coproc_python.coco_gps_1_0 import SATELLITES, absent_satellite, one_satellite, whole_recording
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
 from dsp_coproc_python.detections_1_0 import DetectionReader, Detections
@@ -211,7 +214,7 @@ def read_in_parts(rng, reader, packet) -> None:
 
 async def detections_to_software(dut):
     """The words of the CFAR detector, which are not samples, come to software whole in every memory format"""
-    bench = await Bench(dut).start(latency=70, stall=0.2)
+    bench = await Bench(dut).start(latency=84, stall=0.2)
     rng = bench.rng
 
     def run():
@@ -250,14 +253,14 @@ async def detections_to_software(dut):
 
 async def detections_on_the_way(dut):
     """Software has the detections of a packet that goes on and on soon after they are found"""
-    bench = await Bench(dut).start(latency=70)
+    bench = await Bench(dut).start(latency=84)
     rng = np.random.default_rng(bench.rng.getrandbits(32))
     settings = Cfar(Cfar.alpha_for(1e-12, 32), 16)  # the noise alone gives no detection, whatever the seed
     header = PacketHeader(hops=route(cfar_hop(settings), to_software_hop(0)), sample_rate=hz_to_fixed(1e6))
     max_wait = 3e-6
     # Some 2 us are for reading and writing the memory, the detector itself, and the register accesses of the driver
     margin = 3e-6
-    size, clock = 2000, CLOCK_NS * 1e-9
+    size, clock = 2000, bench.flow_clock_ns * 1e-9
     pieces, peaks, slack = [], [], []
     for number in range(12):
         i, q = (np.rint(rng.normal(0, 100, size)).astype(np.int64) for _ in "iq")
@@ -307,7 +310,7 @@ async def correlator(dut):
 
     Overlap/save with frames of 128 and a reference of 33 samples, so 96 new samples in each frame.
     """
-    bench = await Bench(dut).start(latency=70)
+    bench = await Bench(dut).start(latency=84)
     rng = np.random.default_rng(bench.rng.getrandbits(32))
     size, length = 128, 33
     overlap = length - 1
@@ -356,7 +359,7 @@ async def correlator(dut):
 
 async def mixer(dut):
     """The NCO and the multiplier shift a tone to zero, with a phase that goes on from packet to packet"""
-    bench = await Bench(dut).start(latency=70)
+    bench = await Bench(dut).start(latency=84)
     rate, frequency = 125e6, 17.3e6
 
     def run():
@@ -387,7 +390,7 @@ async def mixer(dut):
 
 async def signal_generator(dut):
     """The oscillator alone goes to software, while the samples of the packet go nowhere"""
-    bench = await Bench(dut).start(latency=70)
+    bench = await Bench(dut).start(latency=84)
 
     def run():
         to_software = bench.dma.to_software(0)
@@ -409,7 +412,7 @@ async def signal_generator(dut):
 
 async def two_ffts_at_once(dut):
     """Both FFT blocks work at the same time, on packets from and to channels of their own"""
-    bench = await Bench(dut).start(latency=70)
+    bench = await Bench(dut).start(latency=84)
 
     def run(channel, block_id):
         rng = np.random.default_rng(bench.rng.getrandbits(32))
@@ -433,9 +436,9 @@ async def two_ffts_at_once(dut):
         await task
 
 
-async def throughput(dut):
-    """A long packet moves through the blocks at close to one sample per clock"""
-    bench = await Bench(dut).start(latency=70)  # 280 ns
+async def throughput(dut, memory_format):
+    """A long packet moves through the blocks with one sample in every clock of i_clk_flow"""
+    bench = await Bench(dut).start(latency=84)  # 280 ns
     count = 10000
     times = []
 
@@ -443,15 +446,16 @@ async def throughput(dut):
         memory = CoeffMemory(bench.hardware)
         coefficients = random_coefficients(bench.rng, memory.set_size)
         memory.load(0, *coefficients)
-        header = PacketHeader(hops=route(coeff_memory_hop(0, 50), complex_mult_hop(Gain(1)), to_software_hop(0)))
-        data, samples = random_samples(bench.rng, count, MemoryFormat.SC16)
+        header = PacketHeader(hops=route(coeff_memory_hop(0, 50), complex_mult_hop(Gain(1)), to_software_hop(0)),
+                              memory_format=memory_format)
+        data, samples = random_samples(bench.rng, count, memory_format)
         result = complex_mult(samples, coeff_memory(samples, coefficients, 50, Gain()), Gain(1))
         to_software = bench.dma.to_software(0, buffer_bytes=8192)
         from_software = bench.dma.from_software(0, buffer_bytes=8192)
         to_software.start()
         from_software.start()
         from_software.send(header.to_bytes() + data)
-        data_out, saturated = result.to_memory(MemoryFormat.SC16)
+        data_out, saturated = result.to_memory(memory_format)
         check(to_software.receive(), header.to_bytes() + data_out, saturated=saturated)
 
     async def watch():
@@ -463,9 +467,9 @@ async def throughput(dut):
     watcher = cocotb.start_soon(watch())
     await bridge(run)()
     watcher.cancel()
-    clocks = (times[-1] - times[0]) / CLOCK_NS
+    clocks = (times[-1] - times[0]) / bench.flow_clock_ns
     dut._log.info(f"{count} samples in {clocks:.0f} clocks")
-    assert count / clocks > 0.97
+    assert count / clocks > 0.995
 
 
 async def real_sizes(dut):
@@ -505,7 +509,7 @@ async def real_sizes(dut):
     await bridge(run)()
 
 
-parameterize_test(random_correlations, "random_packets_ddr", latency=70, stall=0.0, packets=30)
+parameterize_test(random_correlations, "random_packets_ddr", latency=84, stall=0.0, packets=30)
 parameterize_test(random_correlations, "random_packets_slow_memory", latency=150, stall=0.6, packets=20)
 parameterize_test(two_packets_multiplied, "two_channels_multiplied")
 parameterize_test(both_outputs_to_software, "coefficients_to_software")
@@ -514,18 +518,31 @@ parameterize_test(correlator, "correlation")
 parameterize_test(two_ffts_at_once, "two_ffts")
 parameterize_test(mixer, "shift_to_zero")
 parameterize_test(signal_generator, "chirp_to_software")
-parameterize_test(throughput, "one_sample_per_clock")
+for sample_format in MemoryFormat:
+    parameterize_test(throughput, f"one_sample_per_clock_{sample_format.name.lower()}", memory_format=sample_format)
 parameterize_test(real_sizes, "default_sizes")
 parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
 parameterize_test(new_rate, "down_converter_new_rate")
 parameterize_test(every_block_waits, "late_software", reset=False)
 parameterize_test(every_block_waits, "reset_while_full", reset=True)
+parameterize_test(resets_at_any_time, "resets_while_moving")
 parameterize_test(times_of_tones, "flow_tones", count=6)
 parameterize_test(times_of_echoes, "flow_echoes", count=4)
 parameterize_test(calculated_flows, "flow_calculation")
 parameterize_test(detections_to_software, "detections")
 parameterize_test(detections_on_the_way, "detections_of_a_long_packet")
+# Clocks of any ratio, new ones in every run: data, registers, drops, detections and resets cross between them
+for name, (test, settings) in {
+        "random_packets": (random_correlations, dict(latency=70, stall=0.2, packets=20)),
+        "two_channels_multiplied": (two_packets_multiplied, {}),
+        "unusable_packets": (bad_packets, {}),
+        "down_converter_packets": (packets_without_gap, {}),
+        "detections": (detections_to_software, {}),
+        "late_software": (every_block_waits, dict(reset=False)),
+        "reset_while_full": (every_block_waits, dict(reset=True)),
+        "resets_while_moving": (resets_at_any_time, {})}.items():
+    parameterize_test(with_clocks, f"{name}_any_clocks", test, **settings)
 # The correlator of full size. Several tests, so that they can run at the same time.
 parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(MemoryFormat.SC32,))
 parameterize_test(one_echo, "lfm_hamming", window=HAMMING, formats=(MemoryFormat.SC32, MemoryFormat.SC16))

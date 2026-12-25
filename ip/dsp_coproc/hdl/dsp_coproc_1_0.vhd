@@ -4,6 +4,10 @@
 -- Unit name:   dsp_coproc_1_0
 -- Description: The DSP coprocessor: scatter gather DMA, router, and the processing blocks.
 --
+-- There are two clocks, and they can have any ratio and phase. i_clk is that of all ports, of the DMA and
+-- its registers. i_clk_flow is that of the router and the blocks, so it sets how many samples per second
+-- they can process. The DMA takes the packets from one to the other, and axil_async the registers of the blocks.
+--
 -- Block numbers in the packet header. They stay the same when a DMA channel is added.
 --   0 to 7  DMA channels to software, as many as there are
 --   8       coefficient memory
@@ -43,7 +47,9 @@ entity dsp_coproc_1_0 is
   );
   port (
     i_clk          : in  std_logic;
-    i_reset        : in  std_logic;  -- synchronous, active high
+    i_reset        : in  std_logic;  -- synchronous, active high. A reset of one clock resets both.
+    i_clk_flow     : in  std_logic;
+    i_reset_flow   : in  std_logic;  -- synchronous to i_clk_flow, active high
     o_irq          : out std_logic;  -- level, active high
 
     -- Registers
@@ -159,14 +165,25 @@ architecture rtl of dsp_coproc_1_0 is
   end function;
   constant c_blocks : t_block_ports_array(0 to c_num_blocks-1) := f_blocks;
 
-  -- The reset goes to thousands of registers. It starts at a register here and not at the port, so that
-  -- a build of this block on its own routes it and checks its timing.
-  signal reset               : std_logic := '1';
+  -- The resets go to thousands of registers. They start at registers and not at the ports, so that a build of
+  -- this block on its own routes them and checks their timing.
+  signal reset               : std_logic;
+  signal reset_flow          : std_logic;
+  -- Each block has a register of its own for it, a clock later. No packet and no register access can come so early.
+  signal reset_block         : std_logic_vector(c_block_coeff_memory to c_num_blocks-1) := (others => '1');
+  attribute keep             : string;
+  attribute keep of reset_block : signal is "true";  -- or synthesis makes one register of them
 
   signal axil_in             : t_axil_to_slave;
   signal axil_out            : t_axil_from_slave;
-  signal axil_to_blocks      : t_axil_to_slave_array(0 to 2);
-  signal axil_from_blocks    : t_axil_from_slave_array(0 to 2);
+  signal axil_to_parts       : t_axil_to_slave_array(0 to 1);    -- the DMA, and all blocks together
+  signal axil_from_parts     : t_axil_from_slave_array(0 to 1);
+
+  -- From here on all signals are with i_clk_flow
+  signal axil_to_flow        : t_axil_to_slave;
+  signal axil_from_flow      : t_axil_from_slave;
+  signal axil_to_blocks      : t_axil_to_slave_array(0 to 1);
+  signal axil_from_blocks    : t_axil_from_slave_array(0 to 1);
 
   signal packets             : t_stream_array(0 to g_num_from_software-1);
   signal packets_ready       : std_logic_vector(0 to g_num_from_software-1);
@@ -181,10 +198,20 @@ architecture rtl of dsp_coproc_1_0 is
 
 begin
 
-  process (i_clk)
+  resets : entity dsp_coproc.sync_reset_1_0
+    port map (
+      i_clk_a   => i_clk,
+      i_reset_a => i_reset,
+      o_reset_a => reset,
+      i_clk_b   => i_clk_flow,
+      i_reset_b => i_reset_flow,
+      o_reset_b => reset_flow
+    );
+
+  process (i_clk_flow)
   begin
-    if rising_edge(i_clk) then
-      reset <= i_reset;
+    if rising_edge(i_clk_flow) then
+      reset_block <= (others => reset_flow);
     end if;
   end process;
 
@@ -216,12 +243,35 @@ begin
   m_axi_arprot   <= "000";
 
   decoder : entity dsp_coproc.axil_decoder_1_0
-    generic map (g_windows => (0, 1, 2), g_window_log2 => 12)
+    generic map (g_windows => (0, c_axil_others), g_window_log2 => 12)
     port map (
       i_clk    => i_clk,
       i_reset  => reset,
       i_master => axil_in,
       o_master => axil_out,
+      o_slaves => axil_to_parts,
+      i_slaves => axil_from_parts
+    );
+
+  axil_crossing : entity dsp_coproc.axil_async_1_0
+    port map (
+      i_clk_master   => i_clk,
+      i_reset_master => reset,
+      i_master       => axil_to_parts(1),
+      o_master       => axil_from_parts(1),
+      i_clk_slave    => i_clk_flow,
+      i_reset_slave  => reset_flow,
+      o_slave        => axil_to_flow,
+      i_slave        => axil_from_flow
+    );
+
+  decoder_flow : entity dsp_coproc.axil_decoder_1_0
+    generic map (g_windows => (1, 2), g_window_log2 => 12)
+    port map (
+      i_clk    => i_clk_flow,
+      i_reset  => reset_flow,
+      i_master => axil_to_flow,
+      o_master => axil_from_flow,
       o_slaves => axil_to_blocks,
       i_slaves => axil_from_blocks
     );
@@ -231,8 +281,10 @@ begin
     port map (
       i_clk           => i_clk,
       i_reset         => reset,
-      i_axil          => axil_to_blocks(0),
-      o_axil          => axil_from_blocks(0),
+      i_clk_flow      => i_clk_flow,
+      i_reset_flow    => reset_flow,
+      i_axil          => axil_to_parts(0),
+      o_axil          => axil_from_parts(0),
       o_irq           => o_irq,
       m_axi_awaddr    => m_axi_awaddr,
       m_axi_awlen     => m_axi_awlen,
@@ -268,8 +320,8 @@ begin
   router : entity dsp_coproc.pkt_router_1_0
     generic map (g_num_packets => g_num_from_software, g_blocks => c_blocks)
     port map (
-      i_clk               => i_clk,
-      i_reset             => reset,
+      i_clk               => i_clk_flow,
+      i_reset             => reset_flow,
       i_packets           => packets,
       o_packets_ready     => packets_ready,
       o_to_blocks         => to_blocks,
@@ -285,10 +337,10 @@ begin
   coeff_memory : entity dsp_coproc.pkt_coeff_memory_1_0
     generic map (g_block_id => c_block_coeff_memory, g_num_sets => g_coeff_sets, g_set_size_log2 => g_coeff_set_log2)
     port map (
-      i_clk         => i_clk,
-      i_reset       => reset,
-      i_axil        => axil_to_blocks(1),
-      o_axil        => axil_from_blocks(1),
+      i_clk         => i_clk_flow,
+      i_reset       => reset_block(c_block_coeff_memory),
+      i_axil        => axil_to_blocks(0),
+      o_axil        => axil_from_blocks(0),
       i_in          => to_blocks(c_to_coeff_memory),
       o_in_ready    => to_blocks_ready(c_to_coeff_memory),
       o_out_1       => from_blocks(c_from_coeff_1),
@@ -301,8 +353,8 @@ begin
     complex_mult : entity dsp_coproc.pkt_complex_mult_1_0
       generic map (g_block_id => c_block_complex_mult(k))
       port map (
-        i_clk        => i_clk,
-        i_reset      => reset,
+        i_clk        => i_clk_flow,
+        i_reset      => reset_block(c_block_complex_mult(k)),
         i_in_1       => to_blocks(c_to_complex_mult + 2*k),
         o_in_1_ready => to_blocks_ready(c_to_complex_mult + 2*k),
         i_in_2       => to_blocks(c_to_complex_mult + 2*k + 1),
@@ -316,8 +368,8 @@ begin
     fft : entity dsp_coproc.pkt_fft_1_0
       generic map (g_block_id => c_block_fft + k, g_max_log2 => g_fft_max_log2)
       port map (
-        i_clk       => i_clk,
-        i_reset     => reset,
+        i_clk       => i_clk_flow,
+        i_reset     => reset_block(c_block_fft + k),
         i_in        => to_blocks(c_to_fft + k),
         o_in_ready  => to_blocks_ready(c_to_fft + k),
         o_out       => from_blocks(c_from_fft + k),
@@ -328,8 +380,8 @@ begin
   nco : entity dsp_coproc.pkt_nco_1_0
     generic map (g_block_id => c_block_nco)
     port map (
-      i_clk         => i_clk,
-      i_reset       => reset,
+      i_clk         => i_clk_flow,
+      i_reset       => reset_block(c_block_nco),
       i_in          => to_blocks(c_to_nco),
       o_in_ready    => to_blocks_ready(c_to_nco),
       o_out_1       => from_blocks(c_from_nco_1),
@@ -341,10 +393,10 @@ begin
   fir : entity dsp_coproc.pkt_fir_1_0
     generic map (g_block_id => c_block_fir, g_num_dsps => g_fir_num_dsps)
     port map (
-      i_clk       => i_clk,
-      i_reset     => reset,
-      i_axil      => axil_to_blocks(2),
-      o_axil      => axil_from_blocks(2),
+      i_clk       => i_clk_flow,
+      i_reset     => reset_block(c_block_fir),
+      i_axil      => axil_to_blocks(1),
+      o_axil      => axil_from_blocks(1),
       i_in        => to_blocks(c_to_fir),
       o_in_ready  => to_blocks_ready(c_to_fir),
       o_out       => from_blocks(c_from_fir),
@@ -354,8 +406,8 @@ begin
   cfar : entity dsp_coproc.pkt_cfar_1_0
     generic map (g_block_id => c_block_cfar)
     port map (
-      i_clk       => i_clk,
-      i_reset     => reset,
+      i_clk       => i_clk_flow,
+      i_reset     => reset_block(c_block_cfar),
       i_in        => to_blocks(c_to_cfar),
       o_in_ready  => to_blocks_ready(c_to_cfar),
       o_out       => from_blocks(c_from_cfar),
@@ -365,8 +417,8 @@ begin
   resampler : entity dsp_coproc.pkt_resampler_1_0
     generic map (g_block_id => c_block_resampler)
     port map (
-      i_clk       => i_clk,
-      i_reset     => reset,
+      i_clk       => i_clk_flow,
+      i_reset     => reset_block(c_block_resampler),
       i_in        => to_blocks(c_to_resampler),
       o_in_ready  => to_blocks_ready(c_to_resampler),
       o_out       => from_blocks(c_from_resampler),

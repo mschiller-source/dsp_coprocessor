@@ -136,7 +136,7 @@ begin
     farrow : entity dsp_coproc.resampler_farrow_1_0
       port map (
         i_clk    => i_clk,
-        i_valid  => control(c_half_band_latency).valid,
+        i_valid  => control(c_half_band_latency-1).valid,
         i_even   => even,
         i_odd    => odd,
         i_half   => half_and_nu_late(c_nu_width),

@@ -47,6 +47,7 @@ architecture rtl of fifo_sync_1_0 is
   signal wr_ptr    : unsigned(g_depth_log2-1 downto 0) := (others => '0');
   signal rd_ptr    : unsigned(g_depth_log2-1 downto 0) := (others => '0');
   signal ram_count : unsigned(g_depth_log2 downto 0)   := (others => '0');
+  signal ram_valid : std_logic := '0';  -- ram_count is not 0. In a register, as every bit of o_data waits for it.
   signal count     : unsigned(g_depth_log2 downto 0)   := (others => '0');
   signal out_valid : std_logic := '0';
   signal ready     : std_logic;
@@ -57,7 +58,7 @@ begin
 
   ready   <= not ram_count(g_depth_log2);  -- the top bit is set only when the RAM is full
   write   <= i_valid and ready;
-  fetch   <= '1' when ram_count /= 0 and (out_valid = '0' or i_ready = '1') else '0';
+  fetch   <= ram_valid and (i_ready or not out_valid);
 
   o_ready <= ready;
   o_valid <= out_valid;
@@ -90,8 +91,10 @@ begin
 
       if write = '1' and fetch = '0' then
         ram_count <= ram_count + 1;
+        ram_valid <= '1';
       elsif write = '0' and fetch = '1' then
         ram_count <= ram_count - 1;
+        ram_valid <= '0' when ram_count = 1 else '1';
       end if;
       if write = '1' and (out_valid and i_ready) = '0' then
         count <= count + 1;
@@ -103,6 +106,7 @@ begin
         wr_ptr    <= (others => '0');
         rd_ptr    <= (others => '0');
         ram_count <= (others => '0');
+        ram_valid <= '0';
         count     <= (others => '0');
         out_valid <= '0';
       end if;

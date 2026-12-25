@@ -162,7 +162,7 @@ async def flushes(dut, pause, most):
         dut.i_room.value = int(rng.random() < 0.9)
         if dut.o_beat_valid.value == 1:
             beats += dut.o_beat.value.to_unsigned().to_bytes(16, "little")
-        packet, bits = came[words_in[-5]]
+        packet, bits = came[words_in[-6]]
         held = beats or packet > number or packet == number and bits > 8 * len(got)
         assert dut.o_holding.value == 1 or not held or dut.o_burst_valid.value == 1
         if dut.o_burst_valid.value == 1:

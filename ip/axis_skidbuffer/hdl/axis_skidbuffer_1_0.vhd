@@ -3,7 +3,7 @@
 --
 -- Unit name:   axis_skidbuffer_1_0
 -- Description: Registers every signal of an AXI stream in both directions, TREADY included, and
---              still passes one beat per clock. Cuts long paths between blocks and in the router.
+--              still passes one beat per clock. Cuts long paths between blocks.
 --              One clock of latency, holds up to two beats.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller

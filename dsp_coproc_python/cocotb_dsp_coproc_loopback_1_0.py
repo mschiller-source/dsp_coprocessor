@@ -12,7 +12,7 @@ from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused, sleep
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
@@ -186,7 +186,7 @@ async def in_place(dut):
 
 
 async def throughput(dut, memory_format, fraction):
-    """A long packet moves at close to one sample per clock through the whole design"""
+    """A long packet moves at close to one sample per clock of the router through the whole design"""
     bench = await Bench(dut).start(latency=70)  # 280 ns
     samples = 48000 * 8 // memory_format.sample_bits
     packet = bench.packet(samples=samples, memory_format=memory_format)
@@ -218,7 +218,7 @@ async def throughput(dut, memory_format, fraction):
     watcher = cocotb.start_soon(watch())
     await bridge(run)()
     watcher.cancel()
-    clocks = (ports["last"] - ports["first"]) / CLOCK_NS
+    clocks = (ports["last"] - ports["first"]) / bench.flow_clock_ns
     dut._log.info(f"{samples} samples in {clocks:.0f} clocks")
     assert samples / clocks > fraction
 
@@ -306,7 +306,7 @@ async def wrong_calls(dut):
     bench = await Bench(dut).start()
 
     def run():
-        for max_wait in (-1, 18):
+        for max_wait in (-1, 1.01 * (1 << 32) / bench.dma.clock_hz):
             refused(ValueError, bench.dma.to_software, 0, max_wait=max_wait)
         to_software = bench.dma.to_software(0)
         from_software = bench.dma.from_software(0, descriptors=4, buffer_bytes=1024)
@@ -583,7 +583,7 @@ async def stop_from_software(dut, latency, at_least):
             from_software.start()
             from_software.send(bench.packet(samples=1))
             from_software.stop()
-            bench.hardware.wait_interrupt(bench.rng.choice((0, latency * CLOCK_NS * 1e-9)))
+            bench.hardware.wait_interrupt(bench.rng.choice((0, latency * bench.clock_ns * 1e-9)))
 
             from_software.start()
             first = bench.packet(samples=3500)

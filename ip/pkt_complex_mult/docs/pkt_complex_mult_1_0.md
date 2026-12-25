@@ -61,7 +61,7 @@ both inputs have one.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-1,181 LUTs, 1,715 registers and 6 DSPs. Most of the LUTs are the variable shifts.
+1,244 LUTs, 1,727 registers and 6 DSPs. Most of the LUTs are the variable shifts.
 
 ## Test
 

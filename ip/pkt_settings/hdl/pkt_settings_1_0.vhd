@@ -49,12 +49,23 @@ end entity;
 
 architecture rtl of pkt_settings_1_0 is
 
-  signal position     : unsigned(15 downto 0) := (others => '0');  -- of the word in the header
-  signal start        : t_header_start;
+  -- What is worked out from a word of the header is in registers when the next word comes: where the list of
+  -- hops ends, the highest place that the settings can start at, and how far away they are.
+  type t_part is (s_start, s_common, s_hops, s_settings);
+  signal part         : t_part := s_start;                         -- of the header, that the next word belongs to
+  signal position     : unsigned(4 downto 0);                      -- of that word, up to the end of the list of hops
+  signal last_hop     : unsigned(4 downto 0);                      -- its position
+  signal last_start   : signed(17 downto 0);                       -- where the settings can start at the latest
+  -- The parts of f_header_ok, and one clock later all of it. The first setting comes much later.
+  signal check        : std_logic := '0';
+  signal version_ok   : std_logic;
+  signal hops_ok      : std_logic;
+  signal length_ok    : std_logic;
   signal header_ok    : std_logic := '0';
   signal found        : std_logic := '0';                          -- the hop of this block
-  signal first_word   : unsigned(15 downto 0);                     -- of its settings
+  signal distance     : signed(16 downto 0);                       -- words before the settings, -1 when they are there
   signal num_captured : natural range 0 to g_settings_words := 0;
+  signal header_word  : std_logic;
   signal is_setting   : std_logic;                                 -- the word on the bus is one of this block
   signal settings     : t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
 
@@ -65,52 +76,77 @@ begin
   end generate;
   o_valid <= '1' when header_ok = '1' and num_captured = g_settings_words else '0';
 
-  is_setting <= '1' when s_axis_tvalid = '1' and s_axis_tready = '1' and s_axis_tuser(c_tuser_header) = '1'
-                and found = '1' and position >= first_word and num_captured < g_settings_words else '0';
+  header_word <= s_axis_tvalid and s_axis_tready and s_axis_tuser(c_tuser_header);
+  is_setting  <= header_word and found and distance(distance'high) when num_captured < g_settings_words else '0';
   gen_taken : for i in o_taken'range generate
     o_taken(i) <= is_setting and header_ok when num_captured = i else '0';
   end generate;
 
   process (i_clk)
-    variable hop : t_hop;
+    variable start : t_header_start;
+    variable hop   : t_hop;
   begin
     if rising_edge(i_clk) then
-      if s_axis_tvalid = '1' and s_axis_tready = '1' then
+      check <= '0';
+      if check = '1' then
+        header_ok <= version_ok and hops_ok and length_ok;
+      end if;
 
-        if s_axis_tuser(c_tuser_header) = '1' then
-          position <= position + 1;
+      if header_word = '1' then
+        position <= position + 1;
 
-          if position = 0 then
-            start        <= f_header_start(s_axis_tdata);
-            header_ok    <= '1' when f_header_ok(f_header_start(s_axis_tdata)) else '0';
-            found        <= '0';
-            num_captured <= 0;
+        case part is
+          when s_start =>
+            start      := f_header_start(s_axis_tdata);
+            version_ok <= '1' when start.magic = c_header_magic and start.version = c_header_version else '0';
+            hops_ok    <= '1' when start.num_hops >= 1 and start.num_hops <= c_max_hops
+                          and start.entry_hop < start.num_hops else '0';
+            length_ok  <= '1' when start.header_words >= c_common_words + resize(start.num_hops, 16) else '0';
+            check      <= '1';
+            position   <= to_unsigned(1, position'length);
+            -- A good header has at most 16 hops
+            last_hop   <= to_unsigned(c_common_words - 1, last_hop'length) + start.num_hops(4 downto 0);
+            last_start <= signed(resize(start.header_words, last_start'length)) - g_settings_words;
+            part       <= s_common;
 
-          elsif position >= c_common_words and position < c_common_words + resize(start.num_hops, 16) then
+          when s_common =>
+            if position = c_common_words - 1 then
+              part <= s_hops;
+            end if;
+
+          when s_hops =>
             hop := f_hop(s_axis_tdata);
             if hop.block_id = g_block_id then
-              found      <= '1';
-              first_word <= hop.settings_start;
-              if found = '1' or hop.settings_words /= g_settings_words or not f_settings_ok(start, hop) then
+              found    <= '1';
+              distance <= signed(resize(hop.settings_start, distance'length)) - signed(resize(position, distance'length)) - 2;
+              -- The same as f_settings_ok for this number of words
+              if found = '1' or hop.settings_words /= g_settings_words or hop.settings_start <= last_hop
+                or signed(resize(hop.settings_start, last_start'length)) > last_start then
                 header_ok <= '0';
               end if;
             end if;
+            if position = last_hop then
+              part <= s_settings;
+            end if;
 
-          elsif is_setting = '1' then
-            settings(num_captured) <= s_axis_tdata;
-            num_captured           <= num_captured + 1;
-          end if;
+          when s_settings =>
+            null;
+        end case;
+
+        if found = '1' and distance(distance'high) = '0' then
+          distance <= distance - 1;
         end if;
-
-        if s_axis_tlast = '1' then
-          position  <= (others => '0');
-          header_ok <= '0';
+        if is_setting = '1' then
+          settings(num_captured) <= s_axis_tdata;
+          num_captured           <= num_captured + 1;
         end if;
       end if;
 
-      if i_reset = '1' then
-        position     <= (others => '0');
+      if (s_axis_tvalid = '1' and s_axis_tready = '1' and s_axis_tlast = '1') or i_reset = '1' then
+        part         <= s_start;
+        check        <= '0';
         header_ok    <= '0';
+        found        <= '0';
         num_captured <= 0;
       end if;
     end if;

@@ -7,6 +7,9 @@
 --
 -- A burst is requested only when the FIFO has room for all of it, so data from memory never waits,
 -- and a channel whose stream is stalled does not hold up the other channels.
+--
+-- The stream and the signals of the router belong to i_clk_flow, all others to i_clk.
+-- axi_sgdma_mm2s_flow has all that is between the two.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -17,11 +20,12 @@ use ieee.numeric_std.all;
 
 library dsp_coproc;
 use dsp_coproc.pkg_dsp_coproc_1_0.all;
+use dsp_coproc.pkg_pkt_router_1_0.all;
 use dsp_coproc.pkg_axi_sgdma_1_0.all;
 
 entity axi_sgdma_mm2s_1_0 is
   generic (
-    g_fifo_depth_log2  : positive := 9  -- beats of 16 bytes
+    g_fifo_depth_log2  : positive range 6 to 16 := 9  -- beats of 16 bytes
   );
   port (
     i_clk              : in  std_logic;
@@ -29,7 +33,9 @@ entity axi_sgdma_mm2s_1_0 is
 
     i_control          : in  t_channel_control;
     o_status           : out t_channel_status;
-    o_stopping         : out std_logic;  -- a packet that waits for its route must be dropped
+    o_waiting          : out std_logic;  -- from the router
+    o_drop             : out std_logic;
+    o_drop_reason      : out t_drop_reason;
 
     o_ring_request     : out t_memory_request;
     i_ring_accept      : in  std_logic;
@@ -39,8 +45,14 @@ entity axi_sgdma_mm2s_1_0 is
     i_data_valid       : in  std_logic;
     i_data             : in  t_read_data;
 
+    i_clk_flow         : in  std_logic;
+    i_reset_flow       : in  std_logic;  -- synchronous, active high
     o_stream           : out t_stream;
-    i_stream_ready     : in  std_logic
+    i_stream_ready     : in  std_logic;
+    o_cancel           : out std_logic;  -- the router must drop a packet that waits for its route
+    i_waiting          : in  std_logic;
+    i_drop             : in  std_logic;
+    i_drop_reason      : in  t_drop_reason
   );
 end entity;
 
@@ -85,8 +97,8 @@ architecture rtl of axi_sgdma_mm2s_1_0 is
   signal fifo_valid       : std_logic;
   signal fifo_ready       : std_logic;
   signal fifo_count       : unsigned(g_fifo_depth_log2 downto 0);
-  signal abort            : std_logic;
-  signal unpack_idle      : std_logic;
+  signal flow_stop        : std_logic;
+  signal flow_idle        : std_logic;
 
   signal active           : std_logic;
   signal busy             : std_logic;
@@ -108,14 +120,13 @@ begin
 
   running    <= '1' when state = s_buffer or state = s_burst or state = s_request or state = s_requested else '0';
   active     <= '1' when i_control.enable = '1' or state /= s_stopped else '0';
-  busy       <= '1' when head /= i_control.tail or fifo_count /= 0 or unpack_idle = '0' else '0';
+  busy       <= '1' when head /= i_control.tail or fifo_count /= 0 or flow_idle = '0' else '0';
   o_status   <= (active    => active,
                  busy      => running and busy,
                  error     => error,
                  head      => head,
                  irq_done  => irq_done,
                  irq_error => irq_error);
-  o_stopping <= not running;
   stop       <= '1' when i_control.enable = '0' or error /= c_error_none else '0';
 
   ring : entity dsp_coproc.axi_sgdma_ring_1_0
@@ -209,7 +220,7 @@ begin
 
         when s_abort =>
           -- A packet that has started gets its end
-          if unpack_idle = '1' then
+          if flow_idle = '1' then
             state <= s_stopped;
           end if;
       end case;
@@ -261,7 +272,6 @@ begin
 
   -- From the moment the channel stops nothing goes to the stream any more
   fifo_reset <= i_reset or not running;
-  abort      <= '1' when state = s_abort else '0';
 
   data_fifo : entity dsp_coproc.fifo_sync_1_0
     generic map (g_width => fifo_in'length, g_depth_log2 => g_fifo_depth_log2, g_ram_style => "block")
@@ -314,7 +324,9 @@ begin
     end if;
   end process;
 
-  unpack : entity dsp_coproc.axi_sgdma_unpack_1_0
+  flow_stop <= not running;
+
+  flow : entity dsp_coproc.axi_sgdma_mm2s_flow_1_0
     port map (
       i_clk          => i_clk,
       i_reset        => i_reset,
@@ -323,10 +335,19 @@ begin
       i_last         => fifo_out(c_beat_width+2),
       i_valid        => fifo_valid,
       o_ready        => fifo_ready,
-      i_abort        => abort,
-      o_idle         => unpack_idle,
+      i_stop         => flow_stop,
+      o_idle         => flow_idle,
+      o_waiting      => o_waiting,
+      o_drop         => o_drop,
+      o_drop_reason  => o_drop_reason,
+      i_clk_flow     => i_clk_flow,
+      i_reset_flow   => i_reset_flow,
       o_stream       => o_stream,
-      i_stream_ready => i_stream_ready
+      i_stream_ready => i_stream_ready,
+      o_cancel       => o_cancel,
+      i_waiting      => i_waiting,
+      i_drop         => i_drop,
+      i_drop_reason  => i_drop_reason
     );
 
 end architecture;

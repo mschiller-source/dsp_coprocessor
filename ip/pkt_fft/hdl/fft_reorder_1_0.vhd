@@ -4,6 +4,8 @@
 -- Unit name:   fft_reorder_1_0
 -- Description: Takes the results of the FFT in bit reversed order and gives them in the order of their
 --              frequency, starting with 0 or with the most negative one. Can give a part of each frame.
+--              For an inverse transform it exchanges I and Q. That is in front of the memory, because the
+--              output of the UltraRAM is slow.
 --
 -- The memory has room for g_buffers frames of the largest size, or as many more that are smaller. A
 -- frame is read when all of it is there. The unit that starts the frames must make sure that there is
@@ -27,19 +29,18 @@ entity fft_reorder_1_0 is
   );
   port (
     i_clk              : in  std_logic;
-    i_reset            : in  std_logic;  -- synchronous, active high
-    i_start            : in  std_logic;  -- before the first sample of a packet
+    i_clear            : in  std_logic;  -- synchronous, active high: at a reset, and before a packet
     i_settings         : in  t_fft_settings;
 
     i_sample           : in  t_fft_sample;
 
-    -- The number of the last frame of the packet, counted from 0, as soon as it is known. That must be
-    -- before its last result arrives here.
-    i_last_frame       : in  unsigned(15 downto 0);
-    i_last_frame_known : in  std_logic;
+    -- The number of frames in the packet, as soon as it is known. That must be before the last result
+    -- arrives here.
+    i_num_frames       : in  unsigned(15 downto 0);
+    i_num_frames_known : in  std_logic;
     o_frame_read       : out std_logic;  -- one clock for each frame: its memory is free again
 
-    -- Results still come for c_fft_read_latency clocks after i_room goes low
+    -- Results still come for 5 clocks after i_room goes low
     i_room             : in  std_logic;
     o_sample           : out t_fft_sample;
     o_last             : out std_logic   -- of the packet
@@ -58,26 +59,41 @@ architecture rtl of fft_reorder_1_0 is
 
   subtype t_index is unsigned(g_max_log2-1 downto 0);
   subtype t_address is unsigned(c_address_bits-1 downto 0);
+  subtype t_base is unsigned(c_address_bits-1 downto 3);     -- of a frame: they have at least 8 words
+  subtype t_frame_count is unsigned(g_max_log2 downto 0);    -- up to g_buffers * 2**(g_max_log2-3)
 
+  signal clear            : std_logic := '1';
+  attribute keep          : string;
+  attribute keep of clear : signal is "true";  -- or synthesis makes one register of the copies in all units
+  signal inverse          : std_logic;
   signal size             : unsigned(g_max_log2 downto 0);
-  signal size_last        : t_index;
   signal half             : t_index;    -- the bit that starts at the most negative frequency, or 0
-  signal reverse_shift    : unsigned(3 downto 0);
   signal first            : t_index;
-  signal last             : t_index;
-  signal base_last        : t_address;  -- the address of the last frame in the memory
+  signal count_less_2     : signed(g_max_log2 downto 0);
+  signal base_before_last : t_base;     -- the address of the last frame but one in the memory
 
+  -- The index counts in steps that make its reverse the address in the frame, for each size.
+  -- The last index and the last base are found one step before, and are in a register when they are needed.
+  signal write_step       : t_index;
   signal write_index      : t_index := (others => '0');
-  signal write_base       : t_address := (others => '0');
+  signal write_before_last : t_index;                        -- the last index but one
+  signal write_at_last    : std_logic := '0';                -- write_index is the last one of a frame
+  signal write_base       : t_base := (others => '0');
+  signal write_base_last  : std_logic := '0';                -- write_base is the last one in the memory
   signal write_enable     : std_logic := '0';
   signal write_address    : t_address;
   signal write_data       : t_ram_word;
-  signal write_done       : std_logic_vector(1 to 2) := (others => '0');
-  signal frames_written   : unsigned(15 downto 0) := (others => '0');
+  signal write_done       : std_logic := '0';
 
+  signal waiting          : t_frame_count := (others => '0');  -- frames that are written and not read
+  signal available        : std_logic := '0';                -- there is at least one
+  signal read             : std_logic;
+  signal read_done        : std_logic;                       -- the last one of a frame
   signal frames_read      : unsigned(15 downto 0) := (others => '0');
   signal read_index       : t_index := (others => '0');
-  signal read_base        : t_address := (others => '0');
+  signal reads_left       : signed(g_max_log2 downto 0);     -- after the next one, less 1
+  signal read_base        : t_base := (others => '0');
+  signal read_base_last   : std_logic := '0';
   signal read_address     : t_address;
   signal read_valid       : std_logic_vector(0 to c_read_latency) := (others => '0');
   signal read_last        : std_logic_vector(0 to c_read_latency);
@@ -95,22 +111,26 @@ architecture rtl of fft_reorder_1_0 is
 
 begin
 
-  assert g_buffers <= 8 report "g_buffers is too large" severity failure;
+  assert g_buffers >= 2 and g_buffers <= 8 report "g_buffers is out of range" severity failure;
 
   -- Settings do not change in a packet, and are here some clocks before its first sample
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      size          <= shift_left(to_unsigned(1, g_max_log2 + 1), to_integer(i_settings.size_log2));
-      size_last     <= resize(size - 1, g_max_log2);
-      half          <= (others => '0');
+      clear             <= i_clear;
+      inverse           <= i_settings.inverse;
+      size              <= shift_left(to_unsigned(1, g_max_log2 + 1), to_integer(i_settings.size_log2));
+      half              <= (others => '0');
       if i_settings.output_centered = '1' then
-        half        <= size(g_max_log2 downto 1);
+        half            <= size(g_max_log2 downto 1);
       end if;
-      reverse_shift <= to_unsigned(g_max_log2, 4) - i_settings.size_log2;
-      first         <= i_settings.first(g_max_log2-1 downto 0);
-      last          <= resize(i_settings.first + i_settings.count - 1, g_max_log2);
-      base_last     <= to_unsigned(c_words, c_address_bits) - size;
+      first             <= i_settings.first(g_max_log2-1 downto 0);
+      count_less_2      <= signed(i_settings.count(g_max_log2 downto 0)) - 2;
+      base_before_last  <= to_unsigned(c_words / 8, t_base'length) - size(g_max_log2 downto 2);
+      for k in t_index'range loop
+        write_step(k)   <= size(g_max_log2 - k);
+      end loop;
+      write_before_last <= 0 - shift_left(write_step, 1);
     end if;
   end process;
 
@@ -120,30 +140,31 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      write_enable  <= i_sample.valid;
-      write_address <= write_base or resize(shift_right(f_reverse(write_index), to_integer(reverse_shift)), c_address_bits);
-      write_data    <= std_logic_vector(i_sample.q) & std_logic_vector(i_sample.i);
-      write_done    <= '0' & write_done(1);
+      write_enable    <= i_sample.valid;
+      write_address   <= (write_base & "000") or resize(f_reverse(write_index), c_address_bits);
+      write_data      <= std_logic_vector(i_sample.q) & std_logic_vector(i_sample.i);
+      if inverse = '1' then
+        write_data    <= std_logic_vector(i_sample.i) & std_logic_vector(i_sample.q);
+      end if;
+      write_done      <= i_sample.valid and write_at_last;
       if i_sample.valid = '1' then
-        write_index <= write_index + 1;
-        if write_index = size_last then
-          write_index   <= (others => '0');
-          write_done(1) <= '1';
-          write_base    <= write_base + size;
-          if write_base = base_last then
-            write_base  <= (others => '0');
+        write_index   <= write_index + write_step;
+        write_at_last <= '1' when write_index = write_before_last else '0';
+        if write_at_last = '1' then
+          write_base_last <= '1' when write_base = base_before_last else '0';
+          write_base      <= write_base + size(g_max_log2 downto 3);
+          if write_base_last = '1' then
+            write_base    <= (others => '0');
           end if;
         end if;
       end if;
-      if write_done(2) = '1' then
-        frames_written <= frames_written + 1;
-      end if;
-      if i_reset = '1' or i_start = '1' then
-        write_enable   <= '0';
-        write_done     <= (others => '0');
-        write_index    <= (others => '0');
-        write_base     <= (others => '0');
-        frames_written <= (others => '0');
+      if clear = '1' then
+        write_enable    <= '0';
+        write_done      <= '0';
+        write_index     <= (others => '0');
+        write_at_last   <= '0';
+        write_base      <= (others => '0');
+        write_base_last <= '0';
       end if;
     end if;
   end process;
@@ -151,36 +172,52 @@ begin
   ------------------------------------------------------------------------------
   -- Reading
   ------------------------------------------------------------------------------
+  read      <= i_room and available;
+  read_done <= read and reads_left(reads_left'high);
+
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      o_frame_read  <= '0';
-      read_address  <= read_base or resize(read_index xor half, c_address_bits);
-      read_valid    <= '0' & read_valid(0 to c_read_latency-1);
-      read_last     <= '0' & read_last(0 to c_read_latency-1);
-      if i_room = '1' and frames_read /= frames_written then
-        read_valid(0) <= '1';
-        read_index    <= read_index + 1;
-        if read_index = last then
-          read_index   <= first;
-          o_frame_read <= '1';
-          frames_read  <= frames_read + 1;
-          read_base    <= read_base + size;
-          if read_base = base_last then
-            read_base  <= (others => '0');
-          end if;
-          if i_last_frame_known = '1' and frames_read = i_last_frame then
-            read_last(0) <= '1';
-          end if;
+      if write_done = '1' and read_done = '0' then
+        waiting   <= waiting + 1;
+        available <= '1';
+      elsif write_done = '0' and read_done = '1' then
+        waiting   <= waiting - 1;
+        available <= or waiting(waiting'high downto 1);
+      end if;
+
+      read_address     <= (read_base & "000") or resize(read_index xor half, c_address_bits);
+      read_valid       <= read & read_valid(0 to c_read_latency-1);
+      read_last        <= read_done & read_last(0 to c_read_latency-1);
+      if i_num_frames_known = '0' or frames_read /= i_num_frames then  -- the frame of read_last(0) is counted by now
+        read_last(1)   <= '0';
+      end if;
+      o_frame_read     <= read_done;
+      if read = '1' then
+        read_index     <= read_index + 1;
+        reads_left     <= reads_left - 1;
+      end if;
+      if read_done = '1' then
+        read_index     <= first;
+        reads_left     <= count_less_2;
+        frames_read    <= frames_read + 1;
+        -- With only one result of each frame this can happen in every clock
+        read_base_last <= '1' when read_base = base_before_last else '0';
+        read_base      <= read_base + size(g_max_log2 downto 3);
+        if read_base_last = '1' then
+          read_base    <= (others => '0');
         end if;
       end if;
-      if frames_read = 0 and frames_written = 0 then
-        read_index <= first;
-      end if;
-      if i_reset = '1' or i_start = '1' then
-        read_valid  <= (others => '0');
-        read_base   <= (others => '0');
-        frames_read <= (others => '0');
+      if clear = '1' then
+        waiting        <= (others => '0');
+        available      <= '0';
+        read_valid     <= (others => '0');
+        o_frame_read   <= '0';
+        read_index     <= first;
+        reads_left     <= count_less_2;
+        frames_read    <= (others => '0');
+        read_base      <= (others => '0');
+        read_base_last <= '0';
       end if;
     end if;
   end process;

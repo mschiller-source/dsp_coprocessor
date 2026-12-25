@@ -97,8 +97,8 @@ architecture rtl of fir_core_1_0 is
     return (g_num_dsps - 1 - tap) mod c_columns;
   end function;
 
-  -- What the pipeline does in a clock. Element k of the array is k clocks after the sample, so row r
-  -- works with element r.
+  -- What the pipeline does in a clock. Element k of the array is k clocks after the sample. Row r works a clock
+  -- after element r: each of its memories has a register of its own for the address.
   type t_control is record
     valid   : std_logic;
     phase   : unsigned(3 downto 0);
@@ -112,14 +112,11 @@ architecture rtl of fir_core_1_0 is
   constant c_control_idle : t_control := (phase => "0000", reverse => "0000", others => '0');
 
   constant c_levels       : natural  := f_log2(c_columns) - 1;            -- of adders, before the accumulator
-  constant c_add          : positive := c_rows - 1 + 5 + c_levels;        -- a sum goes to the accumulator
+  constant c_add          : positive := c_rows - 1 + 7 + c_levels;        -- a sum goes to the accumulator
   constant c_done         : positive := c_add + 1 + 4;                    -- a result has been rounded
   signal control          : t_control_array(0 to c_done);
   signal control_now      : t_control;
   signal control_delay    : t_control_array(1 to c_done) := (others => c_control_idle);
-  -- The phase goes to four memories of 52 bits for reading, and to as many for writing
-  attribute max_fanout    : integer;
-  attribute max_fanout of control_delay : signal is 64;
 
   signal phase            : unsigned(3 downto 0) := (others => '0');
   signal odd              : std_logic := '0';
@@ -139,6 +136,9 @@ architecture rtl of fir_core_1_0 is
   -- block RAM gets slow
   attribute keep          : string;
   attribute keep of coefficient : signal is "true";
+  -- The same for the samples from the distributed RAM
+  attribute keep of forward_dsp  : signal is "true";
+  attribute keep of backward_dsp : signal is "true";
 
   constant c_sum_width    : positive := 45 + f_log2(16*g_num_dsps);
   type t_nodes is array (0 to c_levels, 0 to 2**(c_levels+1)-1) of signed(c_sum_width-1 downto 0);
@@ -195,14 +195,19 @@ begin
   ------------------------------------------------------------------------------
   -- Samples
   ------------------------------------------------------------------------------
-  forward(0) <= std_logic_vector(i_q) & std_logic_vector(i_i);
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      forward(0) <= std_logic_vector(i_q) & std_logic_vector(i_i);
+    end if;
+  end process;
 
   gen_forward : for tap in 1 to g_num_dsps-1 generate
     constant c_row : natural := f_row(tap);
   begin
     gen_from : if f_row(tap-1) = c_row generate
       line : entity dsp_coproc.fir_line_1_0
-        generic map (g_width => t_sample'length)
+        generic map (g_width => t_sample'length, g_one_address => true)
         port map (
           i_clk           => i_clk,
           i_write         => control(c_row).valid,
@@ -213,7 +218,7 @@ begin
         );
     else generate
       line : entity dsp_coproc.fir_line_1_0
-        generic map (g_width => t_sample'length)
+        generic map (g_width => t_sample'length, g_one_address => false)
         port map (
           i_clk           => i_clk,
           i_write         => control(c_row-1).valid,
@@ -227,7 +232,7 @@ begin
 
   -- Always written in the place of the sample that is read
   reverse : entity dsp_coproc.fir_line_1_0
-    generic map (g_width => t_sample'length)
+    generic map (g_width => t_sample'length, g_one_address => true)
     port map (
       i_clk           => i_clk,
       i_write         => control(c_rows-1).valid,
@@ -242,7 +247,7 @@ begin
   begin
     gen_from : if f_row(tap+1) = c_row generate
       line : entity dsp_coproc.fir_line_1_0
-        generic map (g_width => t_sample'length)
+        generic map (g_width => t_sample'length, g_one_address => true)
         port map (
           i_clk           => i_clk,
           i_write         => control(c_row).valid,
@@ -253,7 +258,7 @@ begin
         );
     else generate
       line : entity dsp_coproc.fir_line_1_0
-        generic map (g_width => t_sample'length)
+        generic map (g_width => t_sample'length, g_one_address => false)
         port map (
           i_clk           => i_clk,
           i_write         => control(c_row+1).valid,
@@ -288,7 +293,7 @@ begin
         i_write         => write,
         i_write_address => i_write_set & i_write_phase,
         i_write_data    => i_write_data,
-        i_read_address  => i_set & control(row).phase,
+        i_read_address  => i_set & control(row+1).phase,
         o_data          => data
       );
 
@@ -337,7 +342,13 @@ begin
         );
 
       gen_last : if f_row(tap) = c_rows - 1 generate
-        node(0, f_column(tap)) <= resize(sum(tap), c_sum_width);
+        -- A register, as the DSPs take a part of the clock, and the adder of the accumulator most of it
+        process (i_clk)
+        begin
+          if rising_edge(i_clk) then
+            node(0, f_column(tap)) <= resize(sum(tap), c_sum_width);
+          end if;
+        end process;
       end generate;
     end generate;
 

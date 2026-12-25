@@ -39,6 +39,9 @@ package pkg_axil_1_0 is
   end record;
   type t_axil_from_slave_array is array (natural range <>) of t_axil_from_slave;
 
+  -- For g_windows of axil_decoder: all windows that no other slave has
+  constant c_axil_others : integer := -1;
+
   constant c_axil_okay   : std_logic_vector(1 downto 0) := "00";
   constant c_axil_decerr : std_logic_vector(1 downto 0) := "11";  -- there is nothing at this address
 

@@ -6,6 +6,7 @@
 --              software read packets from memory and send them to the router; channels to software
 --              write packets to memory. See pkg_axi_sgdma for the descriptors, and ../docs for the
 --              registers.
+--              The router has a clock of its own, i_clk_flow. It can be the same as i_clk.
 --
 -- Register windows of 64 bytes:
 --   0x000             global, axi_sgdma_global_regs
@@ -29,12 +30,14 @@ entity axi_sgdma_1_0 is
   generic (
     g_num_from_software : positive range 1 to 8 := 2;
     g_num_to_software   : positive range 1 to 8 := 1;
-    g_fifo_depth_log2   : positive := 9;  -- of each channel, in beats of 16 bytes
+    g_fifo_depth_log2   : positive range 6 to 16 := 9;  -- of each channel, in beats of 16 bytes
     g_outstanding_log2  : positive := 5   -- bursts on their way to or from memory, all channels
   );
   port (
     i_clk               : in  std_logic;
-    i_reset             : in  std_logic;  -- synchronous, active high
+    i_reset             : in  std_logic;  -- synchronous, active high. For both see fifo_async.
+    i_clk_flow          : in  std_logic;  -- of all signals from and to the router
+    i_reset_flow        : in  std_logic;  -- synchronous, active high
 
     i_axil              : in  t_axil_to_slave;
     o_axil              : out t_axil_from_slave;
@@ -258,16 +261,17 @@ begin
   gen_irq_to : for k in 0 to g_num_to_software-1 generate
     irq_to(k) <= irq(g_num_from_software + k);
   end generate;
-  o_irq <= (or irq_from) or (or irq_to);
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      o_irq <= (or irq_from) or (or irq_to);
+    end if;
+  end process;
 
   ------------------------------------------------------------------------------
   -- Channels
   ------------------------------------------------------------------------------
   gen_from_software : for k in 0 to g_num_from_software-1 generate
-    waiting(k)     <= i_waiting(k);
-    drop(k)        <= i_drop(k);
-    drop_reason(k) <= i_drop_reason(k);
-
     channel : entity dsp_coproc.axi_sgdma_mm2s_1_0
       generic map (g_fifo_depth_log2 => g_fifo_depth_log2)
       port map (
@@ -275,7 +279,9 @@ begin
         i_reset           => i_reset,
         i_control         => control(k),
         o_status          => status(k),
-        o_stopping        => o_cancel(k),
+        o_waiting         => waiting(k),
+        o_drop            => drop(k),
+        o_drop_reason     => drop_reason(k),
         o_ring_request    => read_requests(k),
         i_ring_accept     => read_accept(k),
         i_ring_data_valid => read_data_valid(k),
@@ -283,8 +289,14 @@ begin
         i_accept          => read_accept(c_num_channels + k),
         i_data_valid      => read_data_valid(c_num_channels + k),
         i_data            => read_data,
+        i_clk_flow        => i_clk_flow,
+        i_reset_flow      => i_reset_flow,
         o_stream          => o_streams(k),
-        i_stream_ready    => i_streams_ready(k)
+        i_stream_ready    => i_streams_ready(k),
+        o_cancel          => o_cancel(k),
+        i_waiting         => i_waiting(k),
+        i_drop            => i_drop(k),
+        i_drop_reason     => i_drop_reason(k)
       );
   end generate;
 
@@ -306,6 +318,8 @@ begin
         i_data_taken      => write_data_taken(k),
         i_written         => written(k),
         i_write_error     => write_error,
+        i_clk_flow        => i_clk_flow,
+        i_reset_flow      => i_reset_flow,
         i_stream          => i_streams(k),
         o_stream_ready    => o_streams_ready(k)
       );

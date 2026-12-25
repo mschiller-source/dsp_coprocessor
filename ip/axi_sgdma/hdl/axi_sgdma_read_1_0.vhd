@@ -5,6 +5,9 @@
 -- Description: The read half of the memory port. Takes requests from all parts of the DMA in turn,
 --              one burst each, and gives each its data. Many bursts can be on their way at a time;
 --              their data comes back in the order of the requests. Data is never held up here.
+--
+-- The processor's port takes a part of the clock, so every output comes from a register, and an input
+-- goes to a register with at most one level of logic before it.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -60,6 +63,10 @@ architecture rtl of axi_sgdma_read_1_0 is
   signal count        : unsigned(g_outstanding_log2 downto 0);
   signal room         : std_logic := '0';
 
+  signal rready       : std_logic := '0';
+  signal rvalid       : std_logic := '0';
+  signal rdata        : t_read_data;
+
 begin
 
   assert g_num_requesters <= 2**c_owner_width report "too many requesters" severity failure;
@@ -88,7 +95,9 @@ begin
       if chosen_valid = '0' then
         chosen       <= f_next_in_turn(valid, chosen);
         chosen_valid <= or valid;
-      elsif room = '1' and (arvalid = '0' or m_axi_arready = '1') then
+      elsif room = '1' and arvalid = '0' then
+        -- Not in the clock of m_axi_arready: that would lead to all these registers. It costs no clock when
+        -- the memory is ready at once, because the next one is chosen in that clock.
         arvalid        <= '1';
         m_axi_araddr   <= std_logic_vector(i_requests(chosen).address);
         m_axi_arlen    <= std_logic_vector(resize(i_requests(chosen).beats - 1, 8));
@@ -124,15 +133,21 @@ begin
   ------------------------------------------------------------------------------
   -- Data
   ------------------------------------------------------------------------------
-  m_axi_rready <= owner_valid;
-  owner_done   <= m_axi_rvalid and m_axi_rlast;
+  -- There is always room for it. The owner is known in time: data comes at the earliest one clock after
+  -- its address was taken, and is looked at another clock later.
+  m_axi_rready <= rready;
+  owner_done   <= rvalid and rdata.last;
 
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      o_data <= (data => m_axi_rdata, last => m_axi_rlast, error => m_axi_rresp(1));
+      rready <= not i_reset;
+      rvalid <= m_axi_rvalid and rready;
+      rdata  <= (data => m_axi_rdata, last => m_axi_rlast, error => m_axi_rresp(1));
+
+      o_data <= rdata;
       for k in 0 to g_num_requesters-1 loop
-        o_data_valid(k) <= '1' when m_axi_rvalid = '1' and owner_valid = '1' and i_reset = '0'
+        o_data_valid(k) <= '1' when rvalid = '1' and owner_valid = '1' and i_reset = '0'
                            and unsigned(owner) = k else '0';
       end loop;
     end if;

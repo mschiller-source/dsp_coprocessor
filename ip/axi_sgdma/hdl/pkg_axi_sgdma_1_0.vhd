@@ -93,6 +93,9 @@ package pkg_axi_sgdma_1_0 is
     empty     : std_logic;             -- with flush: there is no burst, only that
   end record;
   constant c_burst_info_width : natural := 12;
+  -- Beats of a channel to software that can still come when it has said that there is no more room. As many
+  -- bursts, if each of them has one beat.
+  constant c_s2mm_in_flight   : natural := 32;
   function f_to_slv(info : t_burst_info) return std_logic_vector;
   function f_burst_info(bits : std_logic_vector(c_burst_info_width-1 downto 0)) return t_burst_info;
 

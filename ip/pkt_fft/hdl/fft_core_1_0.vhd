@@ -9,8 +9,8 @@
 --          starts with zeros. Zeros also fill the last frame of a packet.
 -- Stages:  Radix 2**2, decimation in frequency: a multiplication after every second butterfly. A size
 --          smaller than the largest one bypasses the first butterflies. Each one divides by 1, 2, 4 or 8.
--- Inverse: The same with I and Q exchanged at both ends. There is no factor of 1/N, but dividing by 2
---          in each stage has the same effect.
+-- Inverse: The same with I and Q exchanged at both ends, the second time in fft_reorder. There is no
+--          factor of 1/N, but dividing by 2 in each stage has the same effect.
 -- Output:  In the order of the frequency, see fft_reorder.
 --
 -- The stages never stop. No result of a frame leaves them before its last sample comes in, so that one
@@ -38,7 +38,7 @@ entity fft_core_1_0 is
     i_clk       : in  std_logic;
     i_reset     : in  std_logic;  -- synchronous, active high
     i_start     : in  std_logic;  -- at least 4 clocks before the first sample of a packet
-    i_settings  : in  t_fft_settings;
+    i_settings  : in  t_fft_settings;  -- from 2 clocks before i_start to the last result
 
     -- 10 more samples can come after o_ready goes low
     i_sample    : in  t_fft_sample;
@@ -63,9 +63,22 @@ architecture rtl of fft_core_1_0 is
   subtype t_history_address is unsigned(c_history_log2-1 downto 0);
   subtype t_sample_bits is std_logic_vector(2*c_data_width-1 downto 0);
 
-  signal size_last         : t_index;
+  -- The reset and the start of a packet go to thousands of registers. Every unit has a copy of clear, one
+  -- register behind clear_1, so they arrive some clocks later, but everywhere in the same clock. The reset
+  -- comes from far away, and has a register before anything is done with it.
+  signal reset_1           : std_logic := '1';
+  signal clear_1           : std_logic := '1';
+  signal clear             : std_logic := '1';
+  attribute keep           : string;
+  attribute keep of clear  : signal is "true";  -- or synthesis makes one register of all copies
+  signal start             : std_logic_vector(1 to 3) := (others => '0');
+
+  subtype t_frame_count is unsigned(g_max_log2 downto 0);           -- up to g_buffers * 2**(g_max_log2-3)
+  signal inverse           : std_logic;
+  signal size_less_2       : t_index;
   signal overlap           : unsigned(c_history_log2 downto 0);
-  signal max_frames        : unsigned(15 downto 0);
+  signal overlap_less_1    : t_history_address;
+  signal max_frames        : t_frame_count;
 
   signal fifo_in           : std_logic_vector(2*c_data_width downto 0);
   signal fifo_out          : std_logic_vector(2*c_data_width downto 0);
@@ -74,20 +87,18 @@ architecture rtl of fft_core_1_0 is
   signal fifo_count        : unsigned(c_fifo_log2 downto 0);
   signal fifo_not_full     : std_logic;
 
-  signal prepare           : std_logic_vector(1 to 2) := (others => '0');
   signal running           : std_logic := '0';
   signal position          : t_index;                               -- in the frame
   signal replaying         : std_logic;                             -- samples of the frame before
   signal ended             : std_logic;                             -- the last sample is in this frame
-  signal at_last           : std_logic;
+  signal at_last           : std_logic;                             -- the last position
   signal advance           : std_logic;
   signal take              : std_logic;
   signal frames_started    : unsigned(15 downto 0) := (others => '0');  -- those with their last sample in
-  signal frames_open       : unsigned(15 downto 0) := (others => '0');  -- of them, those not read
+  signal all_started       : std_logic := '0';                      -- frames_started has all of the packet
+  signal frames_left       : t_frame_count := (others => '0');      -- there is memory for so many more
   signal frame_free        : std_logic := '0';
   signal frame_read        : std_logic;
-  signal last_frame        : unsigned(15 downto 0);
-  signal last_frame_known  : std_logic := '0';
 
   type t_history is array (0 to 2**c_history_log2-1) of t_sample_bits;
   attribute ram_style      : string;
@@ -101,7 +112,7 @@ architecture rtl of fft_core_1_0 is
   constant c_history_style : string := f_history_style;
   signal history_write     : t_history_address;
   signal history_read      : t_history_address;
-  signal received          : unsigned(c_history_log2 downto 0);     -- samples of this packet, up to all of history
+  signal missing           : unsigned(c_history_log2 downto 0);     -- of the overlap: it is before the start of the packet
   type t_history_data is array (1 to c_history_latency) of t_sample_bits;
   signal history_data      : t_history_data;
 
@@ -120,6 +131,9 @@ architecture rtl of fft_core_1_0 is
   signal saturated         : std_logic := '0';
   signal ordered           : t_fft_sample;
   signal ordered_last      : std_logic;
+  -- Or it goes into a DSP of the shell, and that is too far from the UltraRAM in front of it
+  signal result            : t_fft_sample;
+  attribute keep of result : signal is "true";
 
 begin
 
@@ -129,9 +143,23 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      size_last  <= resize(shift_left(to_unsigned(1, g_max_log2 + 1), to_integer(i_settings.size_log2)) - 1, g_max_log2);
-      overlap    <= i_settings.overlap(c_history_log2 downto 0);
-      max_frames <= shift_left(to_unsigned(g_buffers, 16), to_integer(to_unsigned(g_max_log2, 4) - i_settings.size_log2));
+      reset_1 <= i_reset;
+      clear_1 <= reset_1 or i_start;
+      clear   <= clear_1;
+      start   <= i_start & start(1 to 2);  -- the clear of a reset comes later than one from just before it
+    end if;
+  end process;
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      inverse        <= i_settings.inverse;
+      size_less_2    <= resize(shift_left(to_unsigned(1, g_max_log2 + 1), to_integer(i_settings.size_log2)) - 2,
+                               g_max_log2);
+      overlap        <= i_settings.overlap(c_history_log2 downto 0);
+      overlap_less_1 <= overlap(c_history_log2-1 downto 0) - 1;
+      max_frames     <= shift_left(to_unsigned(g_buffers, g_max_log2 + 1),
+                                   to_integer(to_unsigned(g_max_log2, 4) - i_settings.size_log2));
       for k in 0 to g_max_log2 loop
         bypass(k) <= '1' when k >= i_settings.size_log2 else '0';
       end loop;
@@ -144,13 +172,20 @@ begin
   ------------------------------------------------------------------------------
   -- Frames: samples of the one before, new samples, and zeros after the last one
   ------------------------------------------------------------------------------
-  fifo_in <= i_last & std_logic_vector(i_sample.q) & std_logic_vector(i_sample.i);
+  -- I and Q change places here for an inverse transform, and not behind the slow output of the history
+  process (all)
+  begin
+    fifo_in   <= i_last & std_logic_vector(i_sample.q) & std_logic_vector(i_sample.i);
+    if inverse = '1' then
+      fifo_in <= i_last & std_logic_vector(i_sample.i) & std_logic_vector(i_sample.q);
+    end if;
+  end process;
 
   fifo : entity dsp_coproc.fifo_sync_1_0
     generic map (g_width => 2*c_data_width + 1, g_depth_log2 => c_fifo_log2, g_ram_style => "distributed")
     port map (
       i_clk   => i_clk,
-      i_reset => i_reset,
+      i_reset => clear,
       i_data  => fifo_in,
       i_valid => i_sample.valid,
       o_ready => fifo_not_full,
@@ -164,73 +199,72 @@ begin
   begin
     if rising_edge(i_clk) then
       o_ready <= '1' when fifo_count < 2**c_fifo_log2 - 12 else '0';
-      assert i_sample.valid = '0' or fifo_not_full = '1' or i_reset = '1' report "no room for a sample" severity failure;
+      assert i_sample.valid = '0' or fifo_not_full = '1' or clear = '1' report "no room for a sample" severity failure;
     end if;
   end process;
 
-  at_last    <= '1' when position = size_last else '0';
+  -- One LUT each, so at_last and frame_free are registers that know it a clock before
   advance    <= running and (frame_free or not at_last) and (replaying or ended or fifo_valid);
-  take       <= advance and not replaying and not ended;
+  take       <= running and (frame_free or not at_last) and fifo_valid and not replaying and not ended;
   fifo_ready <= take;
 
   process (i_clk)
     variable now_ended : std_logic;
   begin
     if rising_edge(i_clk) then
-      prepare <= i_start & prepare(1);
-
       if take = '1' then
-        history_write <= history_write + 1;
-        history_read  <= history_write + 1 - overlap(c_history_log2-1 downto 0);
-        if received(c_history_log2) = '0' then
-          received    <= received + 1;
+        history_write   <= history_write + 1;
+        if missing /= 0 then
+          missing       <= missing - 1;
         end if;
-      elsif advance = '1' and replaying = '1' then
-        history_read  <= history_read + 1;
       end if;
 
       now_ended := ended or (take and fifo_out(fifo_out'high));
       if advance = '1' then
-        ended    <= now_ended;
-        position <= position + 1;
-        if position + 1 = overlap then
-          replaying <= '0';
+        -- After a new sample it is where the next frame would start
+        if replaying = '1' then
+          history_read  <= history_read + 1;
+        else
+          history_read  <= history_write - overlap_less_1;
+        end if;
+        ended           <= now_ended;
+        position        <= position + 1;
+        at_last         <= '1' when position = size_less_2 else '0';
+        if position = overlap_less_1 then
+          replaying     <= '0';
         end if;
         if at_last = '1' then
           position       <= (others => '0');
-          replaying      <= '1' when overlap /= 0 else '0';
+          replaying      <= or overlap;
           frames_started <= frames_started + 1;
           if now_ended = '1' then
-            running          <= '0';
-            last_frame       <= frames_started;
-            last_frame_known <= '1';
+            running      <= '0';
+            all_started  <= '1';
           end if;
         end if;
       end if;
 
       if advance = '1' and at_last = '1' and frame_read = '0' then
-        frames_open <= frames_open + 1;
+        frames_left <= frames_left - 1;
       elsif frame_read = '1' and not (advance = '1' and at_last = '1') then
-        frames_open <= frames_open - 1;
+        frames_left <= frames_left + 1;
       end if;
-      frame_free <= '1' when frames_open < max_frames else '0';
+      frame_free <= or frames_left;
 
-      if prepare(2) = '1' then
-        running          <= '1';
-        position         <= (others => '0');
-        replaying        <= '1' when overlap /= 0 else '0';
-        ended            <= '0';
-        history_write    <= (others => '0');
-        history_read     <= 0 - overlap(c_history_log2-1 downto 0);
-        received         <= (others => '0');
-        frames_started   <= (others => '0');
-        last_frame_known <= '0';
+      if start(3) = '1' then
+        running        <= '1';
+        position       <= (others => '0');
+        at_last        <= '0';
+        replaying      <= or overlap;
+        ended          <= '0';
+        history_write  <= (others => '0');
+        missing        <= overlap;
+        frames_started <= (others => '0');
+        frames_left    <= max_frames;
       end if;
-      if i_reset = '1' then
-        prepare          <= (others => '0');
-        running          <= '0';
-        frames_open      <= (others => '0');
-        last_frame_known <= '0';
+      if clear = '1' then
+        running        <= '0';
+        all_started    <= '0';
       end if;
     end if;
   end process;
@@ -244,7 +278,8 @@ begin
       for k in 2 to c_history_latency loop
         history_data(k) <= history_data(k-1);
       end loop;
-      if take = '1' then
+      -- While a sample waits to be taken it is written more than once, always to its own place
+      if fifo_valid = '1' and replaying = '0' and ended = '0' then
         history(to_integer(history_write)) := fifo_out(t_sample_bits'range);
       end if;
     end if;
@@ -257,7 +292,7 @@ begin
       choice(1) <= c_new;
       if replaying = '1' then
         -- Before the start of the packet there are zeros
-        choice(1) <= c_zero when resize(position, g_max_log2 + 1) + received < overlap else c_history;
+        choice(1) <= c_zero when position < missing else c_history;
       elsif ended = '1' then
         choice(1) <= c_zero;
       end if;
@@ -272,14 +307,9 @@ begin
         when c_new     => bits := new_data(c_history_latency);
       end case;
       stage_in(0).valid <= enter_valid(c_history_latency);
-      if i_settings.inverse = '1' then
-        stage_in(0).i   <= signed(bits(2*c_data_width-1 downto c_data_width));
-        stage_in(0).q   <= signed(bits(c_data_width-1 downto 0));
-      else
-        stage_in(0).i   <= signed(bits(c_data_width-1 downto 0));
-        stage_in(0).q   <= signed(bits(2*c_data_width-1 downto c_data_width));
-      end if;
-      if i_reset = '1' then
+      stage_in(0).i     <= signed(bits(c_data_width-1 downto 0));
+      stage_in(0).q     <= signed(bits(2*c_data_width-1 downto c_data_width));
+      if clear = '1' then
         enter_valid       <= (others => '0');
         stage_in(0).valid <= '0';
       end if;
@@ -303,8 +333,7 @@ begin
       generic map (g_delay_log2 => k, g_rotate => c_paired)
       port map (
         i_clk       => i_clk,
-        i_reset     => i_reset,
-        i_start     => i_start,
+        i_clear     => clear_1,
         i_bypass    => bypass(k),
         i_paired    => paired,
         i_exchange  => exchange(k),
@@ -327,8 +356,7 @@ begin
         generic map (g_size_log2 => f_size_log2, g_pair => c_paired)
         port map (
           i_clk       => i_clk,
-          i_reset     => i_reset,
-          i_start     => i_start,
+          i_clear     => clear_1,
           i_bypass    => bypass(k),
           i_paired    => paired,
           i_sample    => butterfly,
@@ -347,12 +375,11 @@ begin
     generic map (g_max_log2 => g_max_log2, g_buffers => g_buffers)
     port map (
       i_clk              => i_clk,
-      i_reset            => i_reset,
-      i_start            => i_start,
+      i_clear            => clear_1,
       i_settings         => i_settings,
       i_sample           => stage_in(g_max_log2),
-      i_last_frame       => last_frame,
-      i_last_frame_known => last_frame_known,
+      i_num_frames       => frames_started,
+      i_num_frames_known => all_started,
       o_frame_read       => frame_read,
       i_room             => i_room,
       o_sample           => ordered,
@@ -362,19 +389,21 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      o_sample.valid <= ordered.valid;
-      o_sample.i     <= ordered.q when i_settings.inverse = '1' else ordered.i;
-      o_sample.q     <= ordered.i when i_settings.inverse = '1' else ordered.q;
-      o_last         <= ordered_last;
+      result <= ordered;
+      o_last <= ordered_last;
       if (or stage_saturated) = '1' or (or twiddle_saturated) = '1' then
         saturated <= '1';
       end if;
-      if i_reset = '1' or i_start = '1' then
-        o_sample.valid <= '0';
-        saturated      <= '0';
+      if clear = '1' then
+        saturated <= '0';
+      end if;
+      -- Nothing comes out after a reset, also not in the clocks that it takes to the stages
+      if i_reset = '1' or reset_1 = '1' or clear_1 = '1' or clear = '1' then
+        result.valid <= '0';
       end if;
     end if;
   end process;
+  o_sample    <= result;
   o_saturated <= saturated;
 
 end architecture;

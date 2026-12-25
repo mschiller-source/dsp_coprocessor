@@ -32,10 +32,9 @@ entity fft_butterfly_1_0 is
   );
   port (
     i_clk        : in  std_logic;
-    i_reset      : in  std_logic;  -- synchronous, active high
-    i_start      : in  std_logic;  -- before the first sample of a packet
+    i_clear      : in  std_logic;  -- synchronous, active high: at a reset, and before a packet
 
-    -- Stable for a whole packet
+    -- Stable for a whole packet, from some clocks before its first sample
     i_bypass     : in  std_logic;
     i_paired     : in  std_logic;  -- for g_rotate: the stage before this one is not bypassed
     i_exchange   : in  std_logic;  -- the two halves of the input come in the other order
@@ -43,7 +42,7 @@ entity fft_butterfly_1_0 is
 
     i_sample     : in  t_fft_sample;
     o_sample     : out t_fft_sample;
-    o_saturated  : out std_logic
+    o_saturated  : out std_logic   -- one clock after the sample
   );
 end entity;
 
@@ -64,36 +63,45 @@ architecture rtl of fft_butterfly_1_0 is
   end function;
   constant c_ram_style    : string := f_ram_style;
 
-  -- Of a read. The difference of two samples must be in the memory when it is read again D clocks later:
-  -- 1 needs D >= 2, more need D >= c_latency + 2 because the write then has a register too.
-  function f_latency return natural is
+  -- Clocks from the address of a read to its data. The difference of two samples must be in the memory
+  -- when it is read again D clocks later: 1 needs D >= 2, more need D >= c_latency + 2 because the write
+  -- then has a register too. The memory of D = 1 is a single register, that needs no read.
+  -- The output of an UltraRAM is slow even with its own register, so it gets another one.
+  function f_latency return positive is
   begin
-    if g_delay_log2 = 0 then
-      return 0;
-    elsif g_delay_log2 <= 6 then
+    if g_delay_log2 <= 6 then
       return 1;
     elsif g_delay_log2 <= 10 then
       return 2;
     end if;
-    return 3;
+    return 4;
   end function;
-  constant c_latency      : natural := f_latency;
+  constant c_latency      : positive := f_latency;
 
   subtype t_ram_word is std_logic_vector(2*c_width-1 downto 0);
   type t_ram is array (0 to 2**g_delay_log2-1) of t_ram_word;
   attribute ram_style     : string;
 
   type t_operation is record
-    store   : std_logic;  -- first half: the sample goes to the memory
-    add     : std_logic;  -- second half: the sum goes out, the difference to the memory
-    drain   : std_logic;  -- a difference goes out, also while there is a store
-    pass    : std_logic;
-    rotate  : std_logic;
+    write   : std_logic;  -- a sample or a difference goes to the memory
+    add     : std_logic;  -- second half: the sum goes out, the difference to the memory. If not, the sample is stored.
+    drain   : std_logic;  -- a difference goes out, also while a sample is stored
+    rotate  : std_logic;  -- with add: the sample is multiplied by -j. I and Q have changed places already.
     address : unsigned(g_delay_log2 downto 0);
     i       : t_fft_part;
     q       : t_fft_part;
   end record;
   type t_operation_array is array (natural range <>) of t_operation;
+
+  -- Copies next to where they are used, because the originals are far away and go to all stages
+  signal clear            : std_logic := '1';
+  signal bypass           : std_logic := '1';
+  signal paired           : std_logic;
+  signal exchange         : std_logic;
+  signal shift            : unsigned(1 downto 0);
+  -- Or synthesis makes one register of the copies in all units
+  attribute keep          : string;
+  attribute keep of clear, bypass : signal is "true";
 
   -- Bit g_delay_log2 tells the half, and the one above it the half of the pair
   signal count            : unsigned(g_delay_log2+1 downto 0) := (others => '0');
@@ -102,11 +110,13 @@ architecture rtl of fft_butterfly_1_0 is
   signal address          : unsigned(g_delay_log2 downto 0);
   signal read_address     : unsigned(g_delay_log2 downto 0);
   signal operation        : t_operation_array(0 to c_latency);
+  signal valid            : std_logic_vector(0 to c_latency) := (others => '0');  -- the operation has a result
   signal now              : t_operation;
-  signal read_data        : t_ram_word;
-  signal write_enable     : std_logic;
+  signal read_data        : t_ram_word;  -- 0 in a stage that is bypassed
   signal write_data       : t_ram_word;
 
+  signal next_i           : signed(c_width-1 downto 0);
+  signal next_q           : signed(c_width-1 downto 0);
   signal result_valid     : std_logic_vector(1 to 4) := (others => '0');
   signal result_i         : signed(c_width-1 downto 0);
   signal result_q         : signed(c_width-1 downto 0);
@@ -115,6 +125,28 @@ architecture rtl of fft_butterfly_1_0 is
   signal rounded_i        : signed(c_width-1 downto 0);
   signal rounded_q        : signed(c_width-1 downto 0);
   signal saturated        : std_logic_vector(1 to 2);
+
+  -- a + b, or with one of them negative, or with one of them 0. All choices fit into the one LUT of each bit in
+  -- front of the carry chain, so there is no multiplexer before it or behind it.
+  function f_add(
+    a, b                   : signed(c_width-1 downto 0);
+    use_a, use_b           : std_logic;
+    subtract_a, subtract_b : std_logic  -- not both
+  ) return signed is
+    variable x, y          : signed(c_width-1 downto 0);
+    variable carry         : std_logic;
+  begin
+    x := not a when subtract_a = '1' else a;
+    y := not b when subtract_b = '1' else b;
+    if use_a = '0' then
+      x := (others => '0');
+    end if;
+    if use_b = '0' then
+      y := (others => '0');
+    end if;
+    carry := (subtract_a and use_a) or (subtract_b and use_b);
+    return x + y + ('0' & carry);
+  end function;
 
   function f_round(value : signed(c_width+2 downto 0)) return signed is
     variable up : std_logic;
@@ -149,18 +181,32 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
+      clear    <= i_clear;
+      bypass   <= i_bypass;
+      paired   <= i_paired;
+      exchange <= i_exchange;
+      shift    <= i_shift;
+      if i_bypass = '1' then
+        shift  <= "00";  -- a bypassed stage changes nothing
+      end if;
+    end if;
+  end process;
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
       drain_address <= drain_address + 1;
       if drain_address = 2**g_delay_log2 - 1 then
         draining <= '0';
       end if;
-      if i_sample.valid = '1' and i_bypass = '0' then
+      if i_sample.valid = '1' and bypass = '0' then
         count <= count + 1;
         if (and count(g_delay_log2 downto 0)) = '1' then
           draining      <= '1';
           drain_address <= (others => '0');
         end if;
       end if;
-      if i_reset = '1' or i_start = '1' then
+      if clear = '1' then
         count    <= (others => '0');
         draining <= '0';
       end if;
@@ -175,57 +221,61 @@ begin
   read_address <= drain_address when draining = '1' else address;
 
   process (all)
+    variable rotate : std_logic;
   begin
-    operation(0).store   <= i_sample.valid and not i_bypass and not count(g_delay_log2);
-    operation(0).add     <= i_sample.valid and not i_bypass and count(g_delay_log2);
-    operation(0).pass    <= i_sample.valid and i_bypass;
-    operation(0).drain   <= draining;
-    operation(0).rotate  <= '0';
+    rotate := '0';
     if g_rotate then
-      operation(0).rotate <= i_paired and count(g_delay_log2+1);
+      rotate := paired and count(g_delay_log2+1) and count(g_delay_log2);
     end if;
+    valid(0)             <= draining or (i_sample.valid and (bypass or count(g_delay_log2)));
+    operation(0).write   <= i_sample.valid and not bypass;
+    operation(0).add     <= count(g_delay_log2);
+    operation(0).drain   <= draining;
+    operation(0).rotate  <= rotate;
     operation(0).address <= address;
-    operation(0).i       <= i_sample.i;
-    operation(0).q       <= i_sample.q;
+    operation(0).i       <= i_sample.q when rotate = '1' else i_sample.i;
+    operation(0).q       <= i_sample.i when rotate = '1' else i_sample.q;
   end process;
 
-  gen_pipeline : for k in 1 to c_latency generate
-    process (i_clk)
-    begin
-      if rising_edge(i_clk) then
-        operation(k) <= operation(k-1);
-        if i_reset = '1' then
-          operation(k).store <= '0';
-          operation(k).add   <= '0';
-          operation(k).pass  <= '0';
-          operation(k).drain <= '0';
-        end if;
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      operation(1 to c_latency) <= operation(0 to c_latency-1);
+      valid(1 to c_latency)     <= valid(0 to c_latency-1);
+      if clear = '1' then
+        valid(1 to c_latency)   <= (others => '0');
       end if;
-    end process;
-  end generate;
+    end if;
+  end process;
   now <= operation(c_latency);
 
   ------------------------------------------------------------------------------
   -- Memory
   ------------------------------------------------------------------------------
-  gen_fast : if c_latency <= 1 generate
-    signal ram : t_ram;
-    attribute ram_style of ram : signal is c_ram_style;
-  begin
-    gen_read : if c_latency = 0 generate
-      read_data <= ram(to_integer(read_address));
-    else generate
-      process (i_clk)
-      begin
-        if rising_edge(i_clk) then
-          read_data <= ram(to_integer(read_address));
-        end if;
-      end process;
-    end generate;
+  gen_memory : if g_delay_log2 = 0 generate
     process (i_clk)
     begin
       if rising_edge(i_clk) then
-        if write_enable = '1' then
+        if now.write = '1' then
+          read_data <= write_data;
+        end if;
+        if bypass = '1' then
+          read_data <= (others => '0');
+        end if;
+      end if;
+    end process;
+  elsif c_latency = 1 generate
+    signal ram : t_ram;
+    attribute ram_style of ram : signal is c_ram_style;
+  begin
+    process (i_clk)
+    begin
+      if rising_edge(i_clk) then
+        read_data <= ram(to_integer(read_address));
+        if bypass = '1' then
+          read_data <= (others => '0');
+        end if;
+        if now.write = '1' then
           ram(to_integer(now.address)) <= write_data;
         end if;
       end if;
@@ -246,6 +296,9 @@ begin
         for k in 2 to c_latency loop
           read_pipe(k) <= read_pipe(k-1);
         end loop;
+        if bypass = '1' then
+          read_pipe(c_latency) <= (others => '0');
+        end if;
         if write_enable_1 = '1' then
           ram(to_integer(write_address_1)) := write_data_1;
         end if;
@@ -256,7 +309,7 @@ begin
     process (i_clk)
     begin
       if rising_edge(i_clk) then
-        write_enable_1  <= write_enable;
+        write_enable_1  <= now.write;
         write_address_1 <= now.address;
         write_data_1    <= write_data;
       end if;
@@ -267,86 +320,56 @@ begin
   -- Butterfly
   ------------------------------------------------------------------------------
   process (all)
-    variable a_i, a_q         : signed(c_width-1 downto 0);
-    variable b_i, b_q         : signed(c_width-1 downto 0);
-    variable store_i, store_q : signed(c_width-1 downto 0);
+    variable a_i, a_q     : signed(c_width-1 downto 0);
+    variable b_i, b_q     : signed(c_width-1 downto 0);
+    variable subtract     : std_logic;
   begin
-    a_i := signed(read_data(c_width-1 downto 0));
-    a_q := signed(read_data(2*c_width-1 downto c_width));
-    b_i := resize(now.q, c_width) when now.rotate = '1' else resize(now.i, c_width);
-    b_q := resize(now.i, c_width) when now.rotate = '1' else resize(now.q, c_width);
-    -- The difference, for the memory
-    if i_exchange = '1' then
-      store_i := b_i - a_i;
-      store_q := b_q - a_q;
-    else
-      store_i := a_i - b_i;
-      if now.rotate = '1' then
-        store_q := a_q + b_q;
-      else
-        store_q := a_q - b_q;
-      end if;
-    end if;
-    if now.store = '1' then
-      store_i := resize(now.i, c_width);
-      store_q := resize(now.q, c_width);
-    end if;
-    write_data   <= std_logic_vector(store_q) & std_logic_vector(store_i);
-    write_enable <= now.store or now.add;
+    a_i    := signed(read_data(c_width-1 downto 0));
+    a_q    := signed(read_data(2*c_width-1 downto c_width));
+    b_i    := resize(now.i, c_width);
+    b_q    := resize(now.q, c_width);
+
+    -- The result: the sum, or a difference from the memory, or in a bypassed stage only the sample
+    next_i <= f_add(a_i, b_i, '1', not now.drain, '0', '0');
+    next_q <= f_add(a_q, b_q, '1', not now.drain, '0', now.rotate);
+
+    -- For the memory: the difference, or the sample
+    subtract := now.add and not exchange;
+    write_data(c_width-1 downto 0)         <= std_logic_vector(f_add(a_i, b_i, now.add, '1', exchange, subtract));
+    write_data(2*c_width-1 downto c_width) <= std_logic_vector(f_add(a_q, b_q, now.add, '1', exchange,
+                                                                     subtract and not now.rotate));
   end process;
 
   process (i_clk)
-    variable a_i, a_q : signed(c_width-1 downto 0);
-    variable b_i, b_q : signed(c_width-1 downto 0);
   begin
     if rising_edge(i_clk) then
-      a_i := signed(read_data(c_width-1 downto 0));
-      a_q := signed(read_data(2*c_width-1 downto c_width));
-      b_i := resize(now.q, c_width) when now.rotate = '1' else resize(now.i, c_width);
-      b_q := resize(now.i, c_width) when now.rotate = '1' else resize(now.q, c_width);
-      if now.drain = '1' then
-        result_i <= a_i;
-        result_q <= a_q;
-      elsif now.pass = '1' then
-        result_i <= resize(now.i, c_width);
-        result_q <= resize(now.q, c_width);
-      else
-        result_i <= a_i + b_i;
-        if now.rotate = '1' then
-          result_q <= a_q - b_q;
-        else
-          result_q <= a_q + b_q;
-        end if;
-      end if;
+      result_i   <= next_i;
+      result_q   <= next_q;
 
-      -- Scaling. A bypassed stage changes nothing.
-      if i_bypass = '1' then
-        shifted_i <= result_i & "000";
-        shifted_q <= result_q & "000";
-      else
-        shifted_i <= shift_right(signed'(result_i & "000"), to_integer(i_shift));
-        shifted_q <= shift_right(signed'(result_q & "000"), to_integer(i_shift));
-      end if;
+      -- Scaling
+      shifted_i  <= shift_right(signed'(result_i & "000"), to_integer(shift));
+      shifted_q  <= shift_right(signed'(result_q & "000"), to_integer(shift));
       rounded_i  <= f_round(shifted_i);
       rounded_q  <= f_round(shifted_q);
       o_sample.i <= f_saturate(rounded_i);
       o_sample.q <= f_saturate(rounded_q);
       saturated  <= f_too_large(rounded_i) & f_too_large(rounded_q);
 
-      result_valid <= (now.add or now.drain or now.pass) & result_valid(1 to 3);
-      if i_reset = '1' then
+      result_valid <= valid(c_latency) & result_valid(1 to 3);
+      o_saturated  <= result_valid(4) and (or saturated);
+      if clear = '1' then
         result_valid <= (others => '0');
+        o_saturated  <= '0';
       end if;
     end if;
   end process;
 
   o_sample.valid <= result_valid(4);
-  o_saturated    <= result_valid(4) and (or saturated);
 
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      assert not (now.drain = '1' and (now.add = '1' or now.pass = '1')) or i_reset = '1'
+      assert draining = '0' or i_sample.valid = '0' or (bypass = '0' and count(g_delay_log2) = '0') or clear = '1'
         report "two results at the same time" severity failure;
     end if;
   end process;

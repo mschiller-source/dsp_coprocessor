@@ -206,7 +206,7 @@ class Resampler:
     def between(cls, input_rate, output_rate, start=0) -> "Resampler":
         """From two sample rates, and a start in samples. Give a Fraction or an int where a float is not exact.
 
-        The step is rounded to 2**-56 samples. After an hour at 250 MHz that adds up to less than 1/100000 of a sample.
+        The step is rounded to 2**-56 samples. After an hour at 350 MHz that adds up to less than 1/100000 of a sample.
         """
         step = round(exact(input_rate) / exact(output_rate) * ONE_SAMPLE)
         # 125e6 / 3 is not exact, and must not count as a higher rate than a third of 125 MHz

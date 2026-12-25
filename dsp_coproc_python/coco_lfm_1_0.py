@@ -15,7 +15,7 @@ from cocotb.utils import get_sim_time
 
 from dsp_coproc_python.blocks_1_0 import CoeffMemory
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, output_file_path
+from dsp_coproc_python.coco_helpers_1_0 import output_file_path
 from dsp_coproc_python.correlator_1_0 import Correlator, lfm, response
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat, PacketHeader, hz_to_fixed
@@ -74,7 +74,7 @@ class CorrelatorBench:
 
 
 async def start(dut) -> Bench:
-    bench = await Bench(dut).start(latency=70)  # 280 ns
+    bench = await Bench(dut).start(latency=84)  # 280 ns
     bench.registers.write_if.log.setLevel("WARNING")  # loading a set takes 16384 writes
     return bench
 
@@ -159,9 +159,9 @@ async def echoes_in_noise(dut):
 
         # From the first sample that comes from the first frame to that of the last frame
         header = len(beats) - count // 4
-        clocks = (beats[header + (frames - 1) * new_samples // 4] - beats[header]) / CLOCK_NS / (frames - 1)
+        clocks = (beats[header + (frames - 1) * new_samples // 4] - beats[header]) / bench.flow_clock_ns / (frames - 1)
         dut._log.info(f"{new_samples} samples every {clocks:.0f} clocks: "
-                      f"{new_samples / clocks * 1000 / CLOCK_NS:.1f} MSPS")
+                      f"{new_samples / clocks * 1000 / bench.flow_clock_ns:.1f} MSPS")
         assert abs(clocks - 8192) < 20
 
     async def watch():

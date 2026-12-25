@@ -5,10 +5,10 @@
 -- Description: Farrow filter for I or Q: the value at any position between the samples of the half-band filter.
 --              It goes through 8 of them, 4 on each side, with a polynomial of order 4 in the position nu.
 --
---              i_even and i_odd, with i_valid, are two samples more in the window of 9. One clock after them come
+--              i_even and i_odd, a clock after i_valid, are two samples more in the window of 9. One clock after them come
 --                i_half  '1': the position is behind an odd sample, so the window is the newer 8 of the 9
 --                i_nu    from -1, at the 4th sample, to 1, at the 5th
---              and the result comes c_farrow_latency clocks after i_valid.
+--              and the result comes c_farrow_latency clocks after i_even and i_odd.
 --
 -- For each power of nu there is a filter with constant coefficients, a cascade of 4 DSPs. Four more DSPs put the
 -- powers together, the highest one first: ((((v4*nu + v3)*nu + v2)*nu + v1)*nu + v0.
@@ -26,7 +26,7 @@ use dsp_coproc.pkg_resampler_1_0.all;
 entity resampler_farrow_1_0 is
   port (
     i_clk    : in  std_logic;
-    i_valid  : in  std_logic;
+    i_valid  : in  std_logic;  -- a clock before i_even and i_odd
     i_even   : in  signed(c_inner_width-1 downto 0);
     i_odd    : in  signed(c_inner_width-1 downto 0);
     i_half   : in  std_logic;
@@ -42,8 +42,14 @@ architecture rtl of resampler_farrow_1_0 is
 
   type t_window is array (natural range <>) of signed(c_inner_width-1 downto 0);
   signal window          : t_window(0 to c_taps);    -- the oldest sample in place 0
+  signal next_window     : t_window(0 to c_taps);
   signal chosen          : t_window(0 to c_taps-1);
   signal nu              : signed(c_nu_width-1 downto 0);
+
+  -- A copy of i_valid for each word of the window. A single one would need long wires to all of them.
+  signal take            : std_logic_vector(0 to c_taps) := (others => '0');
+  attribute keep         : string;
+  attribute keep of take : signal is "true";
 
   type t_cascades is array (0 to c_farrow_pairs-1, 0 to c_farrow_order) of signed(47 downto 0);
   signal sum             : t_cascades;
@@ -54,12 +60,17 @@ architecture rtl of resampler_farrow_1_0 is
 
 begin
 
+  next_window <= window(2 to c_taps) & i_even & i_odd;
+
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      if i_valid = '1' then
-        window <= window(2 to c_taps) & i_even & i_odd;
-      end if;
+      take <= (others => i_valid);
+      for k in window'range loop
+        if take(k) = '1' then
+          window(k) <= next_window(k);
+        end if;
+      end loop;
       for k in chosen'range loop
         chosen(k) <= window(k+1) when i_half = '1' else window(k);
       end loop;

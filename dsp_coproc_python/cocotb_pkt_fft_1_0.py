@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """pkt_fft against model_1_0, bit for bit, and the model against numpy"""
+import itertools
+
 import numpy as np
 from cocotb.triggers import FallingEdge
 from cocotb.utils import get_sim_time
@@ -153,6 +155,22 @@ async def full_rate(dut):
         await bench.expect(result, name=str(settings))
 
 
+async def steady_input(dut):
+    """Samples that come in a steady flow never wait, although the core stops for every overlap that it repeats"""
+    bench = await Bench(dut).start()
+    size = 1 << bench.max_log2
+    for overlap in (size // 2, size // 8, size // 2 - 1):
+        packet, result = bench.packet(Fft(bench.max_log2, overlap=overlap), Gain(), random_samples_fast(bench.rng, 4 * size))
+        rate = 0.97 * (size - overlap) / size
+        bench.sources[0].set_pause_generator(int((n + 1) * rate) == int(n * rate) for n in itertools.count())
+        bench.send(packet)
+        await FallingEdge(dut.i_clk)
+        while dut.s1_axis_tlast.value != 1:  # it is X until the first packet
+            assert dut.s1_axis_tready.value == 1, f"with an overlap of {overlap} the input has to wait"
+            await FallingEdge(dut.i_clk)
+        await bench.expect(result, name=f"overlap {overlap}")
+
+
 async def saturation_flag(dut):
     """A single stage that saturates, in only I or only Q, sets the flag"""
     bench = await Bench(dut).start()
@@ -227,6 +245,56 @@ async def long_stall(dut):
             await bench.expect(result, name=f"{1 << size_log2} points, stall after {before}")
 
 
+async def starved(dut):
+    """The source stops for longer than the FFT needs for all it has, anywhere in a packet that follows another one"""
+    bench = await Bench(dut).start()
+    rng = bench.rng
+
+    def pauses(size):
+        while True:
+            yield from itertools.repeat(False, rng.randint(1, 3 * size))
+            yield from itertools.repeat(True, rng.randint(1, 4 * size + 300))
+
+    for size_log2 in (3, 4, 5, bench.max_log2):
+        size = 1 << size_log2
+        settings = Fft(size_log2, overlap=rng.choice((0, 1, size // 2)))
+        packets = [bench.packet(settings, Gain(), random_samples_fast(rng, rng.randint(1, 12) * size + rng.choice((0, 1))))
+                   for _ in range(8)]
+        bench.sources[0].set_pause_generator(pauses(size))
+        for packet, _ in packets:
+            bench.send(packet)
+        for number, (_, result) in enumerate(packets):
+            await bench.expect(result, name=f"{size} points, packet {number}")
+    await bench.nothing_more()
+
+
+async def resets(dut):
+    """After a reset of 1 to 5 clocks at any time nothing of the packet before it comes out, and the next one is right"""
+    bench = await Bench(dut).start()
+    rng = bench.rng
+    for number in range(150):
+        settings = Fft(rng.randint(3, 5 if number % 3 else bench.max_log2))
+        packet, result = bench.packet(settings, Gain(), random_samples_fast(rng, rng.randint(1, 6) * settings.size))
+        bench.pause(0, rng.choice((0, 0, 0.5, 1)))
+        bench.send(packet)
+        for _ in range(rng.randint(1, 2 * len(result.samples) + 250)):
+            await FallingEdge(dut.i_clk)
+        dut.i_reset.value = 1
+        for _ in range(rng.choice((1, 1, 2, 3, 5))):
+            await FallingEdge(dut.i_clk)
+        for model in (*bench.sources, *bench.sinks):
+            model.clear()
+        dut.i_reset.value = 0
+        bench.pause(0, 0)
+        for clock in range(rng.choice((0, rng.randint(1, 40), rng.randint(1, 600)))):
+            await FallingEdge(dut.i_clk)
+            assert dut.m1_axis_tvalid.value == 0, f"reset {number}: a word comes out {clock} clocks after it"
+        packet, result = bench.packet(settings, Gain(), random_samples_fast(rng, 2 * settings.size))
+        bench.send(packet)
+        await bench.expect(result, name=f"after reset {number}, {settings}")
+    await bench.nothing_more()
+
+
 async def largest_size(dut):
     """The largest size in both directions, with overlap, and a smaller size after it"""
     bench = await Bench(dut).start()
@@ -250,5 +318,8 @@ parameterize_test(tones, "tone_positions")
 parameterize_test(saturation_flag, "saturation")
 parameterize_test(wrong_settings, "settings_limits")
 parameterize_test(full_rate, "one_sample_per_clock")
+parameterize_test(steady_input, "steady_input_with_overlap")
 parameterize_test(long_stall, "long_stalls")
 parameterize_test(largest_size, "largest_size_first")
+parameterize_test(starved, "long_pauses")
+parameterize_test(resets, "short_resets")

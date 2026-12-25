@@ -1,18 +1,26 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 #
-# Constraints for building a block out of context, see build_ooc.tcl
+# Constraints for building a block out of context, see build_ooc.tcl, which reads this file as Tcl
+# (read_xdc -unmanaged). The clocks come before it, from clocks.xdc: build_ooc.py writes that for the
+# clocks that the block has. Between two clocks there are constraints next to what crosses there, such
+# as ip/sync_bits/hdl/sync_bits_1_0.xdc.
 
-# 250 MHz, D2 in docs/requirements.md
-create_clock -name i_clk -period 4.000 [get_ports i_clk]
-
-# Where the clock will come from: a buffer next to the processor. Vivado cannot work out the clock
+# Where the clocks will come from: buffers next to a clock manager. Vivado cannot work out the clock
 # skew inside the block without it.
-set_property HD.CLK_SRC BUFG_PS_X0Y72 [get_ports i_clk]
+set sites {BUFGCE_X0Y24 BUFGCE_X0Y25}
 
-# The logic between a port and the first or last register may take half a clock, which leaves the
-# other half for whatever the port will be connected to. The wire at the port itself counts as 0 ns,
-# because nothing says where it will come from. So a port that goes to many places looks better here
-# than it is, and its signal should start at a register inside the block.
-set_max_delay -datapath_only 2.000 -from [filter [all_inputs] {NAME != i_clk}]
-set_max_delay -datapath_only 2.000 -from [get_clocks i_clk] -to [all_outputs]
+# A port gets a constraint for every clock, because nothing here says which one it belongs to. That would hide
+# a port that a register of the wrong clock uses, so build_ooc.tcl writes down the clocks that use each port.
+foreach clock [get_clocks] site $sites {
+    if {$clock eq ""} break
+    set_property HD.CLK_SRC $site [get_ports -of_objects $clock]
+
+    # The logic between a port and the first or last register may take half a clock, which leaves the
+    # other half for whatever the port will be connected to. The wire at the port itself counts as 0 ns,
+    # because nothing says where it will come from. So a port that goes to many places looks better here
+    # than it is, and its signal should start at a register inside the block.
+    set half [expr {[get_property PERIOD $clock] / 2}]
+    set_max_delay -datapath_only $half -from [filter [all_inputs] {NAME !~ i_clk*}] -to $clock
+    set_max_delay -datapath_only $half -from $clock -to [all_outputs]
+}

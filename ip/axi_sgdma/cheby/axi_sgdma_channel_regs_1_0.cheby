@@ -135,7 +135,7 @@ memory-map:
           range: 2-0
   - reg:
       name: max_wait
-      description: Only to software. How long data may wait for its buffer to fill up, in clocks of 4 ns
+      description: Only to software. How long data may wait for its buffer to fill up, in clocks of the memory port (i_clk)
       comment: |
         When data has waited this long since it came, or since the last buffer was handed over, software
         gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches

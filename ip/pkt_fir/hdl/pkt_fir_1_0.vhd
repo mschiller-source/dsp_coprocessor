@@ -52,7 +52,7 @@ architecture rtl of pkt_fir_1_0 is
 
   constant c_max_decimation : positive := 16;
   constant c_first_width    : positive := 26;  -- the sum of two samples has 27 bits
-  constant c_core_latency   : positive := 29;  -- with 256 DSPs. With 32 it is 26.
+  constant c_core_latency   : positive := 31;  -- with 256 DSPs. With 32 it is 28.
 
   -- What this block writes into word 2 of its settings
   constant c_decimation_low  : natural := 16;
@@ -98,6 +98,7 @@ architecture rtl of pkt_fir_1_0 is
   signal settings          : t_word_array(0 to 2);
   signal settings_valid    : std_logic;
   signal settings_taken    : std_logic_vector(0 to 2);
+  signal settings_word     : t_word;                    -- the one that goes by
   signal passing_set       : unsigned(2 downto 0);      -- in the settings that go by in this clock
   signal passing_ok        : std_logic;                 -- they do, and the set can be used
   signal write_word        : t_word_array(0 to 2);
@@ -239,11 +240,11 @@ begin
     write_word(2)(c_num_dsps_high downto c_num_dsps_low) <=
       std_logic_vector(to_unsigned(g_num_dsps, c_num_dsps_high - c_num_dsps_low + 1));
     if settings_taken(2) = '1' then
-      passing_set <= unsigned(i_in.data(2 downto 0));
-      if unsigned(i_in.data(15 downto 0)) < g_num_sets and loaded(to_integer(unsigned(i_in.data(2 downto 0)))) = '1' then
+      passing_set <= unsigned(settings_word(2 downto 0));
+      if unsigned(settings_word(15 downto 0)) < g_num_sets and loaded(to_integer(unsigned(settings_word(2 downto 0)))) = '1' then
         passing_ok <= '1';
         write_word(2)(c_decimation_high downto c_decimation_low) <= std_logic_vector(
-          resize(decimations(to_integer(unsigned(i_in.data(2 downto 0)))), c_decimation_high - c_decimation_low + 1) + 1);
+          resize(decimations(to_integer(unsigned(settings_word(2 downto 0)))), c_decimation_high - c_decimation_low + 1) + 1);
       end if;
     end if;
   end process;
@@ -287,6 +288,7 @@ begin
       o_settings_valid => settings_valid,
       i_settings_ok    => set_ok,
       o_settings_taken => settings_taken,
+      o_settings_word  => settings_word,
       i_write_data     => write_word,
       i_write_mask     => c_write_mask,
       o_active         => open,

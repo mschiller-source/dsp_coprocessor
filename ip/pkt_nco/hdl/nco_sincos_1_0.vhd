@@ -73,9 +73,13 @@ architecture rtl of nco_sincos_1_0 is
   constant c_pi            : signed(17 downto 0) := to_signed(integer(round(MATH_PI * 2.0**c_pi_fraction)), 18);
   constant c_d_shift       : positive := (c_fine_width + 1) + 1 + c_table_log2 + c_pi_fraction - c_d_fraction;
 
+  -- The address register of the block RAM. The phase comes from a long adder, and the way from there to the
+  -- block RAM needs a clock of its own.
+  signal phase             : unsigned(c_sincos_phase_width-1 downto 0);
+
   signal step              : unsigned(c_table_log2-1 downto 0);
   signal fine              : unsigned(c_fine_width-1 downto 0);
-  type t_quadrants is array (1 to c_sincos_latency-1) of unsigned(1 downto 0);
+  type t_quadrants is array (1 to c_sincos_latency-2) of unsigned(1 downto 0);
   signal quadrant          : t_quadrants;
 
   type t_table_pipe is array (1 to 3) of unsigned(c_table_width-1 downto 0);
@@ -108,8 +112,8 @@ begin
 
   assert c_sum_width <= 48 report "too wide for a DSP48E2" severity failure;
 
-  step <= i_phase(c_fine_width+c_table_log2-1 downto c_fine_width);
-  fine <= i_phase(c_fine_width-1 downto 0);
+  step <= phase(c_fine_width+c_table_log2-1 downto c_fine_width);
+  fine <= phase(c_fine_width-1 downto 0);
   d    <= resize(shift_right(d_sum, c_d_shift), c_d_width);
 
   process (i_clk)
@@ -117,9 +121,10 @@ begin
     variable sine_out   : signed(c_coefficient_width-1 downto 0);
   begin
     if rising_edge(i_clk) then
-      quadrant <= i_phase(i_phase'high downto i_phase'high-1) & quadrant(1 to quadrant'high-1);
+      phase    <= i_phase;
+      quadrant <= phase(phase'high downto phase'high-1) & quadrant(1 to quadrant'high-1);
 
-      -- 1 to 3: the table, and d
+      -- 2 to 4: the table, and d
       sine(1)     <= unsigned(c_table(to_integer(step)));
       cosine(1)   <= unsigned(c_table(to_integer(not step)));
       sine(2)     <= sine(1);
@@ -133,7 +138,7 @@ begin
       d_product   <= distance * c_pi;
       d_sum       <= d_product + 2**(c_d_shift-1);
 
-      -- 4 to 6: the correction
+      -- 5 to 7: the correction
       d_register      <= d;
       sine_register   <= signed('0' & sine(3));
       cosine_register <= signed('0' & cosine(3));
@@ -146,7 +151,7 @@ begin
       sine_sum        <= sine_base_2 + cosine_product;
       cosine_sum      <= cosine_base_2 - sine_product;
 
-      -- 7: all four quadrants from the first one
+      -- 8: all four quadrants from the first one
       sine_out   := resize(shift_right(sine_sum, c_d_fraction + 1), c_coefficient_width);
       cosine_out := resize(shift_right(cosine_sum, c_d_fraction + 1), c_coefficient_width);
       case quadrant(quadrant'high) is

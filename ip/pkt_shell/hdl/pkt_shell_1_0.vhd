@@ -76,9 +76,9 @@ entity pkt_shell_1_0 is
     o_settings        : out t_word_array(0 to g_settings_words-1);
     -- The packet needs its settings: from the clock after their last word to the last result, or until the packet is refused
     o_settings_valid  : out std_logic;
-    i_settings_ok     : in  std_logic := '1';  -- the core can work with these settings
+    i_settings_ok     : in  std_logic := '1';  -- the core can work with these settings. Read in the first clock of o_settings_valid
     o_active          : out std_logic;         -- from o_start to the last result
-    o_start           : out std_logic;         -- one clock, before the first sample of a packet
+    o_start           : out std_logic;         -- one clock, 5 clocks before the first sample of a packet or more
     o_valid           : out std_logic;
     o_last            : out std_logic;
     o_first_i         : out signed(g_first_width-1 downto 0);
@@ -87,9 +87,10 @@ entity pkt_shell_1_0 is
     o_second_q        : out signed(g_second_width-1 downto 0);
 
     -- What the block writes into its settings as they go by, for software to read: the bits of i_write_mask. The
-    -- word is on i_in_1 in the clock of o_settings_taken, and i_write_data has to be there in the same clock. What it says
-    -- must not change from that clock on, until o_settings_valid falls.
+    -- word is on o_settings_word in the clock of o_settings_taken, and i_write_data has to be there in the same clock.
+    -- What it says must not change from that clock on, until o_settings_valid falls.
     o_settings_taken  : out std_logic_vector(0 to g_settings_words-1);
+    o_settings_word   : out t_word;
     i_write_data      : in  t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
     i_write_mask      : in  t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
 
@@ -109,8 +110,11 @@ end entity;
 
 architecture rtl of pkt_shell_1_0 is
 
-  type t_state is (s_header, s_settle, s_check, s_samples, s_finish, s_error);
+  type t_state is (s_header, s_settle, s_check, s_start, s_samples, s_finish, s_error);
   signal state             : t_state := s_header;
+  -- A bit for each state: the ready signals depend on it, and still have a long way to go in this clock
+  attribute fsm_encoding   : string;
+  attribute fsm_encoding of state : signal is "one_hot";
 
   constant c_fifo_log2     : positive := 6;
   function f_result_delay return positive is
@@ -136,8 +140,14 @@ architecture rtl of pkt_shell_1_0 is
   type t_counts is array (1 to 2) of unsigned(c_fifo_log2 downto 0);
   type t_fifo_words is array (1 to 2) of std_logic_vector(c_stream_width-1 downto 0);
 
-  signal in_1_ready        : std_logic;
-  signal in_2_ready        : std_logic;
+  -- Both inputs go to a register first, whatever they are, and all decisions are made behind it. It keeps
+  -- its word until that is taken. So no path goes from an input straight to an output or to the FIFO.
+  signal in_1              : t_stream := c_stream_idle;
+  signal in_2              : t_stream := c_stream_idle;
+  signal in_1_take         : std_logic;  -- the word in the register is taken
+  signal in_2_take         : std_logic;
+  signal in_1_free         : std_logic;  -- the register takes the next one
+  signal in_2_free         : std_logic;
   signal in_2_valid        : std_logic;  -- high if there is no second input
   signal in_1_header       : std_logic;
   signal in_2_header       : std_logic;
@@ -153,7 +163,9 @@ architecture rtl of pkt_shell_1_0 is
   type t_shifts is array (0 to 1) of signed(4 downto 0);
   type t_factors is array (0 to 1) of signed(17 downto 0);
   signal gain              : t_gains;
-  signal settings_ok       : std_logic;
+  signal gain_ok           : std_logic;
+  signal core_ok           : std_logic;
+  signal settings_ok       : std_logic;  -- both, two clocks after the settings
   signal in_shift          : t_shifts;
   signal in_shift_2        : t_shifts;
   signal out_shift         : t_shifts;
@@ -165,10 +177,7 @@ architecture rtl of pkt_shell_1_0 is
   signal result_done       : std_logic := '0';  -- the last result is in the FIFO
 
   -- From the inputs to the core
-  signal sample_valid      : std_logic := '0';
   signal sample_last       : std_logic;
-  signal first             : t_word;
-  signal second            : t_word;
   signal valid_delay       : std_logic_vector(1 to c_shift_round_latency) := (others => '0');
   signal last_delay        : std_logic_vector(1 to c_shift_round_latency);
   signal in_saturated      : std_logic_vector(1 to 4) := (others => '0');
@@ -219,11 +228,11 @@ begin
     port map (
       i_clk         => i_clk,
       i_reset       => i_reset,
-      s_axis_tdata  => i_in_1.data,
-      s_axis_tuser  => i_in_1.user,
-      s_axis_tlast  => i_in_1.last,
-      s_axis_tvalid => i_in_1.valid,
-      s_axis_tready => in_1_ready,
+      s_axis_tdata  => in_1.data,
+      s_axis_tuser  => in_1.user,
+      s_axis_tlast  => in_1.last,
+      s_axis_tvalid => in_1.valid,
+      s_axis_tready => in_1_take,
       o_settings    => settings,
       o_valid       => settings_valid,
       o_taken       => settings_taken
@@ -231,6 +240,7 @@ begin
   -- While the rest of a refused packet is thrown away nothing needs them any more
   o_settings_valid <= '1' when active = '1' or (settings_valid = '1' and state /= s_error and state /= s_finish) else '0';
   o_settings_taken <= settings_taken;
+  o_settings_word  <= in_1.data;
 
   gen_settings : for k in 0 to g_settings_words-1 generate
     o_settings(k) <= settings((k + 1)*c_word_width-1 downto k*c_word_width);
@@ -245,7 +255,9 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      settings_ok <= '1' when f_gain_ok(gain(0)) and f_gain_ok(gain(1)) and i_settings_ok = '1' else '0';
+      gain_ok     <= '1' when f_gain_ok(gain(0)) and f_gain_ok(gain(1)) else '0';
+      core_ok     <= i_settings_ok;
+      settings_ok <= gain_ok and core_ok;
       for k in 0 to 1 loop
         in_shift(k)   <= gain(k).in_shift(4 downto 0);
         in_shift_2(k) <= gain(k).in_shift_2(4 downto 0);
@@ -258,32 +270,51 @@ begin
   ------------------------------------------------------------------------------
   -- Inputs
   ------------------------------------------------------------------------------
-  in_1_header  <= i_in_1.user(c_tuser_header);
-  in_2_header  <= i_in_2.user(c_tuser_header);
-  in_2_valid   <= i_in_2.valid when g_two_inputs else '1';
-  o_in_1_ready <= in_1_ready;
-  o_in_2_ready <= in_2_ready when g_two_inputs else '0';
+  in_1_header  <= in_1.user(c_tuser_header);
+  in_2_header  <= in_2.user(c_tuser_header);
+  in_2_valid   <= in_2.valid when g_two_inputs else '1';
+  in_1_free    <= in_1_take or not in_1.valid;
+  in_2_free    <= in_2_take or not in_2.valid;
+  o_in_1_ready <= in_1_free;
+  o_in_2_ready <= in_2_free when g_two_inputs else '0';
   core_ready   <= i_ready when g_buffered else room;
   o_room       <= room;
-  take_sample  <= '1' when state = s_samples and core_ready = '1' and i_in_1.valid = '1' and in_2_valid = '1' else '0';
+  take_sample  <= '1' when state = s_samples and core_ready = '1' and in_1.valid = '1' and in_2_valid = '1' else '0';
+  sample_last  <= in_1.last or in_2.last when g_two_inputs else in_1.last;
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      if in_1_free = '1' then
+        in_1 <= i_in_1;
+      end if;
+      if in_2_free = '1' and g_two_inputs then
+        in_2 <= i_in_2;
+      end if;
+      if i_reset = '1' then
+        in_1.valid <= '0';
+        in_2.valid <= '0';
+      end if;
+    end if;
+  end process;
 
   process (all)
   begin
     case state is
       when s_header =>
         -- The header of the second input is not needed
-        in_1_ready <= room and i_in_1.valid and in_1_header;
-        in_2_ready <= i_in_2.valid and in_2_header and not done_2;
+        in_1_take <= room and in_1.valid and in_1_header;
+        in_2_take <= in_2.valid and in_2_header and not done_2;
       when s_samples =>
-        in_1_ready <= take_sample;
-        in_2_ready <= take_sample;
+        in_1_take <= take_sample;
+        in_2_take <= take_sample;
       when s_finish =>
         -- Throw away what is left when there was an error
-        in_1_ready <= not done_1;
-        in_2_ready <= not done_2;
+        in_1_take <= not done_1;
+        in_2_take <= not done_2;
       when others =>
-        in_1_ready <= '0';
-        in_2_ready <= '0';
+        in_1_take <= '0';
+        in_2_take <= '0';
     end case;
   end process;
 
@@ -292,19 +323,15 @@ begin
     variable last_2 : std_logic;
   begin
     if rising_edge(i_clk) then
-      o_start      <= '0';
-      sample_valid <= take_sample;
-      first        <= i_in_1.data;
-      second       <= i_in_2.data;
-      last_1       := i_in_1.last;
-      last_2       := i_in_2.last when g_two_inputs else i_in_1.last;
-      sample_last  <= last_1 or last_2;
-      room         <= '1' when counts(1) < 2**c_fifo_log2 - f_margin_1 and counts(2) < 2**c_fifo_log2 - c_margin else '0';
+      o_start <= '0';
+      last_1  := in_1.last;
+      last_2  := in_2.last when g_two_inputs else in_1.last;
+      room    <= '1' when counts(1) < 2**c_fifo_log2 - f_margin_1 and counts(2) < 2**c_fifo_log2 - c_margin else '0';
 
-      if i_in_1.valid = '1' and in_1_ready = '1' and last_1 = '1' then
+      if in_1.valid = '1' and in_1_take = '1' and last_1 = '1' then
         done_1 <= '1';
       end if;
-      if not g_two_inputs or (i_in_2.valid = '1' and in_2_ready = '1' and last_2 = '1') then
+      if not g_two_inputs or (in_2.valid = '1' and in_2_take = '1' and last_2 = '1') then
         done_2 <= '1';
       end if;
 
@@ -312,37 +339,41 @@ begin
         when s_header =>
           error       <= '0';
           result_done <= '0';
-          if i_in_1.valid = '1' and in_1_header = '1' then
-            if in_1_ready = '1' and last_1 = '1' then
+          if in_1.valid = '1' and in_1_header = '1' then
+            if in_1_take = '1' and last_1 = '1' then
               -- The packet ends in its header, which has gone on with the error flag
               result_done <= '1';
               state       <= s_finish;
             end if;
-          elsif i_in_1.valid = '1' and g_two_inputs and done_2 = '1' then
+          elsif in_1.valid = '1' and g_two_inputs and done_2 = '1' then
             -- The second packet ended in its header
             state <= s_error;
-          elsif i_in_1.valid = '1' and in_2_valid = '1' and (in_2_header = '0' or not g_two_inputs) then
+          elsif in_1.valid = '1' and in_2_valid = '1' and (in_2_header = '0' or not g_two_inputs) then
             state <= s_settle;
           end if;
 
         when s_settle =>
-          -- The settings are there, settings_ok is one clock later
+          -- The settings were there in the clock before, settings_ok will be in the next one
           state <= s_check;
 
         when s_check =>
           if settings_valid = '1' and settings_ok = '1' then
             o_start <= '1';
             active  <= '1';
-            state   <= s_samples;
+            state   <= s_start;
           else
             state   <= s_error;
           end if;
 
+        when s_start =>
+          -- The cores get o_start 5 clocks before the first sample
+          state <= s_samples;
+
         when s_samples =>
           if take_sample = '1' and (last_1 = '1' or last_2 = '1') then
             state <= s_finish;
-            error <= (last_1 and i_in_1.user(c_tuser_error)) or (last_1 xor last_2);
-            if g_two_inputs and last_2 = '1' and i_in_2.user(c_tuser_error) = '1' then
+            error <= (last_1 and in_1.user(c_tuser_error)) or (last_1 xor last_2);
+            if g_two_inputs and last_2 = '1' and in_2.user(c_tuser_error) = '1' then
               error <= '1';
             end if;
           end if;
@@ -371,13 +402,12 @@ begin
       end if;
 
       if i_reset = '1' then
-        state        <= s_header;
-        active       <= '0';
-        done_1       <= '0';
-        done_2       <= '0';
-        sample_valid <= '0';
-        o_start      <= '0';
-        room         <= '0';
+        state   <= s_header;
+        active  <= '0';
+        done_1  <= '0';
+        done_2  <= '0';
+        o_start <= '0';
+        room    <= '0';
       end if;
     end if;
   end process;
@@ -389,21 +419,21 @@ begin
   ------------------------------------------------------------------------------
   shift_first_i : entity dsp_coproc.shift_round_1_0
     generic map (g_in_width => 32, g_out_width => g_first_width, g_base_shift => 32 - g_first_width)
-    port map (i_clk => i_clk, i_shift => in_shift(0), i_data => signed(first(31 downto 0)),
+    port map (i_clk => i_clk, i_shift => in_shift(0), i_data => signed(in_1.data(31 downto 0)),
               o_data => o_first_i, o_saturated => in_saturated(1));
   shift_first_q : entity dsp_coproc.shift_round_1_0
     generic map (g_in_width => 32, g_out_width => g_first_width, g_base_shift => 32 - g_first_width)
-    port map (i_clk => i_clk, i_shift => in_shift(1), i_data => signed(first(63 downto 32)),
+    port map (i_clk => i_clk, i_shift => in_shift(1), i_data => signed(in_1.data(63 downto 32)),
               o_data => o_first_q, o_saturated => in_saturated(2));
 
   gen_second : if g_two_inputs generate
     shift_second_i : entity dsp_coproc.shift_round_1_0
       generic map (g_in_width => 32, g_out_width => g_second_width, g_base_shift => 32 - g_second_width)
-      port map (i_clk => i_clk, i_shift => in_shift_2(0), i_data => signed(second(31 downto 0)),
+      port map (i_clk => i_clk, i_shift => in_shift_2(0), i_data => signed(in_2.data(31 downto 0)),
                 o_data => o_second_i, o_saturated => in_saturated(3));
     shift_second_q : entity dsp_coproc.shift_round_1_0
       generic map (g_in_width => 32, g_out_width => g_second_width, g_base_shift => 32 - g_second_width)
-      port map (i_clk => i_clk, i_shift => in_shift_2(1), i_data => signed(second(63 downto 32)),
+      port map (i_clk => i_clk, i_shift => in_shift_2(1), i_data => signed(in_2.data(63 downto 32)),
                 o_data => o_second_q, o_saturated => in_saturated(4));
   else generate
     o_second_i <= (others => '0');
@@ -419,7 +449,7 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      valid_delay  <= sample_valid & valid_delay(1 to c_shift_round_latency-1);
+      valid_delay  <= take_sample & valid_delay(1 to c_shift_round_latency-1);
       last_delay   <= sample_last & last_delay(1 to c_shift_round_latency-1);
       result_valid <= i_valid & result_valid(1 to c_result_delay-1);
       result_last  <= i_last & result_last(1 to c_result_delay-1);
@@ -440,8 +470,8 @@ begin
       elsif (o_valid = '1' and (or in_saturated) = '1' and not g_two_outputs)
         or (i_valid = '1' and i_saturated = '1')
         or (result_valid(c_result_delay) = '1' and (or out_saturated) = '1')
-        or (take_sample = '1' and i_in_1.last = '1' and i_in_1.user(c_tuser_saturated) = '1')
-        or (g_two_inputs and take_sample = '1' and i_in_2.last = '1' and i_in_2.user(c_tuser_saturated) = '1') then
+        or (take_sample = '1' and in_1.last = '1' and in_1.user(c_tuser_saturated) = '1')
+        or (g_two_inputs and take_sample = '1' and in_2.last = '1' and in_2.user(c_tuser_saturated) = '1') then
         saturated <= '1';
       end if;
 
@@ -473,16 +503,16 @@ begin
 
   process (all)
   begin
-    copy       <= i_in_1;
+    copy       <= in_1;
     copy.valid <= '0';
     if state = s_header then
-      copy.valid <= i_in_1.valid and in_1_ready;
+      copy.valid <= in_1.valid and in_1_take;
       for k in settings_taken'range loop
         if settings_taken(k) = '1' then
-          copy.data <= (i_in_1.data and not i_write_mask(k)) or (i_write_data(k) and i_write_mask(k));
+          copy.data <= (in_1.data and not i_write_mask(k)) or (i_write_data(k) and i_write_mask(k));
         end if;
       end loop;
-      if i_in_1.last = '1' then
+      if in_1.last = '1' then
         copy.user(c_tuser_error) <= '1';
       end if;
     end if;
@@ -543,9 +573,18 @@ begin
   end generate;
 
   process (i_clk)
+    variable since_sample : natural range 0 to g_core_latency + 1 := g_core_latency + 1;
   begin
     if rising_edge(i_clk) then
       assert (fifo_write and not not_full) = "00" or i_reset = '1' report "no room for a result" severity failure;
+      -- The first one only happens if the output stops at a bad time, and this one always
+      assert g_buffered or i_valid = '0' or i_reset = '1' or since_sample <= g_core_latency
+        report "a result comes later than g_core_latency says" severity failure;
+      if o_valid = '1' then
+        since_sample := 1;
+      elsif since_sample <= g_core_latency then
+        since_sample := since_sample + 1;
+      end if;
     end if;
   end process;
 

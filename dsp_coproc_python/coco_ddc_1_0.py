@@ -22,7 +22,7 @@ OTHERS = ((5.2e6, -8), (-39.4e6, -8))
 
 
 async def start(dut) -> Bench:
-    bench = await Bench(dut).start(latency=70)  # 280 ns
+    bench = await Bench(dut).start(latency=84)  # 280 ns
     bench.registers.write_if.log.setLevel("WARNING")
     return bench
 

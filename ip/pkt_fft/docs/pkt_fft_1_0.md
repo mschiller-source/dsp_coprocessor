@@ -8,7 +8,7 @@ and direction.
 
 ```mermaid
 flowchart LR
-  in(["i_in"]) --> shell1["pkt_shell<br/>header,<br/>input shift"]
+  in(["i_in"]) --> wait["fifo_sync<br/>N/4 words"] --> shell1["pkt_shell<br/>header,<br/>input shift"]
   shell1 --> frames["Frames<br/>FIFO, overlap,<br/>zeros at the end"]
   frames --> stages["13 stages<br/>see below"]
   stages --> reorder["fft_reorder<br/>normal order,<br/>3 frames"]
@@ -16,7 +16,8 @@ flowchart LR
   shell2 --> out(["o_out"])
 ```
 
-The inverse is the same transform with I and Q exchanged in front of the stages and behind `fft_reorder`.
+The inverse is the same transform with I and Q exchanged in front of the stages and behind them, in front of the memory of
+`fft_reorder`.
 
 The stages work in pairs (radix 2^2), with one complex multiplication behind each pair. The last pair needs none:
 
@@ -72,7 +73,12 @@ reach 133 dB.
 | What | Clocks |
 | --- | --- |
 | Rate | One sample per clock, in and out, for all sizes |
-| Last sample in to last result out | 2N + 175 for N points, measured with 128, 1024 and 8192 |
+| Last sample in to last result out | 2N + 179 for N points, measured with 8, 128, 1024 and 8192 |
+
+**Overlap:** a frame of N samples with an overlap of M takes N clocks for N - M new samples, so the input can take (N - M)/N samples per
+clock on average. While the core repeats the overlap it takes none. What comes meanwhile waits in a FIFO at the input, for a quarter of the
+largest size. That is enough for every overlap, so samples that come in a steady flow at up to that rate never have to wait, and the blocks
+in front of the FFT do not have to stop.
 
 The stages never stop. The last sample of a frame waits until there is memory for all of its results. So a stall at the
 output stops the input at the end of a frame, not at once.
@@ -99,7 +105,7 @@ output stops the input at the end of a frame, not at once.
 ## Known issues
 
 - **Short packets are slow.** The next packet waits until the last result of the one before has left. With 8192 points that is some
-  16,600 clocks, 66 µs at 250 MHz, after each packet. Use packets of many frames.
+  16,600 clocks, 47 µs at 350 MHz, after each packet. Use packets of many frames.
 - **The output is always whole frames**, so it can be longer than the input.
 - **Software has to choose the shifts.** They are fixed for a packet. There is no block floating point, and the only sign of an
   overflow is the flag at the end.
@@ -109,7 +115,7 @@ output stops the input at the end of a frame, not at once.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-8,606 LUTs, 9,803 registers, 9 block RAMs, 9 UltraRAMs and 26 DSPs for up to 8192 points.
+6,213 LUTs, 10,331 registers, 9 block RAMs, 10 UltraRAMs and 26 DSPs for up to 8192 points.
 
 ## Test
 

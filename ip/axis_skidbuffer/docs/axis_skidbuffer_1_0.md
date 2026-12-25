@@ -2,7 +2,7 @@
 # axis_skidbuffer
 
 Registers every signal of an AXI stream, `tready` included, and still passes one beat per clock. It cuts long paths
-between blocks and in the router.
+between blocks.
 
 ## Block diagram
 

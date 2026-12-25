@@ -26,13 +26,15 @@ Reads and writes do not wait for each other.
 - The window is the address without its lowest `g_window_log2` bits. `g_windows` gives the window of each slave.
 - The whole address goes to the slave. A slave uses only the lower bits.
 - The write address and its data can come in any order.
-- An access to a window that no slave has is answered with `DECERR`, and a read then gives 0.
+- An access to a window that no slave has is answered with `DECERR`, and a read then gives 0. One slave can have `c_axil_others` in place of a
+  number: it gets all these accesses. Behind it there can be another decoder.
+- In reset it accepts no address and no data, so a master that starts too early waits.
 
 ## Generics
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `g_windows` | `integer_vector` |  | Number of the window of each slave |
+| `g_windows` | `integer_vector` |  | Number of the window of each slave, or `c_axil_others` |
 | `g_window_log2` | `positive` | `6` | A window has 2\*\*g_window_log2 bytes |
 
 ## Inputs and outputs
@@ -60,7 +62,7 @@ The records of `pkg_axil` have all signals of one direction, for 16 bit addresse
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-68 LUTs and 109 registers with 3 slaves.
+22 LUTs and 109 registers with 2 slaves, one of them behind the crossing to the other clock.
 
 ## Test
 

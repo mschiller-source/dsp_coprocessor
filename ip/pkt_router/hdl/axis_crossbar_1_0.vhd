@@ -7,6 +7,10 @@
 --              An input can also be connected to nowhere (i_connect_drop): its beats are thrown away
 --              up to and including TLAST. Inputs that are not connected are stalled.
 --              Connect only ports that are not busy, and each output to one input.
+--
+-- Inputs and outputs can be far from each other. So each beat has a register at its input and one behind the
+-- multiplexer of its output, and neither waits for anything: what is on its way always finds a place in the FIFO
+-- at the output. An input is ready only while there is room for that.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -48,98 +52,147 @@ architecture rtl of axis_crossbar_1_0 is
   type t_output_select is array (0 to g_num_inputs-1)  of natural range 0 to g_num_outputs-1;
 
   -- Both directions of each connection, so that data and ready each need one multiplexer only
-  signal input_of     : t_input_select  := (others => 0);
-  signal output_of    : t_output_select := (others => 0);
-  signal input_busy   : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
-  signal output_busy  : std_logic_vector(0 to g_num_outputs-1) := (others => '0');
-  signal drop         : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
+  signal input_of       : t_input_select  := (others => 0);
+  signal output_of      : t_output_select := (others => 0);
+  signal input_busy     : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
+  signal output_busy    : std_logic_vector(0 to g_num_outputs-1) := (others => '0');
+  signal drop           : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
 
-  signal from_input   : t_stream_array(0 to g_num_inputs-1);
-  signal input_ready  : std_logic_vector(0 to g_num_inputs-1);
-  signal to_output    : t_stream_array(0 to g_num_outputs-1);
-  signal output_ready : std_logic_vector(0 to g_num_outputs-1);
+  -- A new connection, one clock later, with a bit for each port
+  signal connect_input  : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
+  signal connect_output : std_logic_vector(0 to g_num_outputs-1) := (others => '0');
+  signal connect_drop   : std_logic;
+  signal connect_from   : natural range 0 to g_num_inputs-1;
+  signal connect_to     : natural range 0 to g_num_outputs-1;
+
+  -- A beat is data, user and last
+  constant c_beat_width : positive := c_word_width + c_tuser_width + 1;
+  type t_beats is array (natural range <>) of std_logic_vector(c_beat_width-1 downto 0);
+  signal input_ready    : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
+  signal from_input     : t_beats(0 to g_num_inputs-1);
+  signal from_valid     : std_logic_vector(0 to g_num_inputs-1)  := (others => '0');
+  signal to_output      : t_beats(0 to g_num_outputs-1);
+  signal to_valid       : std_logic_vector(0 to g_num_outputs-1) := (others => '0');
+
+  -- What the multiplexers of an output work with: input_of one clock later, with a copy for each part of a beat.
+  -- A single register would have to reach all of them in one clock. The first beat of a connection comes later still.
+  constant c_num_parts  : positive := 4;
+  constant c_part_width : positive := (c_beat_width + c_num_parts - 1) / c_num_parts;
+  type t_part_select is array (0 to g_num_outputs-1, 0 to c_num_parts-1) of natural range 0 to g_num_inputs-1;
+  signal selected       : t_part_select := (others => (others => 0));
+  attribute keep        : string;
+  attribute keep of selected : signal is "true";  -- or the copies become one register again
+  signal output_open    : std_logic_vector(0 to g_num_outputs-1) := (others => '0');  -- selected is valid
+
+  -- After the count gets to the limit up to 4 more beats come: one for the register with has_room, one for
+  -- input_ready, and the ones in from_input and to_output
+  constant c_fifo_log2  : positive := 4;
+  constant c_limit      : positive := 2**c_fifo_log2 - 4;
+  signal has_room       : std_logic_vector(0 to g_num_outputs-1) := (others => '0');
+  signal not_full       : std_logic_vector(0 to g_num_outputs-1);
 
 begin
 
   o_input_busy  <= input_busy;
   o_output_busy <= output_busy;
-
-  gen_inputs : for k in 0 to g_num_inputs-1 generate
-    skidbuffer : entity dsp_coproc.axis_skidbuffer_1_0
-      generic map (g_data_width => c_word_width, g_user_width => c_tuser_width)
-      port map (
-        i_clk         => i_clk,
-        i_reset       => i_reset,
-        s_axis_tdata  => i_streams(k).data,
-        s_axis_tuser  => i_streams(k).user,
-        s_axis_tlast  => i_streams(k).last,
-        s_axis_tvalid => i_streams(k).valid,
-        s_axis_tready => o_ready(k),
-        m_axis_tdata  => from_input(k).data,
-        m_axis_tuser  => from_input(k).user,
-        m_axis_tlast  => from_input(k).last,
-        m_axis_tvalid => from_input(k).valid,
-        m_axis_tready => input_ready(k)
-      );
-    input_ready(k) <= input_busy(k) and (drop(k) or output_ready(output_of(k)));
-  end generate;
-
-  gen_outputs : for k in 0 to g_num_outputs-1 generate
-    to_output(k).data  <= from_input(input_of(k)).data;
-    to_output(k).user  <= from_input(input_of(k)).user;
-    to_output(k).last  <= from_input(input_of(k)).last;
-    to_output(k).valid <= from_input(input_of(k)).valid and output_busy(k);
-    skidbuffer : entity dsp_coproc.axis_skidbuffer_1_0
-      generic map (g_data_width => c_word_width, g_user_width => c_tuser_width)
-      port map (
-        i_clk         => i_clk,
-        i_reset       => i_reset,
-        s_axis_tdata  => to_output(k).data,
-        s_axis_tuser  => to_output(k).user,
-        s_axis_tlast  => to_output(k).last,
-        s_axis_tvalid => to_output(k).valid,
-        s_axis_tready => output_ready(k),
-        m_axis_tdata  => o_streams(k).data,
-        m_axis_tuser  => o_streams(k).user,
-        m_axis_tlast  => o_streams(k).last,
-        m_axis_tvalid => o_streams(k).valid,
-        m_axis_tready => i_ready(k)
-      );
-  end generate;
+  o_ready       <= input_ready;
 
   process (i_clk)
+    variable from : natural range 0 to g_num_inputs-1;
   begin
     if rising_edge(i_clk) then
       for k in 0 to g_num_inputs-1 loop
-        if from_input(k).valid = '1' and from_input(k).last = '1' and input_ready(k) = '1' then
-          input_busy(k) <= '0';
+        from_input(k)  <= i_streams(k).last & i_streams(k).user & i_streams(k).data;
+        from_valid(k)  <= i_streams(k).valid and input_ready(k);
+        input_ready(k) <= input_busy(k) and (drop(k) or has_room(output_of(k)));
+        if i_streams(k).valid = '1' and i_streams(k).last = '1' and input_ready(k) = '1' then
+          input_busy(k)  <= '0';
+          input_ready(k) <= '0';  -- the next beat is one of the next packet
+        end if;
+      end loop;
+
+      for k in 0 to g_num_outputs-1 loop
+        for part in 0 to c_num_parts-1 loop
+          selected(k, part) <= input_of(k);
+        end loop;
+        output_open(k) <= output_busy(k);
+
+        for b in 0 to c_beat_width-1 loop
+          to_output(k)(b) <= from_input(selected(k, b / c_part_width))(b);
+        end loop;
+        from        := selected(k, c_num_parts-1);  -- the copy for the part with last
+        to_valid(k) <= from_valid(from) and output_open(k);
+        if from_valid(from) = '1' and output_open(k) = '1' and from_input(from)(c_beat_width-1) = '1' then
+          output_busy(k) <= '0';
+          output_open(k) <= '0';
+        end if;
+      end loop;
+
+      connect_drop <= i_connect_drop;
+      connect_from <= i_input;
+      connect_to   <= i_output;
+      for k in 0 to g_num_inputs-1 loop
+        connect_input(k) <= i_connect when i_input = k else '0';
+        if connect_input(k) = '1' then
+          assert input_busy(k) = '0'
+            report "crossbar input " & integer'image(k) & " is already connected" severity failure;
+          input_busy(k) <= '1';
+          drop(k)       <= connect_drop;
+          output_of(k)  <= connect_to;
         end if;
       end loop;
       for k in 0 to g_num_outputs-1 loop
-        if to_output(k).valid = '1' and to_output(k).last = '1' and output_ready(k) = '1' then
-          output_busy(k) <= '0';
+        connect_output(k) <= i_connect and not i_connect_drop when i_output = k else '0';
+        if connect_output(k) = '1' then
+          assert output_busy(k) = '0'
+            report "crossbar output " & integer'image(k) & " is already connected" severity failure;
+          output_busy(k) <= '1';
+          input_of(k)    <= connect_from;
         end if;
       end loop;
 
-      if i_connect = '1' then
-        assert input_busy(i_input) = '0'
-          report "crossbar input " & integer'image(i_input) & " is already connected" severity failure;
-        input_busy(i_input) <= '1';
-        drop(i_input)       <= i_connect_drop;
-        output_of(i_input)  <= i_output;
-        if i_connect_drop = '0' then
-          assert output_busy(i_output) = '0'
-            report "crossbar output " & integer'image(i_output) & " is already connected" severity failure;
-          output_busy(i_output) <= '1';
-          input_of(i_output)    <= i_input;
-        end if;
-      end if;
-
       if i_reset = '1' then
-        input_busy  <= (others => '0');
-        output_busy <= (others => '0');
+        input_busy     <= (others => '0');
+        output_busy    <= (others => '0');
+        input_ready    <= (others => '0');
+        connect_input  <= (others => '0');
+        connect_output <= (others => '0');
+        output_open    <= (others => '0');
+        from_valid     <= (others => '0');
+        to_valid       <= (others => '0');
       end if;
     end if;
   end process;
+
+  gen_outputs : for k in 0 to g_num_outputs-1 generate
+    signal fifo_out : std_logic_vector(c_beat_width-1 downto 0);
+    signal count    : unsigned(c_fifo_log2 downto 0);
+  begin
+    fifo : entity dsp_coproc.fifo_sync_1_0
+      generic map (g_width => c_beat_width, g_depth_log2 => c_fifo_log2, g_ram_style => "distributed")
+      port map (
+        i_clk   => i_clk,
+        i_reset => i_reset,
+        i_data  => to_output(k),
+        i_valid => to_valid(k),
+        o_ready => not_full(k),
+        o_data  => fifo_out,
+        o_valid => o_streams(k).valid,
+        i_ready => i_ready(k),
+        o_count => count
+      );
+    o_streams(k).data <= fifo_out(c_word_width-1 downto 0);
+    o_streams(k).user <= fifo_out(c_word_width+c_tuser_width-1 downto c_word_width);
+    o_streams(k).last <= fifo_out(c_beat_width-1);
+
+    process (i_clk)
+    begin
+      if rising_edge(i_clk) then
+        has_room(k) <= '1' when count < c_limit else '0';
+        assert to_valid(k) = '0' or not_full(k) = '1' or i_reset = '1'
+          report "no room for a beat" severity failure;
+      end if;
+    end process;
+  end generate;
 
 end architecture;

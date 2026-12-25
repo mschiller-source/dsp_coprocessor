@@ -176,7 +176,7 @@ an amplitude of 100 steps, 0.3 degree.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,577 LUTs, 4,162 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
+2,647 LUTs, 4,227 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
 the LUTs, and another quarter is the CORDIC.
 
 ## Test

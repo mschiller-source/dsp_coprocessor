@@ -88,18 +88,43 @@ async def bad_packets(dut):
         result[index] ^= mask
         return result
 
+    def shorter(count):
+        """The header says that it has this many words less"""
+        result = words()
+        result[0] -= count << 32
+        return result
+
+    def longer_route(count):
+        """With this many hops more, which need no settings. PacketHeader does not make more than 16."""
+        result = words()
+        result[0] += count << 32 | count << 24
+        result[COMMON_WORDS:COMMON_WORDS + 3] = [hop + (count << 32) for hop in result[COMMON_WORDS:COMMON_WORDS + 3]]
+        more = PacketHeader(hops=[Hop(103)]).to_words()[COMMON_WORDS]
+        return result[:COMMON_WORDS + 3] + [more] * count + result[COMMON_WORDS + 3:]
+
     twice = words()
     twice[COMMON_WORDS + 2] = twice[COMMON_WORDS + 1]
+    on_last_hop = words()
+    on_last_hop[COMMON_WORDS + 1] -= 3 << 32  # its settings are behind the 2 words of the hop before
     for name, header in (("magic", changed(0, 1)),
+                         ("version", changed(0, 1 << 16)),
+                         ("17 hops", longer_route(14)),
+                         ("starts behind the last hop", changed(0, 3 << 56)),
+                         ("settings start at the last hop", on_last_hop),
                          ("one setting too many", words(settings=mine + (0,))),
                          ("one setting too few", words(settings=mine[1:])),
                          ("not on the route", words(block=101)),
                          ("on the route twice", twice),
                          ("pointer into the list of hops", changed(COMMON_WORDS + 1, 1 << 34)),
+                         ("pointer far behind the header", changed(COMMON_WORDS + 1, 1 << 47)),
+                         ("header ends one word before the settings do", shorter(2)),
                          ("header cut off before the settings", words()[:COMMON_WORDS + 3 + 2]),
                          ("no header", [])):
         await expect(dut, source, words(), 5, mine, f"good packet before: {name}")
         await expect(dut, source, header, 5, None, name)
+    await expect(dut, source, shorter(1), 5, mine, "header ends with the settings")
+    await expect(dut, source, longer_route(13), 5, mine, "16 hops")
+    await expect(dut, source, changed(0, 2 << 56), 5, mine, "starts at the last hop")
     await expect(dut, source, words(), 5, mine, "good packet at the end")
     await ClockCycles(dut.i_clk, 5)
 

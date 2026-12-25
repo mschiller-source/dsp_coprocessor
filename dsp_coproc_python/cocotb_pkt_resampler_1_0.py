@@ -114,7 +114,8 @@ async def full_rate(dut):
             await FallingEdge(dut.i_clk)
             if dut.s1_axis_tvalid.value == 1 and dut.s1_axis_tready.value == 1 and not int(dut.s1_axis_tuser.value) & 1:
                 times.append(get_sim_time("ns"))
-        assert round((times[-1] - times[0]) / CLOCK_NS) == count - 1, "the input had to wait"
+        # The shell takes the first sample while it still checks the settings
+        assert round((times[-1] - times[1]) / CLOCK_NS) == count - 2, "the input had to wait"
         await bench.expect(wanted, name=f"step {step / ONE_SAMPLE}")
     for top in range(56, 64):  # one of these bits has to be 1, whichever it is
         assert len(await bench.run(Resampler(1 << top), random_samples(rng, 200))) > 1

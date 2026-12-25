@@ -57,10 +57,15 @@ architecture rtl of axi_sgdma_pack_1_0 is
   signal gap            : std_logic := '0';  -- one clock behind each packet: its end can need two beats
   signal memory_format  : t_memory_format := c_memory_sc16;
 
-  -- The word that came in, and whether its values must be rounded up
+  -- The word that came in. Nothing is done with it in the first clock, because it comes from far away.
+  signal taken          : t_stream := c_stream_idle;
+  signal taken_format   : t_memory_format;
+  signal taken_no_start : std_logic;  -- a packet that does not start with a header
+
+  -- The same, and whether its values must be rounded up
   signal word           : t_stream := c_stream_idle;
   signal word_wide      : std_logic;  -- 64 bits in memory
-  signal word_no_start  : std_logic;  -- a packet that does not start with a header
+  signal word_no_start  : std_logic;
   signal round_up       : std_logic_vector(0 to 1);
 
   -- As it goes to memory. Sizes and positions count units of 4 bits, because 18+18 bits are 9 of them.
@@ -102,12 +107,11 @@ begin
   ready          <= not gap and i_room when i_stop = '0' else not gap and (in_packet or i_discard);
   o_stream_ready <= ready;
   o_between      <= not in_packet and not (i_stream.valid and ready);
-  o_empty        <= not (in_packet or word.valid or packed_valid or moved_valid or rest or o_beat_valid);
-  o_holding      <= '1' when (word.valid or packed_valid or moved_valid or rest or o_beat_valid) = '1'
+  o_empty        <= not (in_packet or taken.valid or word.valid or packed_valid or moved_valid or rest or o_beat_valid);
+  o_holding      <= '1' when (taken.valid or word.valid or packed_valid or moved_valid or rest or o_beat_valid) = '1'
                     or position /= 0 or beat_number /= 0 else '0';
 
   process (i_clk)
-    variable header       : std_logic;
     variable new_format   : t_memory_format;
     variable sum          : unsigned(23 downto 0);
     variable v_sat        : std_logic;
@@ -141,19 +145,11 @@ begin
       --------------------------------------------------------------------------
       -- Take a word
       --------------------------------------------------------------------------
-      header        := i_stream.user(c_tuser_header);
-      word          <= i_stream;
-      word.valid    <= i_stream.valid and ready and not i_stop;
-      word_no_start <= not in_packet and not header;
-      word_wide     <= header;
-      for k in 0 to 1 loop
-        case memory_format is
-          when c_memory_sc18 => round_up(k) <= f_round_up(i_stream.data(32*k + 31 downto 32*k), 14);
-          when c_memory_sc24 => round_up(k) <= f_round_up(i_stream.data(32*k + 31 downto 32*k), 8);
-          when others        => round_up(k) <= f_round_up(i_stream.data(32*k + 31 downto 32*k), 16);
-        end case;
-      end loop;
-      gap           <= '0';
+      taken          <= i_stream;
+      taken.valid    <= i_stream.valid and ready and not i_stop;
+      taken_format   <= memory_format;
+      taken_no_start <= not in_packet and not i_stream.user(c_tuser_header);
+      gap            <= '0';
       if i_stream.valid = '1' and ready = '1' then
         in_packet <= not i_stream.last;
         gap       <= i_stream.last;
@@ -163,7 +159,22 @@ begin
       end if;
 
       --------------------------------------------------------------------------
-      -- Convert it
+      -- Look at it
+      --------------------------------------------------------------------------
+      word          <= taken;
+      word.valid    <= taken.valid and not i_stop;
+      word_no_start <= taken_no_start;
+      word_wide     <= taken.user(c_tuser_header);
+      for k in 0 to 1 loop
+        case taken_format is
+          when c_memory_sc18 => round_up(k) <= f_round_up(taken.data(32*k + 31 downto 32*k), 14);
+          when c_memory_sc24 => round_up(k) <= f_round_up(taken.data(32*k + 31 downto 32*k), 8);
+          when others        => round_up(k) <= f_round_up(taken.data(32*k + 31 downto 32*k), 16);
+        end case;
+      end loop;
+
+      --------------------------------------------------------------------------
+      -- Convert it. memory_format still belongs to it, because of the gap between packets.
       --------------------------------------------------------------------------
       v_sat       := '0';
       packed      <= word.data;
@@ -320,6 +331,7 @@ begin
       if i_reset = '1' then
         in_packet    <= '0';
         gap          <= '0';
+        taken.valid  <= '0';
         word.valid   <= '0';
         packed_valid <= '0';
         moved_valid  <= '0';

@@ -5,11 +5,12 @@
 
     python scripts/build_ooc.py                                   the complete coprocessor
     python scripts/build_ooc.py pkt_fir_1_0 -g g_block_id=13      one block, with a generic it needs
+    python scripts/build_ooc.py -c i_clk=250 -c i_clk_flow=250    with other clocks, in MHz
 
 The reports, the log and the checkpoints go to build/ooc/<block>/. summary.md there has the timing and
 the size of each block, and junit.xml each step and check as a test case, for the Tests tab of GitLab.
-The result is 1 if the build fails, misses the timing of vivado/ooc.xdc, or has a problem that would
-also be one on the board: see check().
+The result is 1 if the build fails, misses its timing, or has a problem that would also be one on the
+board: see check().
 """
 import argparse
 import os
@@ -26,19 +27,41 @@ sys.path.insert(0, str(ROOT))
 from dsp_coproc_python.compile_dsp_coproc import SOURCES  # noqa: E402
 
 PART = "xck26-sfvc784-2LV-c"  # the one on the KR260
-RESULTS = ("*.rpt", "*.dcp", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
+# MHz. In the design with both clocks i_clk is that of the memory, and i_clk_flow that of the router and the blocks.
+# A block with one clock works with that of the blocks, which it calls i_clk.
+DMA_CLOCK, FLOW_CLOCK = 300.0, 350.0
+RESULTS = ("*.rpt", "*.dcp", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
 STEPS = ("synth_design", "opt_design", "place_design", "phys_opt_design", "route_design")
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
 # What check_timing may find: these two are about ports, which ooc.xdc constrains in another way
 PORT_CHECKS = ("partial_input_delay", "partial_output_delay")
+# The ports of dsp_coproc and axi_sgdma that belong to i_clk_flow. All others belong to i_clk.
+FLOW_PORTS = re.compile(r"\w+_flow(\[\d+\])?|[io]_streams.*|o_cancel.*|i_waiting.*|i_drop.*")
 
 
-def run_vivado(top: str, generics: list, threads: int, output: Path) -> bool:
+def clocks_of(top: str, wanted: dict) -> dict:
+    """The frequency in MHz of each clock input of this entity: the wanted one, or that of the complete design"""
+    source = next(ROOT.glob(f"ip/*/hdl/{top}.vhd"), None)
+    if source is None:
+        raise ValueError(f"there is no {top}.vhd")
+    entity = re.search(rf"^entity {top} is\b.*?^end entity", source.read_text(), re.MULTILINE | re.DOTALL)[0]
+    names = re.findall(r"^\s*(i_clk\w*)\s*:\s*in\b", entity, re.MULTILINE)
+    usual = {"i_clk": DMA_CLOCK, "i_clk_flow": FLOW_CLOCK} if "i_clk_flow" in names else {"i_clk": FLOW_CLOCK}
+    clocks = {name: wanted.get(name, usual.get(name)) for name in names}
+    if not names or None in clocks.values() or not wanted.keys() <= clocks.keys():
+        raise ValueError(f"give the frequencies of the clocks of {top} with -c: {', '.join(names)}")
+    return clocks
+
+
+def run_vivado(top: str, clocks: dict, generics: list, threads: int, output: Path) -> bool:
     output.mkdir(parents=True, exist_ok=True)
     for old in (path for pattern in RESULTS for path in output.glob(pattern)):
         old.unlink()  # so that no result of an earlier build can pass for one of this build
     sources = [str(path) for pattern in SOURCES for path in sorted(ROOT.glob(pattern))]
+    sources += [str(path) for pattern in SOURCES for path in sorted(ROOT.glob(pattern.replace(".vhd", ".xdc")))]
     (output / "sources.txt").write_text("\n".join(sources) + "\n")
+    (output / "clocks.xdc").write_text("".join(f"create_clock -name {name} -period {1000 / mhz:.3f} [get_ports {name}]\n"
+                                               for name, mhz in clocks.items()))
     command = ["vivado", "-mode", "batch", "-nojournal", "-log", "vivado.log", "-source",
                str(ROOT / "vivado" / "build_ooc.tcl"), "-tclargs", PART, top, str(threads), "sources.txt", *generics]
     with subprocess.Popen(command, cwd=output, stdout=subprocess.PIPE, text=True, errors="replace") as vivado:
@@ -88,11 +111,55 @@ def check(output: Path) -> dict:
         result[name] = [f"{report}: {row[1].lower()} {row[0]}, {row[2]}, {row[3]} times"
                         for row in table_rows((output / report).read_text())
                         if len(row) == 4 and row[1] in ("Error", "Critical Warning")]
+    result["clock crossings"] = check_crossings(output, len(timing["clocks"])) + check_ports(output, timing["clocks"])
     log = (output / "vivado.log").read_text(errors="replace")
     result["messages"] = re.findall(r"^(?:ERROR|CRITICAL WARNING): .*", log, re.MULTILINE)
     latches = used(output)["Register as Latch"][0]
     result["latches"] = [f"{latches:g} latches"] if latches else []
     return result
+
+
+def check_crossings(output: Path, clocks: int) -> list:
+    """What is wrong between the clocks: no synchronizer, no constraint, or bits too far apart"""
+    problems = []
+    text = (output / "cdc.rpt").read_text()
+    header = re.search(r"^Severity +Source Clock .*\n([- ]+)\n((?:.+\n)*)", text, re.MULTILINE)
+    rows = []
+    if header:
+        columns = [match.span() for match in re.finditer(r"-+", header[1])]
+        names = [header[0].splitlines()[0][start:end].strip() for start, end in columns]
+        rows = [dict(zip(names, (line[start:end].strip() for start, end in columns))) for line in header[2].splitlines()]
+    for row in rows:
+        way = f"cdc.rpt: {row['Source Clock']} to {row['Destination Clock']}"
+        if row["Severity"] == "Critical" or int(row["Unsafe"]) or int(row["Unknown"]):
+            problems.append(f"{way}: {row['Unsafe']} unsafe and {row['Unknown']} unknown of {row['Endpoints']} endpoints")
+        if row["Exceptions"] != "Max Delay Datapath Only":
+            problems.append(f"{way}: paths without a constraint for the crossing ({row['Exceptions']})")
+        if int(row["No ASYNC_REG"]):
+            problems.append(f"{way}: {row['No ASYNC_REG']} synchronizers without the attribute ASYNC_REG")
+    skews = re.findall(r"^ +(?:Slow|Fast) +([\d.]+) +(-?[\d.]+) +(-?[\d.]+)$",
+                       (output / "bus_skew.rpt").read_text(), re.MULTILINE)
+    problems += [f"bus_skew.rpt: slack {slack} ns" for _, _, slack in skews if float(slack) < 0]
+    if clocks > 1 and not (rows and skews):
+        problems.append("the reports have no crossings")
+    groups = re.search(r"^CDC-6 +\w+ +(\d+) ", (output / "cdc_details.rpt").read_text(), re.MULTILINE)
+    if groups and len(skews) < int(groups[1]):
+        problems.append(f"bus_skew.rpt: only {len(skews)} of the {groups[1]} groups of bits that cross have a constraint")
+    return problems
+
+
+def check_ports(output: Path, clocks: dict) -> list:
+    """The ports that registers of a wrong clock use. Vivado reports none of these."""
+    problems = []
+    for port, *used_by in (line.split() for line in (output / "ports.txt").read_text().splitlines()):
+        right = used_by[:1]
+        if clocks.keys() == {"i_clk", "i_clk_flow"}:
+            right = ["i_clk_flow" if FLOW_PORTS.fullmatch(port) else "i_clk"]
+        if used_by and used_by != right:
+            problems.append(f"port {port}: registers with {' and '.join(used_by)} use it")
+    if not (output / "ports.txt").stat().st_size:
+        problems.append("ports.txt is empty")
+    return problems
 
 
 def write_junit(top: str, output: Path, checks: dict) -> None:
@@ -159,15 +226,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("top", nargs="?", default="dsp_coproc_1_0", help="the entity to build")
     parser.add_argument("-g", "--generic", action="append", default=[], metavar="NAME=VALUE", help="one of its generics")
+    parser.add_argument("-c", "--clock", action="append", default=[], metavar="NAME=MHZ",
+                        help=f"default {DMA_CLOCK:g} MHz for the DMA and {FLOW_CLOCK:g} MHz for everything else")
     parser.add_argument("--output-path", type=Path, help="default build/ooc/<top>")
     parser.add_argument("--threads", type=int, default=min(8, os.cpu_count()), help="the most Vivado can use is 8")
     args = parser.parse_args()
     if not shutil.which("vivado"):
         parser.error("vivado is not on the PATH")
+    try:
+        clocks = clocks_of(args.top, {name: float(mhz) for name, mhz in (clock.split("=") for clock in args.clock)})
+    except ValueError as exc:
+        parser.error(str(exc))
 
     output = (args.output_path or ROOT / "build" / "ooc" / args.top).resolve()
-    print(f"Building {args.top} in {output}", flush=True)
-    if not run_vivado(args.top, args.generic, args.threads, output):
+    print(f"Building {args.top} in {output}, " + ", ".join(f"{name} at {mhz:g} MHz" for name, mhz in clocks.items()), flush=True)
+    if not run_vivado(args.top, clocks, args.generic, args.threads, output):
         write_junit(args.top, output, {})
         print(f"ERROR: Vivado did not finish, see {output / 'vivado.log'}")
         return 1

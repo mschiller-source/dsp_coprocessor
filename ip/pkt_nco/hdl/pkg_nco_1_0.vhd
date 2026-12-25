@@ -17,7 +17,7 @@ package pkg_nco_1_0 is
   subtype t_phase is unsigned(c_phase_width-1 downto 0);
 
   constant c_sincos_phase_width : positive := 29;  -- the part of the phase that nco_sincos uses
-  constant c_sincos_latency     : positive := 7;
+  constant c_sincos_latency     : positive := 8;
 
   -- Random numbers: a xorshift generator (Marsaglia, 2003), which repeats after 2**64 - 1 numbers.
   -- Consecutive ones have nothing in common, unlike those of an LFSR that moves by one bit.

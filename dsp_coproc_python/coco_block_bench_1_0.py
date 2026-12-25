@@ -147,15 +147,22 @@ class BlockBench:
         await self.expect(*packets)
 
     async def expect_with_stops(self, packet, *results) -> None:
-        """Sends the packet once for each output, which stops for long. The other one waits, and nothing is lost."""
+        """An output stops for long, from the start or behind its first samples. The other one waits, and nothing is lost."""
         for sink in self.sinks:
             sink.clear_pause_generator()
-            sink.pause = True
-            self.send(packet)
-            for _ in range(600):
-                await FallingEdge(self.dut.i_clk)
-            sink.pause = False
-            await self.expect(*results)
+        for output, sink in zip(self.outputs, self.sinks):
+            valid, user = (getattr(self.dut, f"{output}_{name}") for name in ("tvalid", "tuser"))
+            for samples in (0, 1, 30, 60, 100, 150):  # when it stops the block has as many results on their way as it can
+                self.send(packet)
+                for number in range(samples):
+                    await FallingEdge(self.dut.i_clk)
+                    while number == 0 and not (valid.value == 1 and user.value == 0):
+                        await FallingEdge(self.dut.i_clk)
+                sink.pause = True
+                for _ in range(600):
+                    await FallingEdge(self.dut.i_clk)
+                sink.pause = False
+                await self.expect(*results, name=f"stopped behind {samples} samples")
 
     async def nothing_more(self) -> None:
         await Timer(1, unit="us")

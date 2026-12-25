@@ -49,8 +49,18 @@ end entity;
 
 architecture rtl of pkt_fft_1_0 is
 
+  -- The core takes no input while it repeats the overlap of a frame. With N points and an overlap of M the
+  -- samples can come at (N-M)/N per clock, so M*(N-M)/N of them come meanwhile, which is N/4 at most. They
+  -- wait in a FIFO, or the blocks before the FFT would have to stop each time.
+  constant c_waiting_log2 : positive := maximum(g_max_log2 - 2, 5);
+  signal fifo_data     : std_logic_vector(t_word'length+c_tuser_width downto 0);
+  signal waiting       : t_stream;
+  signal waiting_ready : std_logic;
+
   signal settings      : t_word_array(0 to 2);
   signal fft_settings  : t_fft_settings;
+  signal sizes_ok      : std_logic;
+  signal outputs_end   : unsigned(16 downto 0);
   signal settings_ok   : std_logic;
   signal start         : std_logic;
   signal sample        : t_fft_sample;
@@ -73,17 +83,39 @@ begin
     count           => unsigned(settings(1)(63 downto 48)),
     shifts          => settings(2)(31 downto 0));
 
-  process (all)
-    variable size : unsigned(16 downto 0);
+  -- In two steps. The answer is still there together with the last word of the settings, because all that is
+  -- checked here is in the word before it.
+  process (i_clk)
   begin
-    size        := shift_left(to_unsigned(1, 17), to_integer(fft_settings.size_log2));
-    settings_ok <= '1';
-    if unsigned(settings(1)(7 downto 0)) < 3 or unsigned(settings(1)(7 downto 0)) > g_max_log2
-      or fft_settings.overlap >= size or fft_settings.overlap > 2**(g_max_log2-1)
-      or fft_settings.count = 0 or resize(fft_settings.first, 17) + fft_settings.count > size then
-      settings_ok <= '0';
+    if rising_edge(i_clk) then
+      outputs_end <= resize(fft_settings.first, 17) + fft_settings.count;
+      sizes_ok    <= '1';
+      if unsigned(settings(1)(7 downto 0)) < 3 or unsigned(settings(1)(7 downto 0)) > g_max_log2
+        or fft_settings.overlap >= shift_left(to_unsigned(1, 17), to_integer(fft_settings.size_log2))
+        or fft_settings.overlap > 2**(g_max_log2-1) or fft_settings.count = 0 then
+        sizes_ok  <= '0';
+      end if;
     end if;
   end process;
+  settings_ok <= '1' when sizes_ok = '1'
+                 and outputs_end <= shift_left(to_unsigned(1, 17), to_integer(fft_settings.size_log2)) else '0';
+
+  input_fifo : entity dsp_coproc.fifo_sync_1_0
+    generic map (g_width => t_word'length + c_tuser_width + 1, g_depth_log2 => c_waiting_log2)
+    port map (
+      i_clk   => i_clk,
+      i_reset => i_reset,
+      i_data  => i_in.last & i_in.user & i_in.data,
+      i_valid => i_in.valid,
+      o_ready => o_in_ready,
+      o_data  => fifo_data,
+      o_valid => waiting.valid,
+      i_ready => waiting_ready,
+      o_count => open
+    );
+  waiting.data <= fifo_data(t_word'length-1 downto 0);
+  waiting.user <= fifo_data(t_word'length+c_tuser_width-1 downto t_word'length);
+  waiting.last <= fifo_data(fifo_data'high);
 
   shell : entity dsp_coproc.pkt_shell_1_0
     generic map (
@@ -95,8 +127,8 @@ begin
     port map (
       i_clk            => i_clk,
       i_reset          => i_reset,
-      i_in_1           => i_in,
-      o_in_1_ready     => o_in_ready,
+      i_in_1           => waiting,
+      o_in_1_ready     => waiting_ready,
       o_in_2_ready     => open,
       o_out_1          => o_out,
       i_out_1_ready    => i_out_ready,

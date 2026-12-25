@@ -327,6 +327,21 @@ async def bad_packets(dut):
         assert bench.drops[drops:] == [(stream, reason)], name
 
 
+async def packets_that_end_early(dut, pause):
+    """Packets that end at any word of the header, good or bad, right behind each other"""
+    bench = await Bench(dut).start(pause, pause)
+    hops = connect_in_order([Hop(2, settings=(7, 8)), Hop(0)])
+    good = Packet.make(PacketHeader(hops=hops, tag=99), [1, 2, 3])
+    kinds = [(magic, words) for magic in (True, False) for words in range(1, COMMON_WORDS + len(hops) + 1)] * 4
+    bench.rng.shuffle(kinds)
+    for magic, words in kinds:
+        bench.send(1, cut(good if magic else changed(good, 0, 0, 16, 0x1234), words))
+        if bench.rng.random() < 0.3:
+            bench.send(1, *bench.packets(*direct(2, 0)))
+    await bench.finish()
+    assert bench.drops == [(1, DROP_SHORT if magic else DROP_HEADER) for magic, _ in kinds]
+
+
 async def ends_in_settings(dut):
     """The packet is already on its way when it ends too early: it arrives with the error bit"""
     bench = await Bench(dut).start()
@@ -396,14 +411,20 @@ async def cancel(dut):
     await bench.finish()
 
 
-async def not_partners(dut):
-    """Packets with the same tag start together only if their lists of hops are the same"""
+async def not_partners(dut, difference):
+    """Packets start together only if their tags and their lists of hops are the same"""
     bench = await Bench(dut).start()
-    meet = [Hop(7, first_output=Destination(1)), Hop(0)]
-    other = [Hop(7, first_output=Destination(1)), Hop(1)]
+
+    def route(settings, last):
+        return [Hop(7, first_output=Destination(1), settings=settings), Hop(last)]
+
+    meet = route((1, 2), 0)
     both = [Destination(0, False), Destination(0, True)]
     first, second = bench.packets(meet, both, samples=20)
-    impostor = Packet.make(PacketHeader(hops=other, entry=both[1], tag=first.tag), [0] * 20)
+    tag, other = {"tag": (first.tag ^ 1 << 31, meet),
+                  "block": (first.tag, route((1, 2), 1)),
+                  "settings": (first.tag, route((1, 2, 3), 0))}[difference]  # only the number of words is another
+    impostor = Packet.make(PacketHeader(hops=other, entry=both[1], tag=tag), [0] * 20)
     bench.send(0, first)
     bench.send(1, impostor)
     await wait_until_waiting(dut, 1)
@@ -463,7 +484,7 @@ async def record_timing(dut):
         await ClockCycles(dut.i_clk, 3)
     await ClockCycles(dut.i_clk, 49)
     wave.finish("pkt_router", "pkt_router_timing", "Two packets for the same block. The second one waits until the first one has left",
-                cuts=[(5, 8), (14, 20), (28, 31), (41, 45)])
+                cuts=[(5, 8), (14, 21), (31, 33), (43, 46)])
 
 
 for name, pauses in {"no_stalls": (0, 0), "slow_input": (0.6, 0.1), "slow_output": (0.1, 0.6),
@@ -476,7 +497,10 @@ parameterize_test(full_rate, "one_sample_per_clock")
 parameterize_test(bad_packets, "bad_packets_dropped")
 parameterize_test(next_packet_waits, "end_of_packet_stuck", False)
 parameterize_test(next_packet_waits, "end_of_packet_stuck_with_partner", True)
+parameterize_test(packets_that_end_early, "short_packets", 0)
+parameterize_test(packets_that_end_early, "short_packets_stalls", 0.3)
 parameterize_test(ends_in_settings, "packet_ends_in_settings")
 parameterize_test(cancel, "cancel_waiting_packet")
-parameterize_test(not_partners, "different_routes_do_not_meet")
+for what in ("tag", "block", "settings"):
+    parameterize_test(not_partners, f"other_{what}_does_not_meet", what)
 parameterize_test(record_timing, "timing")

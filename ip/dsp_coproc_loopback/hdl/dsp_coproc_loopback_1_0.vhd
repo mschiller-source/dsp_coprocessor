@@ -97,9 +97,10 @@ architecture rtl of dsp_coproc_loopback_1_0 is
   end function;
   constant c_blocks : t_block_ports_array(0 to g_num_to_software-1) := f_blocks;
 
-  -- The reset goes to thousands of registers. It starts at a register here and not at the port, so that
-  -- a build of this block on its own routes it and checks its timing.
-  signal reset               : std_logic := '1';
+  -- The DMA can have a clock of its own for the router. One clock is enough here, but the DMA still needs
+  -- resets that are long enough for its crossings.
+  signal reset               : std_logic;
+  signal reset_flow          : std_logic;
 
   signal axil_to_dma         : t_axil_to_slave;
   signal axil_from_dma       : t_axil_from_slave;
@@ -117,12 +118,15 @@ architecture rtl of dsp_coproc_loopback_1_0 is
 
 begin
 
-  process (i_clk)
-  begin
-    if rising_edge(i_clk) then
-      reset <= i_reset;
-    end if;
-  end process;
+  resets : entity dsp_coproc.sync_reset_1_0
+    port map (
+      i_clk_a   => i_clk,
+      i_reset_a => i_reset,
+      o_reset_a => reset,
+      i_clk_b   => i_clk,
+      i_reset_b => i_reset,
+      o_reset_b => reset_flow
+    );
 
   axil_to_dma <= (awaddr  => s_axil_awaddr,
                   awvalid => s_axil_awvalid,
@@ -156,6 +160,8 @@ begin
     port map (
       i_clk           => i_clk,
       i_reset         => reset,
+      i_clk_flow      => i_clk,
+      i_reset_flow    => reset_flow,
       i_axil          => axil_to_dma,
       o_axil          => axil_from_dma,
       o_irq           => o_irq,
@@ -194,7 +200,7 @@ begin
     generic map (g_num_packets => g_num_from_software, g_blocks => c_blocks)
     port map (
       i_clk               => i_clk,
-      i_reset             => reset,
+      i_reset             => reset_flow,
       i_packets           => packets,
       o_packets_ready     => packets_ready,
       o_to_blocks         => to_blocks,

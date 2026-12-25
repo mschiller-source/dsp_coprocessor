@@ -14,7 +14,8 @@ os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), os.environ.g
 from vcst import VCST  # noqa: E402
 from vunit import VUnitCLI  # noqa: E402
 
-from dsp_coproc_python import (tb_dsp_coproc_1_0, tb_dsp_coproc_loopback_1_0, tb_fifo_sync_1_0,  # noqa: E402
+from dsp_coproc_python import (tb_axi_sgdma_two_clocks_1_0, tb_dsp_coproc_1_0, tb_dsp_coproc_loopback_1_0,  # noqa: E402
+                               tb_fifo_async_1_0, tb_fifo_sync_1_0,
                                tb_pkt_cfar_1_0, tb_pkt_coeff_memory_1_0, tb_pkt_complex_mult_1_0, tb_pkt_fft_1_0,
                                tb_pkt_fir_1_0, tb_pkt_nco_1_0, tb_pkt_resampler_1_0, tb_pkt_settings_1_0,
                                tb_shift_round_1_0)
@@ -57,6 +58,7 @@ def add_cocotb(module: str) -> None:
 
 add_tb("ip/pkg_dsp_coproc/testbench/*.vhd")
 add_tb("ip/pkt_router/testbench/*.vhd")
+add_tb("ip/axil_async/testbench/*.vhd")
 add_tb("ip/axi_sgdma/testbench/*.vhd")
 add_tb("ip/pkt_complex_mult/testbench/*.vhd")
 add_tb("ip/pkt_coeff_memory/testbench/*.vhd")
@@ -69,12 +71,18 @@ add_cocotb("cocotb_pkg_dsp_coproc_1_0")
 add_cocotb("cocotb_axis_skidbuffer_1_0")
 add_cocotb("cocotb_fifo_sync_1_0")
 tb_fifo_sync_1_0.setup(lib)
+add_cocotb("cocotb_sync_reset_1_0")
+add_cocotb("cocotb_fifo_async_1_0")
+tb_fifo_async_1_0.setup(lib)
+add_cocotb("cocotb_axil_async_1_0")
 add_cocotb("cocotb_pkt_router_1_0")
 add_cocotb("cocotb_pkt_settings_1_0")
 tb_pkt_settings_1_0.setup(lib)
 add_cocotb("cocotb_axi_sgdma_pack_1_0")
 add_cocotb("cocotb_dsp_coproc_loopback_1_0")
 tb_dsp_coproc_loopback_1_0.setup(lib)
+add_cocotb("cocotb_axi_sgdma_two_clocks_1_0")
+tb_axi_sgdma_two_clocks_1_0.setup(lib)
 add_cocotb("cocotb_shift_round_1_0")
 tb_shift_round_1_0.setup(lib)
 add_cocotb("cocotb_pkt_complex_mult_1_0")

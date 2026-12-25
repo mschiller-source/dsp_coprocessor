@@ -5,6 +5,9 @@
 -- Description: The write half of the memory port. Takes requests from all channels in turn, one
 --              burst each, takes the data of that burst, and tells the channel when it is in memory.
 --              All of the data must be there when it is requested, see pkg_axi_sgdma.
+--
+-- The processor's port takes a part of the clock, so every output comes from a register, and an input
+-- goes to a register with at most one level of logic before it.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -71,6 +74,10 @@ architecture rtl of axi_sgdma_write_1_0 is
   signal count        : unsigned(g_outstanding_log2 downto 0);
   signal room         : std_logic := '0';
 
+  signal bready       : std_logic := '0';
+  signal bvalid       : std_logic := '0';
+  signal berror       : std_logic;
+
 begin
 
   assert g_num_requesters <= 2**c_owner_width report "too many requesters" severity failure;
@@ -109,8 +116,9 @@ begin
       if chosen_valid = '0' then
         chosen       <= f_next_in_turn(valid, chosen);
         chosen_valid <= or valid;
-      elsif room = '1' and (awvalid = '0' or m_axi_awready = '1')
-        and (sending = '0' or (last_beat = '1' and data_ready = '1')) then
+      elsif room = '1' and awvalid = '0' and (sending = '0' or (last_beat = '1' and data_ready = '1')) then
+        -- Not in the clock of m_axi_awready: that would lead to all these registers. It costs no clock when
+        -- the memory is ready at once, because the next one is chosen in that clock.
         awvalid        <= '1';
         m_axi_awaddr   <= std_logic_vector(i_requests(chosen).address);
         m_axi_awlen    <= std_logic_vector(resize(i_requests(chosen).beats - 1, 8));
@@ -163,18 +171,23 @@ begin
       o_ready => open,
       o_data  => owner,
       o_valid => owner_valid,
-      i_ready => m_axi_bvalid,
+      i_ready => bvalid,
       o_count => count
     );
 
-  m_axi_bready <= owner_valid;
+  -- The owner is known in time: the response comes after the last data
+  m_axi_bready <= bready;
 
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      o_error <= m_axi_bresp(1);
+      bready  <= not i_reset;
+      bvalid  <= m_axi_bvalid and bready;
+      berror  <= m_axi_bresp(1);
+
+      o_error <= berror;
       for k in 0 to g_num_requesters-1 loop
-        o_written(k) <= '1' when m_axi_bvalid = '1' and owner_valid = '1' and i_reset = '0'
+        o_written(k) <= '1' when bvalid = '1' and owner_valid = '1' and i_reset = '0'
                         and unsigned(owner) = k else '0';
       end loop;
     end if;

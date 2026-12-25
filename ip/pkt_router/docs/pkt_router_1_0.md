@@ -24,7 +24,7 @@ flowchart LR
 | --- | --- |
 | `pkt_router_ingress` | Holds a packet at its list of hops until the controller starts it. Throws bad packets away up to their `tlast` |
 | `pkt_router_control` | Looks at the waiting packets in turn, checks each route, and connects all of it when all of its blocks are free |
-| `axis_crossbar` | Connects any input to any output, all at full rate at the same time. A connection ends by itself after `tlast`. Has a skid buffer at each input and output |
+| `axis_crossbar` | Connects any input to any output, all at full rate at the same time. A connection ends by itself after `tlast`. Has a register at each input, and a register and a FIFO of 16 words at each output |
 | `pkg_pkt_router` | The table of blocks and their ports, and the reasons for a drop |
 
 ## How a packet starts
@@ -52,11 +52,14 @@ flowchart LR
 
 Both packets go to block 0, a DMA channel to software.
 
-- **Start:** the first header is complete in clock 10 and leaves from clock 27 on: 17 clocks for a route of one block. A longer
+- **Start:** the first header is complete in clock 10 and leaves from clock 29 on: 19 clocks for a route of one block. A longer
   route takes longer, because the controller looks at one hop after the other.
-- **Between two packets:** the last word of the first packet leaves in clock 38, the second header from clock 51 on. The block
+- **Between two packets:** the last word of the first packet leaves in clock 40, the second header from clock 53 on. The block
   is idle for 12 clocks.
-- **After the start** a word passes the router in two clocks, one in each skid buffer.
+- **After the start** a word passes the router in four clocks: B goes in during clock 35 and comes out in clock 39. Two registers, one at
+  the input and one behind the multiplexer of the output, leave time for long wires. Two more clocks are the FIFO. It has room for all words that
+  are on their way when the block stalls, so the ready signals have registers too.
+- **A bad header** is dropped 5 clocks after its first word. If the packet ends before that, the next one waits for as long.
 
 ## Generics
 
@@ -88,7 +91,7 @@ A block must take each packet up to its `tlast`, and end each packet it sends wi
 
 - **Two outputs that meet again behind different delays can hang.** Example: one output of the NCO goes straight to the
   multiplier, the other one through an FFT first. The direct path fills up while the FFT waits for the rest of its frame. In
-  simulation this works with 32 points, because the FIFOs hold that much, and hangs with 64. Neither the router nor
+  simulation this works with 64 points, because the FIFOs hold that much, and hangs with 128. Neither the router nor
   `packet_1_0.py` rejects such a route. Stopping the DMA channel does not help, as its packet cannot move on.
   Only a reset does.
 - **Packets that meet must have the same order on all streams.** With several such pairs in different orders each one
@@ -98,7 +101,7 @@ A block must take each packet up to its `tlast`, and end each packet it sends wi
 
 ## Size
 
-5,960 LUTs and 4,585 registers for 2 streams from software and the 10 blocks of the routed `dsp_coproc`.
+5,088 LUTs and 4,175 registers for 2 streams from software and the 10 blocks of the routed `dsp_coproc`.
 
 ## Test
 

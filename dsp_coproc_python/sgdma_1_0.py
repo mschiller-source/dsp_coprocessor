@@ -24,7 +24,7 @@ from dsp_coproc_python.registers import axi_sgdma_global_regs_1_0 as global_regs
 
 DMA_ID = 0x44535044
 DMA_VERSION = 1
-CLOCK_HZ = 250_000_000
+CLOCK_HZ = 300_000_000  # of the DMA (i_clk) in the complete design
 FROM_SOFTWARE_WINDOW = 0x400
 TO_SOFTWARE_WINDOW = 0x600
 WINDOW_BYTES = 0x40
@@ -295,11 +295,11 @@ class FromSoftware(Channel):
 class ToSoftware(Channel):
     """Receives packets"""
 
-    def __init__(self, *args, max_wait: float, **kwargs):
+    def __init__(self, *args, max_wait: float, clock_hz: float, **kwargs):
         super().__init__(*args, **kwargs)
-        self.max_wait_clocks = math.ceil(max_wait * CLOCK_HZ)
+        self.max_wait_clocks = math.ceil(max_wait * clock_hz)
         if not 0 <= self.max_wait_clocks < 1 << 32:
-            raise ValueError("max_wait is 0 to 17 seconds")
+            raise ValueError(f"max_wait is 0 to {(1 << 32) / clock_hz:.0f} seconds")
 
     def start(self) -> None:
         """Gives all buffers to the hardware"""
@@ -358,8 +358,10 @@ class ToSoftware(Channel):
 
 
 class Sgdma:
-    def __init__(self, hardware: Hardware):
+    def __init__(self, hardware: Hardware, clock_hz: float = CLOCK_HZ):
+        """clock_hz: of the clock i_clk of the DMA, which counts max_wait"""
         self.hardware = hardware
+        self.clock_hz = clock_hz
         found = hardware.read_register(global_regs.ADDR_ID), hardware.read_register(global_regs.ADDR_VERSION)
         if found != (DMA_ID, DMA_VERSION):
             raise DmaError(f"no DMA of version {DMA_VERSION} here: id {found[0]:#x}, version {found[1]}")
@@ -380,4 +382,4 @@ class Sgdma:
         if not 0 <= channel < self.num_to_software:
             raise ValueError(f"there is no channel {channel} to software")
         return ToSoftware(self.hardware, TO_SOFTWARE_WINDOW + channel * WINDOW_BYTES, descriptors, buffer_bytes,
-                          device_writes=True, max_wait=max_wait)
+                          device_writes=True, max_wait=max_wait, clock_hz=self.clock_hz)

@@ -999,7 +999,7 @@ When data has waited this long since it came, or since the last buffer was hande
 gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches  
 this off. It can be changed at any time.
 
-Only to software. How long data may wait for its buffer to fill up, in clocks of 4 ns
+Only to software. How long data may wait for its buffer to fill up, in clocks of the memory port (i_clk)
 
 <table>
   <tr>
@@ -1058,4 +1058,4 @@ Only to software. How long data may wait for its buffer to fill up, in clocks of
 
 | Bits | Name | Description |
 | --- | --- | --- |
-| 31:0 | max_wait | When data has waited this long since it came, or since the last buffer was handed over, software<br>gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches<br>this off. It can be changed at any time.<br><br>Only to software. How long data may wait for its buffer to fill up, in clocks of 4 ns |
+| 31:0 | max_wait | When data has waited this long since it came, or since the last buffer was handed over, software<br>gets the buffer as it is, with "end of packet" 0. The packet goes on in the next one. 0 switches<br>this off. It can be changed at any time.<br><br>Only to software. How long data may wait for its buffer to fill up, in clocks of the memory port (i_clk) |

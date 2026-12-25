@@ -126,6 +126,7 @@ architecture rtl of pkt_router_control_1_0 is
 
   signal current        : natural range 0 to g_num_packets-1 := 0;
   signal request        : t_route_request;
+  signal cancel         : std_logic_vector(0 to g_num_packets-1) := (others => '0');  -- i_cancel, one clock later
   signal hop            : unsigned(3 downto 0);
   signal last_hop       : std_logic;
   signal hop_fields     : t_hop;
@@ -141,6 +142,10 @@ architecture rtl of pkt_router_control_1_0 is
   signal missing        : std_logic;                      -- an input nothing goes to
   signal missing_input  : unsigned(4 downto 0);
   signal different      : std_logic_vector(0 to g_num_packets-1);  -- list of hops is not the same
+  -- Compared with those of the current packet, a part of the hop word at a time, one clock later
+  type t_differences is array (0 to g_num_packets-1) of std_logic_vector(0 to 3);
+  signal hop_differs    : t_differences;
+  signal same_tag       : std_logic_vector(0 to g_num_packets-1);
   signal has_partner    : std_logic;
   signal partner        : natural range 0 to g_num_packets-1;
 
@@ -152,6 +157,11 @@ architecture rtl of pkt_router_control_1_0 is
   type t_input_numbers is array (0 to 31) of unsigned(4 downto 0);
   signal goes_to        : t_input_numbers;
   signal connect_index  : unsigned(4 downto 0);
+  -- The next connection: to this input of a hop. One clock later its port has been looked up.
+  signal link_valid     : std_logic := '0';
+  signal link_drop      : std_logic;
+  signal link_from      : natural range 0 to g_num_packets+c_num_from_blocks-1;
+  signal link_to        : unsigned(4 downto 0);
 
   signal claimed        : std_logic := '0';
   signal claim_owner    : natural range 0 to g_num_packets-1;
@@ -176,6 +186,15 @@ begin
     variable busy : std_logic;
   begin
     if rising_edge(i_clk) then
+      cancel <= i_cancel;
+      for k in 0 to g_num_packets-1 loop
+        for part in 0 to 3 loop
+          -- One that was not yet waiting did not show its hop words from the start
+          hop_differs(k)(part) <= '1' when i_requests(k).waiting = '0'
+            or i_requests(k).hop_word(16*part+15 downto 16*part) /= request.hop_word(16*part+15 downto 16*part) else '0';
+        end loop;
+        same_tag(k) <= '1' when i_requests(k).tag = request.tag and i_requests(k).num_hops = request.num_hops else '0';
+      end loop;
       for b in 0 to c_num_blocks-1 loop
         busy := '0';
         for k in 0 to 1 loop
@@ -200,10 +219,15 @@ begin
     variable destination : t_destination;
   begin
     if rising_edge(i_clk) then
-      o_start   <= (others => '0');
-      o_reject  <= (others => '0');
-      o_connect <= '0';
-      v_reject  := false;
+      o_start    <= (others => '0');
+      o_reject   <= (others => '0');
+      link_valid <= '0';
+      v_reject   := false;
+
+      o_connect      <= link_valid;
+      o_connect_drop <= link_drop;
+      o_input        <= link_from;
+      o_output       <= in_ports(to_integer(link_to)).number;
 
       case state is
 
@@ -220,7 +244,7 @@ begin
           request       <= i_requests(current);
           if i_requests(current).waiting = '0' then
             current <= f_next(current);
-          elsif i_cancel(current) = '1' then
+          elsif cancel(current) = '1' then
             v_reject        := true;
             o_reject_reason <= c_drop_cancelled;
           else
@@ -242,15 +266,15 @@ begin
 
         when s_look_up =>
           hop_block <= c_block_rom(to_integer(hop_fields.block_id));
+          state     <= s_check;
+
+        when s_check =>
           for k in 0 to g_num_packets-1 loop
-            -- One that was not yet waiting did not show its hop words from the start
-            if i_requests(k).hop_word /= request.hop_word or i_requests(k).waiting = '0' then
+            if or hop_differs(k) then
               different(k) <= '1';
             end if;
           end loop;
-          state <= s_check;
 
-        when s_check =>
           if hop_block.exists = '0' then
             unknown_block <= '1';
           else
@@ -310,8 +334,8 @@ begin
         when s_partner =>
           has_partner <= '0';
           for k in 0 to g_num_packets-1 loop
-            if k /= current and i_requests(k).waiting = '1' and i_cancel(k) = '0' and different(k) = '0'
-              and i_requests(k).tag = request.tag and i_requests(k).num_hops = request.num_hops
+            if k /= current and i_requests(k).waiting = '1' and cancel(k) = '0' and different(k) = '0'
+              and same_tag(k) = '1'
               and i_requests(k).entry_hop & i_requests(k).entry_second = missing_input
               and missing = '1' then
               has_partner <= '1';
@@ -359,25 +383,25 @@ begin
         -- Second walk: connect. No data moves before the packet starts.
         ------------------------------------------------------------------------
         when s_entry =>
-          connect_index  <= (others => '0');
-          o_connect      <= '1';
-          o_connect_drop <= '0';
-          o_input        <= current;
-          o_output       <= in_ports(to_integer(request.entry_hop & request.entry_second)).number;
-          state          <= s_entry_partner when has_partner = '1' else s_connect;
+          connect_index <= (others => '0');
+          link_valid    <= '1';
+          link_drop     <= '0';
+          link_from     <= current;
+          link_to       <= request.entry_hop & request.entry_second;
+          state         <= s_entry_partner when has_partner = '1' else s_connect;
 
         when s_entry_partner =>
-          o_connect <= '1';
-          o_input   <= partner;
-          o_output  <= in_ports(to_integer(missing_input)).number;
-          state     <= s_connect;
+          link_valid <= '1';
+          link_from  <= partner;
+          link_to    <= missing_input;
+          state      <= s_connect;
 
         when s_connect =>
-          o_connect      <= out_ports(to_integer(connect_index)).exists;
-          o_connect_drop <= goes_nowhere(to_integer(connect_index));
-          o_input        <= g_num_packets + out_ports(to_integer(connect_index)).number;
-          o_output       <= in_ports(to_integer(goes_to(to_integer(connect_index)))).number;
-          connect_index  <= connect_index + 1;
+          link_valid    <= out_ports(to_integer(connect_index)).exists;
+          link_drop     <= goes_nowhere(to_integer(connect_index));
+          link_from     <= g_num_packets + out_ports(to_integer(connect_index)).number;
+          link_to       <= goes_to(to_integer(connect_index));
+          connect_index <= connect_index + 1;
           if connect_index = hop & '1' then  -- hop is still the last one
             state <= s_start;
           end if;
@@ -407,12 +431,13 @@ begin
       end if;
 
       if i_reset = '1' then
-        state     <= s_select;
-        current   <= 0;
-        claimed   <= '0';
-        o_start   <= (others => '0');
-        o_reject  <= (others => '0');
-        o_connect <= '0';
+        state      <= s_select;
+        current    <= 0;
+        claimed    <= '0';
+        o_start    <= (others => '0');
+        o_reject   <= (others => '0');
+        link_valid <= '0';
+        o_connect  <= '0';
       end if;
     end if;
   end process;

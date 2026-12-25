@@ -17,7 +17,8 @@ from cocotb.triggers import ClockCycles, Timer
 
 from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, MemoryFormat, PacketHeader, Tsf, Tsi
 
-CLOCK_NS = 4  # 250 MHz, the clock the design is for
+CLOCK_NS = 4  # of everything that is tested with one clock
+DMA_CLOCK_PS, FLOW_CLOCK_PS = 3333, 2857  # 300 and 350 MHz, the two clocks the complete design is for
 # Simulated time after which a test fails. Without it a design that never stops, or never answers,
 # would keep the test running for ever. The longest test takes 1.8 ms, but for the long one, which sets its own limit.
 LIMIT_MS = 6
@@ -67,19 +68,52 @@ def output_file_path(filename) -> str:
     return os.path.join(os.path.dirname(os.environ.get("COCOTB_RESULTS_FILE", "")), filename)
 
 
+def start_clock(clock, period: int) -> None:
+    """Start a clock with a period in ps. It can be odd: Questa counts in whole ps, so half of it would not do there."""
+    Clock(clock, period, unit="ps", period_high=(period + 1) // 2).start()
+
+
 async def start_clock_and_reset(dut, cycles: int = 5) -> None:
     """Start i_clk and hold i_reset for some cycles. Call it before making AXI bus objects.
 
     It also keeps the bus objects from logging each transfer. This was nine tenths of the output of all tests,
     and GitLab does not read a test report of more than 30 MB.
     """
-    if not LOG_BUSES:
-        for bus in BUSES:
-            logging.getLogger(f"cocotb.{dut._name}.{bus}").setLevel(logging.WARNING)
+    quiet_buses(dut)
     dut.i_reset.value = 1
     Clock(dut.i_clk, CLOCK_NS, unit="ns").start()
     await ClockCycles(dut.i_clk, cycles)
     dut.i_reset.value = 0
+
+
+async def start_clocks_and_resets(dut, clocks: dict, cycles: int = 5) -> None:
+    """The same for a design with several clocks. clocks: {(clock, reset): period in ps}
+
+    Each reset is synchronous to its clock and lasts so many cycles of it, so they end at different times.
+    """
+    quiet_buses(dut)
+
+    async def run(clock, reset, period):
+        reset.value = 1
+        start_clock(clock, period)
+        await ClockCycles(clock, cycles)
+        reset.value = 0
+
+    tasks = [cocotb.start_soon(run(clock, reset, period)) for (clock, reset), period in clocks.items()]
+    for task in tasks:
+        await task
+
+
+def quiet_buses(dut) -> None:
+    if not LOG_BUSES:
+        for bus in BUSES:
+            logging.getLogger(f"cocotb.{dut._name}.{bus}").setLevel(logging.WARNING)
+
+
+def random_periods(rng: random.Random) -> tuple:
+    """Periods of two clocks in ps, with any ratio from 1:3 to 3:1"""
+    ratio = 3 ** rng.uniform(-0.5, 0.5)
+    return round(3000 * ratio), round(3000 / ratio)
 
 
 def random_pauses(probability: float, rng: random.Random):

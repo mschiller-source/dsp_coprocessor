@@ -1,6 +1,6 @@
 # DSP Coprocessor
 
-A coprocessor in VHDL that takes the heavy signal processing of a software defined radio off the processor. It is made for FPGAs with ARM cores that run Linux, first of all the AMD Xilinx KRIA KR260, and processes one complex sample per clock at 250 MHz.
+A coprocessor in VHDL that takes the heavy signal processing of a software defined radio off the processor. It is made for FPGAs with ARM cores that run Linux, first of all the AMD Xilinx KRIA KR260, and processes one complex sample per clock at 350 MHz.
 
 Software decides what happens to the samples, packet by packet:
 
@@ -32,7 +32,7 @@ flowchart LR
 
 ## Status
 
-The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260 at 250 MHz, and takes about a third of the LUTs. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
+The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 300 MHz for the DMA and 350 MHz for everything else, and takes about a third of the LUTs. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
 
 - [Correlator](docs/requirements.md#9-the-correlator), with a reference of up to 4096 samples, and with the [detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) behind it
 - [Down converter](docs/requirements.md#10-the-down-converter), to any lower sample rate
@@ -112,11 +112,12 @@ Things to know:
 ## Building with Vivado
 
 ```
-python scripts/build_ooc.py                                   # the complete coprocessor, about 10 minutes
+python scripts/build_ooc.py                                   # the complete coprocessor, about 15 minutes
 python scripts/build_ooc.py pkt_fir_1_0 -g g_block_id=13      # one block, with a generic it needs
+python scripts/build_ooc.py -c i_clk=250 -c i_clk_flow=250    # with other clocks, in MHz
 ```
 
-This synthesizes, places and routes the design for the KR260 part at 250 MHz, out of context: on its own, without pins and without the processor. It fails if the timing is not met, if a net is not routed, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc).
+This synthesizes, places and routes the design for the KR260 part, out of context: on its own, without pins and without the processor. The DMA gets 300 MHz (`i_clk`) and everything else 350 MHz (`i_clk_flow`). It fails if the timing is not met, if a net is not routed, if something crosses from one clock to the other without a synchronizer or a constraint, if a port is used with the wrong clock, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc), and those between the two clocks next to the VHDL of what crosses there, for example [sync_bits_1_0.xdc](ip/sync_bits/hdl/sync_bits_1_0.xdc).
 
 ## Adding a testbench
 
@@ -165,25 +166,28 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 
 | Block | What it is | Tests |
 | --- | --- | --- |
-| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 7, and those of `dsp_coproc_loopback` |
+| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 115, and those of `dsp_coproc_loopback` |
+| [axil_async](ip/axil_async/docs/axil_async_1_0.md) | Takes AXI4-Lite accesses from one clock to another one | 6 |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
-| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 31, and a long one |
+| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 43, and a long one |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 38 |
+| [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 11 |
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
 | [pkg_sine](ip/pkg_sine/docs/pkg_sine_1_0.md) | Sine and cosine for tables, the same in every simulator and in synthesis | in `pkt_fft` and `pkt_nco` |
-| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 20 |
+| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 18 |
 | [pkt_coeff_memory](ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |
 | [pkt_complex_mult](ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | Processing block: multiplies two streams | 7 |
-| [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 22 |
+| [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 28 |
 | [pkt_fir](ip/pkt_fir/docs/pkt_fir_1_0.md) | Processing block: symmetric FIR filter that decimates by 1 to 16, with 64 to 1024 taps. [Registers](ip/pkt_fir/docs/pkt_fir_regs_1_0.md) | 30 |
 | [pkt_nco](ip/pkt_nco/docs/pkt_nco_1_0.md) | Processing block: gives each sample a value of an oscillator, with a 48 bit phase and dither | 9 |
 | [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor from 1 up, with a half-band filter and a Farrow filter | 13 |
-| [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 15 |
+| [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 19 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |
 | [shift_round](ip/shift_round/docs/shift_round_1_0.md) | Shifts, rounds to even and saturates | 9 |
+| [sync_bits](ip/sync_bits/docs/sync_bits_1_0.md) | Takes single bits from one clock to another one, and resets two clocks together | 2, and in `fifo_async` |
 
 ## Contributing and license
 
