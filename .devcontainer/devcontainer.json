@@ -25,7 +25,10 @@
         // Chrome profile (logins, cookies, bookmarks) in a named volume, so it survives container rebuilds.
         "source=fpga-dev-chrome-profile,target=/home/ubuntu/.config/google-chrome,type=volume",
         // glab (GitLab CLI) login, including its access token, kept across container rebuilds.
-        "source=fpga-dev-glab-config,target=/home/ubuntu/.config/glab-cli,type=volume"
+        "source=fpga-dev-glab-config,target=/home/ubuntu/.config/glab-cli,type=volume",
+        // SSH settings, known hosts and keys made in the container, kept across container rebuilds.
+        // Your own keys stay on your machine: VS Code forwards the SSH agent.
+        "source=fpga-dev-ssh,target=/home/ubuntu/.ssh,type=volume"
     ],
     "runArgs": [
         // Host runs SELinux in enforcing mode; without this the bind mounts are unreadable.
