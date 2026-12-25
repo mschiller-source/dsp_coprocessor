@@ -14,7 +14,13 @@ fi
 if ! command -v git-lfs > /dev/null; then
     sudo apt-get update -qq && sudo apt-get install -y -qq git-lfs
 fi
-if ! { git lfs install && git lfs pull; }; then
+git lfs install --skip-repo
+# Hooks that already call Git LFS stay as they are. A newer git-lfs, such as the host's, words them
+# differently, and the one in the image would refuse to replace them.
+if ! grep -qs '^git lfs pre-push' "$(git rev-parse --git-path hooks)/pre-push" && ! git lfs update; then
+    echo "Could not install the Git hooks of Git LFS: a push would not send the files in it" >&2
+fi
+if ! git lfs pull; then
     echo "Could not get the files in Git LFS; run .devcontainer/post-create.sh again" >&2
 fi
 
