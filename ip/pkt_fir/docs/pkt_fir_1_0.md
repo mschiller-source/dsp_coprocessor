@@ -155,8 +155,8 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 - **Saturation:** a full scale signal with sharp steps can come out larger than it went in, up to 2.3 times with the filters of `low_pass`.
   Above 2 the core itself saturates, and then an output gain does not help. An input shift of 1 with an output gain of 0.88 is safe for
   every signal with these filters.
-- **A route hangs if only one of two streams that meet later goes through this block**, see
-  [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues). The first result needs more samples than the other stream can hold.
+- **This block cannot be on only one of the ways of two streams that part and meet again.** The route can hang, see
+  [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#streams-that-part-and-meet-again). The Python driver refuses it.
 
 ## Size
 

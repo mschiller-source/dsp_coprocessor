@@ -25,6 +25,7 @@ from dsp_coproc_python.coco_gps_1_0 import SATELLITES, absent_satellite, one_sat
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
+from dsp_coproc_python.coco_meeting_1_0 import routes_that_hang, streams_meet
 from dsp_coproc_python.detections_1_0 import DetectionReader, Detections
 from dsp_coproc_python.model_1_0 import Stream, cfar, coeff_memory, complex_mult, fft, nco, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
@@ -530,6 +531,9 @@ parameterize_test(resets_at_any_time, "resets_while_moving")
 parameterize_test(times_of_tones, "flow_tones", count=6)
 parameterize_test(times_of_echoes, "flow_echoes", count=4)
 parameterize_test(calculated_flows, "flow_calculation")
+parameterize_test(streams_meet, "streams_that_meet", slowly=False)
+parameterize_test(streams_meet, "slow_streams_that_meet", slowly=True)
+parameterize_test(routes_that_hang, "refused_routes")
 parameterize_test(detections_to_software, "detections")
 parameterize_test(detections_on_the_way, "detections_of_a_long_packet")
 # Clocks of any ratio, new ones in every run: data, registers, drops, detections and resets cross between them

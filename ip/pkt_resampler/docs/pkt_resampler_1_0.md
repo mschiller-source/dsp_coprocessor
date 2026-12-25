@@ -132,8 +132,8 @@ saturate, use an output shift of 1 or 2.
 - **The header goes on as it came in.** Its time, sample rate and number of samples are those of the input of the route.
   [`Flow`](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results) works out those of the results.
 - **A packet that is too short looks like one with a wrong step:** one empty word with the error flag. Compare its length before sending it.
-- **A route hangs if only one of two streams that meet later goes through this block**, see
-  [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues).
+- **This block cannot be on only one of the ways of two streams that part and meet again.** The route can hang, see
+  [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#streams-that-part-and-meet-again). The Python driver refuses it.
 
 ## Size
 

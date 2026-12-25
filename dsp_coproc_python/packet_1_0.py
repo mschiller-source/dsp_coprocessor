@@ -25,6 +25,10 @@ FREQUENCY_FRACTION_BITS = 20
 GAIN_FRACTION_BITS = 16
 UNITY_GAIN = 1 << GAIN_FRACTION_BITS
 
+# So many samples always fit into the FIFOs between two blocks. The fewest do behind the second output of the NCO, if they come
+# slowly: 38 in the block and 12 in the router.
+BUFFERED_SAMPLES = 32
+
 
 class Tsi(IntEnum):
     """What time_integer counts, with the codes of VITA 49.2."""
@@ -118,11 +122,17 @@ class Hop:
     """One block on the route of a packet, its settings, and where its outputs go (None: nowhere)
 
     The settings are 64-bit words. How many there are and what they mean is up to each block.
+
+    needs and ratio are not in the header. They tell check_route when a stream comes out of the block. The functions in
+    blocks_1_0 fill them in. The defaults are for a block that gives a result for each sample, without waiting for the next one.
     """
     block_id: int
     settings: tuple = ()
     first_output: Optional[Destination] = None
     second_output: Optional[Destination] = None
+    needs: int = field(default=0, compare=False, repr=False)  # samples that the block takes before it gives a result
+    # Results for each sample. None: not known before, or some results are missing at the ends of a packet.
+    ratio: Optional[Fraction] = field(default=Fraction(1), compare=False, repr=False)
 
     def to_word(self, settings_start: int) -> int:
         return (put_bits("block_id", self.block_id, 0, 8)
@@ -184,6 +194,37 @@ class PacketHeader:
                 if destination in taken:
                     raise ValueError(f"two streams go to the same input: {destination}")
                 taken.add(destination)
+        self._check_that_streams_meet()
+
+    def _check_that_streams_meet(self) -> None:
+        """An error if two streams that part meet again, but one of them is held back too long
+
+        Then the other one fills up the buffers on its way and stops the block where they part. So the one that is held
+        back never gets the samples it needs, and only a reset of the hardware ends this. It is the same with two packets that
+        meet in two blocks.
+        """
+        # Blocks with a connection between them are in one group, first each block is alone. For each block: the samples that
+        # come to it for each one at the first block of the group, and how many samples of that one they are late.
+        groups = [{index: (Fraction(1), Fraction(0))} for index in range(len(self.hops))]
+        ways = [(index, output.hop) for index, hop in enumerate(self.hops) for output in (hop.first_output, hop.second_output) if output]
+        # First those where the numbers are known. The others can only connect groups that have no connection yet.
+        for index, later in sorted(ways, key=lambda way: self.hops[way[0]].ratio is None):
+            hop = self.hops[index]
+            before, behind = (next(group for group in groups if number in group) for number in (index, later))
+            rate, late = before[index]
+            if hop.ratio is not None:
+                late += hop.needs / rate
+                rate *= hop.ratio
+            other_rate, other_late = behind[later]
+            if before is not behind:
+                scale = rate / other_rate
+                before.update({number: (scale * its_rate, late + (its_late - other_late) / scale)
+                               for number, (its_rate, its_late) in behind.items()})
+                groups.remove(behind)
+            elif hop.ratio is None or rate != other_rate or abs(late - other_late) * rate > BUFFERED_SAMPLES:
+                waiting = [str(hop.block_id) for hop in self.hops if hop.needs or hop.ratio is None]
+                raise ValueError("this route can hang: two streams part and meet again, but one of them comes much later or has another "
+                                 f"number of samples. These blocks can do that: {', '.join(waiting)}")
 
     def to_words(self, multiple: int = 1) -> list:
         """The header words. Unused ones at the end make their number a multiple of this."""

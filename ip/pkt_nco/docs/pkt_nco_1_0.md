@@ -100,7 +100,7 @@ flowchart LR
 - The frequency cannot change inside a packet, other than as a linear chirp.
 - The amplitude is 131071 / 131072 of full scale.
 - The two outputs must not meet again behind different delays, see
-  [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues).
+  [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#streams-that-part-and-meet-again). The Python driver refuses such a route.
 
 ## Size
 

@@ -87,13 +87,35 @@ Both packets go to block 0, a DMA channel to software.
 
 A block must take each packet up to its `tlast`, and end each packet it sends with one `tlast`.
 
+## Streams that part and meet again
+
+Example: one output of the NCO goes straight to the multiplier, the other one through an FFT first. The multiplier waits for the FFT.
+Meanwhile the direct path fills up and stops the NCO, so the FFT never gets the rest of its frame. Stopping the DMA channel does
+not help, as its packet cannot move on.
+
+`PacketHeader.to_words()` in `packet_1_0.py` raises a `ValueError` for such a route. The rule:
+
+- **Blocks without a wait are always fine:** NCO, coefficient memory and multiplier, in any number on either way.
+- **Up to 32 samples of difference are fine.** This is how much later one of the streams comes than the other, so one FFT with up to 32
+  points can be on one of the ways. The FIFOs hold about 50 samples behind the second output of the NCO, which is the smallest
+  number, and more if the samples come without a gap. So 64 points get through at full speed, but hang if the memory is slow.
+- **FFTs of the same size and overlap on both ways are fine.**
+- **The FIR, the resampler and the CFAR detector cannot be on only one of the ways.** They change the number of samples, so the streams
+  no longer belong together. The multiplier hangs, or cuts the longer one and sets the error flag. An FFT that gives more or fewer
+  results than it gets samples counts as such a block, unless the inverse one behind it makes up for that.
+- **Two packets that meet in two blocks** follow the same rule. One of them can wait for the other in one block, and the other way
+  round in the second one.
+
+In front of the place where the streams part and behind the one where they meet everything is allowed. The rule is on the safe side: it
+also refuses a few routes that would just fit, such as FFTs of 64 and 128 points on the two ways.
+
+The numbers it needs are in `needs` and `ratio` of each `Hop`. The functions in `blocks_1_0.py` fill them in. A `Hop` that is made
+without them, or that was read from a header, counts as a block without a wait. A new block that waits has to fill them in too.
+
 ## Known issues
 
-- **Two outputs that meet again behind different delays can hang.** Example: one output of the NCO goes straight to the
-  multiplier, the other one through an FFT first. The direct path fills up while the FFT waits for the rest of its frame. In
-  simulation this works with 64 points, because the FIFOs hold that much, and hangs with 128. Neither the router nor
-  `packet_1_0.py` rejects such a route. Stopping the DMA channel does not help, as its packet cannot move on.
-  Only a reset does.
+- **Two outputs that meet again behind different delays can hang.** The router lets such a route through, and only a reset
+  helps then. The Python driver refuses it, see [above](#streams-that-part-and-meet-again). Other software has to do the same.
 - **Packets that meet must have the same order on all streams.** With several such pairs in different orders each one
   waits for the partner of the other, until software stops one of the channels.
 - A route cannot use a block twice. Such a packet is dropped with reason 4.

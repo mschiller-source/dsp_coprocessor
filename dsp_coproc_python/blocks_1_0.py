@@ -114,7 +114,9 @@ class Fft:
 
 
 def fft_hop(fft: Fft, gain: Gain = Gain(), block_id: int = FFT_0) -> Hop:
-    return Hop(block_id, settings=(gain.to_word(), *fft.to_words()))
+    new, sent = fft.size - fft.overlap, fft.output_count
+    return Hop(block_id, settings=(gain.to_word(), *fft.to_words()), needs=new,
+               ratio=Fraction(sent, new) if sent > 0 and new > 0 else None)
 
 
 TURN = 1 << 48  # a full turn of the phase of the NCO
@@ -176,7 +178,7 @@ def fir_hop(coeff_set: int, gain_i: Gain = Gain(), gain_q: Optional[Gain] = None
     return Hop(block_id, settings=(gain_i.to_word(), (gain_i if gain_q is None else gain_q).to_word(),
                                    put_bits("coeff_set", coeff_set, 0, 16)
                                    | put_bits("decimation", decimation, 16, 8)
-                                   | put_bits("num_dsps", num_dsps, 32, 16)))
+                                   | put_bits("num_dsps", num_dsps, 32, 16)), ratio=None)
 
 
 ONE_SAMPLE = 1 << 56  # in the positions of the resampler
@@ -241,7 +243,7 @@ class Resampler:
 
 
 def resampler_hop(resampler: Resampler, gain: Gain = Gain(), block_id: int = RESAMPLER) -> Hop:
-    return Hop(block_id, settings=(gain.to_word(), *resampler.to_words()))
+    return Hop(block_id, settings=(gain.to_word(), *resampler.to_words()), ratio=None)
 
 
 # The CFAR detector sees the upper 27 bits of a sample. Its levels are relative to an amplitude of 1 there.
@@ -326,7 +328,7 @@ class Cfar:
 
 def cfar_hop(cfar: Cfar, gain: Gain = Gain(), block_id: int = CFAR) -> Hop:
     """Only the input shift of the gain is used. What comes back is read with detections_1_0."""
-    return Hop(block_id, settings=(gain.to_word(), *cfar.to_words(gain.in_shift)))
+    return Hop(block_id, settings=(gain.to_word(), *cfar.to_words(gain.in_shift)), ratio=None)
 
 
 def route(*hops) -> list:

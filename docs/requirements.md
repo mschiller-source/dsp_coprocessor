@@ -244,9 +244,10 @@ A long packet occupies every block on its route at once. This has three conseque
    route are free, then reserves them together. Each is released when the packet's TLAST leaves it.
 3. **Two outputs that part must not meet again behind different delays.** If one output of the NCO goes
    to the multiplier directly and the other through an FFT, the multiplier waits for the FFT, the direct
-   path fills up, the NCO stops, and the FFT never gets the rest of its frame. Both outputs going
-   straight to the same block is always safe, and so is each going somewhere that never meets the other.
-   Nothing rejects such a route yet, and only a reset ends the hang.
+   path fills up, the NCO stops, and the FFT never gets the rest of its frame. Only a reset ends this. Both
+   outputs going straight to the same block is always safe, and so is each going somewhere that never meets
+   the other. The Python driver refuses the routes that can hang, before anything is sent. The hardware does not.
+   The [router](../ip/pkt_router/docs/pkt_router_1_0.md#streams-that-part-and-meet-again) has the exact rule.
 
 Packets with no block in common run at the same time. Software can abort one route without disturbing
 the others.
