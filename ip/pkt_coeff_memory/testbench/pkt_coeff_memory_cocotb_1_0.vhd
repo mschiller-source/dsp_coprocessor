@@ -95,6 +95,7 @@ begin
     port map (
       i_clk         => i_clk,
       i_reset       => i_reset,
+      i_reset_axil  => i_reset,
       i_axil        => axil_in,
       o_axil        => axil_out,
       i_in          => in_1,

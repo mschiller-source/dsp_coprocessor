@@ -52,6 +52,7 @@ class ChannelError(IntEnum):
     BUS_WRITE = 2
     DESCRIPTOR = 3
     RING = 4
+    RESET = 5  # by Sgdma.reset()
 
 
 class DropReason(IntEnum):
@@ -167,12 +168,15 @@ class Channel:
         self.write(regs.ADDR_CONTROL, regs.CONTROL_ENABLE)
 
     def stop(self, control: int = 0, timeout: float = 1.0) -> None:
-        """Stops at once. A packet that has not left or arrived completely is cut short."""
+        """Stops at once. A packet that has not left or arrived completely is cut short.
+
+        TimeoutError if the blocks do not take the end of a packet. Then only Sgdma.reset() helps, and stop() after it.
+        """
         self.write(regs.ADDR_CONTROL, control)
         end = self.hardware.now() + timeout
         while self.status & regs.STATUS_ACTIVE:
             if self.hardware.now() > end:
-                raise TimeoutError("the channel does not stop, is there a packet that cannot move on?")
+                raise TimeoutError("the channel does not stop, because a packet cannot move on: Sgdma.reset() ends that")
         self.write(regs.ADDR_IRQ_ENABLE, 0)
         self.next = 0
         for buffer in (self.ring, self.buffers):
@@ -368,6 +372,19 @@ class Sgdma:
         channels = hardware.read_register(global_regs.ADDR_CHANNELS)
         self.num_from_software = channels & 0xFF
         self.num_to_software = channels >> 8 & 0xFF
+
+    def reset(self, timeout: float = 1.0) -> None:
+        """Ends all packets in the router and the blocks, also on a route that hangs
+
+        All channels stop, also those whose packets do not hang: wait_for(), and with it send() and receive(), then raises a
+        DmaError. After this call stop() and then start() each channel. Coefficients that were loaded stay.
+        Also for a program that starts, and does not know what the one before it has left.
+        """
+        self.hardware.write_register(global_regs.ADDR_RESET, global_regs.RESET_BLOCKS)
+        end = self.hardware.now() + timeout
+        while self.hardware.read_register(global_regs.ADDR_RESET) & global_regs.RESET_BLOCKS:
+            if self.hardware.now() > end:
+                raise TimeoutError("the reset does not end: is the memory port working, and the clock of the blocks?")
 
     def from_software(self, channel: int, descriptors: int = 16, buffer_bytes: int = 65536) -> FromSoftware:
         if not 0 <= channel < self.num_from_software:

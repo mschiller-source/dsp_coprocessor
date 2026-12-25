@@ -36,7 +36,7 @@ PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WAR
 # What check_timing may find: these two are about ports, which ooc.xdc constrains in another way
 PORT_CHECKS = ("partial_input_delay", "partial_output_delay")
 # The ports of dsp_coproc and axi_sgdma that belong to i_clk_flow. All others belong to i_clk.
-FLOW_PORTS = re.compile(r"\w+_flow(\[\d+\])?|[io]_streams.*|o_cancel.*|i_waiting.*|i_drop.*")
+FLOW_PORTS = re.compile(r"\w+_flow(\[\d+\])?|[io]_streams.*|o_cancel.*|i_waiting.*|i_drop.*|o_reset_blocks")
 
 
 def clocks_of(top: str, wanted: dict) -> dict:

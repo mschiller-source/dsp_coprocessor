@@ -46,6 +46,7 @@ entity axi_sgdma_s2mm_flow_1_0 is
     -- With i_clk_flow
     i_clk_flow     : in  std_logic;
     i_reset_flow   : in  std_logic;  -- synchronous, active high
+    i_reset_blocks : in  std_logic;  -- the router is in reset, and what is left of a packet here is gone too. Only with o_stopped
 
     i_stream       : in  t_stream;
     o_stream_ready : out std_logic
@@ -69,6 +70,7 @@ architecture rtl of axi_sgdma_s2mm_flow_1_0 is
   signal room_flow       : std_logic;
   signal go_flow         : std_logic := '0';
 
+  signal reset_pack      : std_logic := '1';
   signal between_flow    : std_logic;
   signal pack_empty_flow : std_logic;
   signal holding_flow    : std_logic;
@@ -180,10 +182,17 @@ begin
   ------------------------------------------------------------------------------
   -- Beats
   ------------------------------------------------------------------------------
+  process (i_clk_flow)
+  begin
+    if rising_edge(i_clk_flow) then
+      reset_pack <= i_reset_flow or i_reset_blocks;
+    end if;
+  end process;
+
   pack : entity dsp_coproc.axi_sgdma_pack_1_0
     port map (
       i_clk          => i_clk_flow,
-      i_reset        => i_reset_flow,
+      i_reset        => reset_pack,
       i_stop         => stop_flow,
       i_discard      => discard_flow,
       o_between      => between_flow,
@@ -225,5 +234,8 @@ begin
 
   assert not (rising_edge(i_clk_flow) and write_flow = '1' and ready_flow = '0' and i_reset_flow = '0')
     report "a beat is lost" severity failure;
+
+  assert not (rising_edge(i_clk_flow) and i_reset_blocks = '1' and stop_flow = '0' and i_reset_flow = '0')
+    report "the blocks are in reset while a packet comes from them" severity failure;
 
 end architecture;

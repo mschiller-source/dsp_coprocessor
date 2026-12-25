@@ -101,6 +101,8 @@ architecture rtl of dsp_coproc_loopback_1_0 is
   -- resets that are long enough for its crossings.
   signal reset               : std_logic;
   signal reset_flow          : std_logic;
+  signal reset_blocks        : std_logic;  -- by software
+  signal reset_router        : std_logic := '1';
 
   signal axil_to_dma         : t_axil_to_slave;
   signal axil_from_dma       : t_axil_from_slave;
@@ -127,6 +129,13 @@ begin
       i_reset_b => i_reset,
       o_reset_b => reset_flow
     );
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      reset_router <= reset_flow or reset_blocks;
+    end if;
+  end process;
 
   axil_to_dma <= (awaddr  => s_axil_awaddr,
                   awvalid => s_axil_awvalid,
@@ -162,6 +171,7 @@ begin
       i_reset         => reset,
       i_clk_flow      => i_clk,
       i_reset_flow    => reset_flow,
+      o_reset_blocks  => reset_blocks,
       i_axil          => axil_to_dma,
       o_axil          => axil_from_dma,
       o_irq           => o_irq,
@@ -200,7 +210,7 @@ begin
     generic map (g_num_packets => g_num_from_software, g_blocks => c_blocks)
     port map (
       i_clk               => i_clk,
-      i_reset             => reset_flow,
+      i_reset             => reset_router,
       i_packets           => packets,
       o_packets_ready     => packets_ready,
       o_to_blocks         => to_blocks,

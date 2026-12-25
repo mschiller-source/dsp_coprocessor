@@ -47,6 +47,7 @@ entity axi_sgdma_mm2s_1_0 is
 
     i_clk_flow         : in  std_logic;
     i_reset_flow       : in  std_logic;  -- synchronous, active high
+    i_reset_blocks     : in  std_logic;  -- the router and the blocks are in reset, and the channel is halted
     o_stream           : out t_stream;
     i_stream_ready     : in  std_logic;
     o_cancel           : out std_logic;  -- the router must drop a packet that waits for its route
@@ -63,6 +64,7 @@ architecture rtl of axi_sgdma_mm2s_1_0 is
   type t_state is (s_stopped, s_buffer, s_burst, s_request, s_requested, s_drain, s_abort);
   signal state            : t_state := s_stopped;
   signal running          : std_logic;
+  signal stopped          : std_logic;
   signal stop             : std_logic;
   signal error            : t_error := c_error_none;
 
@@ -99,6 +101,7 @@ architecture rtl of axi_sgdma_mm2s_1_0 is
   signal fifo_count       : unsigned(g_fifo_depth_log2 downto 0);
   signal flow_stop        : std_logic;
   signal flow_idle        : std_logic;
+  signal flow_halted      : std_logic;
 
   signal active           : std_logic;
   signal busy             : std_logic;
@@ -121,12 +124,15 @@ begin
   running    <= '1' when state = s_buffer or state = s_burst or state = s_request or state = s_requested else '0';
   active     <= '1' when i_control.enable = '1' or state /= s_stopped else '0';
   busy       <= '1' when head /= i_control.tail or fifo_count /= 0 or flow_idle = '0' else '0';
+  stopped    <= '1' when state = s_stopped else '0';
   o_status   <= (active    => active,
                  busy      => running and busy,
                  error     => error,
                  head      => head,
                  irq_done  => irq_done,
-                 irq_error => irq_error);
+                 irq_error => irq_error,
+                 halted    => flow_halted,
+                 stopped   => stopped);
   stop       <= '1' when i_control.enable = '0' or error /= c_error_none else '0';
 
   ring : entity dsp_coproc.axi_sgdma_ring_1_0
@@ -164,7 +170,7 @@ begin
 
       case state is
         when s_stopped =>
-          if i_control.enable = '1' and error = c_error_none then
+          if i_control.enable = '1' and error = c_error_none and i_control.halt = '0' then
             state <= s_buffer;
           end if;
           if i_control.enable = '0' then
@@ -233,6 +239,10 @@ begin
           error     <= c_error_read;
           irq_error <= '1';
         end if;
+      end if;
+      if error = c_error_none and i_control.halt = '1' and i_control.enable = '1' then
+        error     <= c_error_reset;
+        irq_error <= '1';
       end if;
 
       if i_reset = '1' then
@@ -337,11 +347,13 @@ begin
       o_ready        => fifo_ready,
       i_stop         => flow_stop,
       o_idle         => flow_idle,
+      o_halted       => flow_halted,
       o_waiting      => o_waiting,
       o_drop         => o_drop,
       o_drop_reason  => o_drop_reason,
       i_clk_flow     => i_clk_flow,
       i_reset_flow   => i_reset_flow,
+      i_reset_blocks => i_reset_blocks,
       o_stream       => o_stream,
       i_stream_ready => i_stream_ready,
       o_cancel       => o_cancel,

@@ -20,7 +20,8 @@ from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused, with_clocks
 from dsp_coproc_python.coco_flow_1_0 import calculated_flows, times_of_echoes, times_of_tones
-from dsp_coproc_python.coco_full_blocks_1_0 import every_block_waits, resets_at_any_time
+from dsp_coproc_python.coco_full_blocks_1_0 import (every_block_waits, resets_at_any_time, routes_reset_when_they_hang,
+                                                    software_resets_at_any_time)
 from dsp_coproc_python.coco_gps_1_0 import SATELLITES, absent_satellite, one_satellite, whole_recording
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
@@ -525,9 +526,12 @@ parameterize_test(real_sizes, "default_sizes")
 parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
 parameterize_test(new_rate, "down_converter_new_rate")
-parameterize_test(every_block_waits, "late_software", reset=False)
-parameterize_test(every_block_waits, "reset_while_full", reset=True)
+parameterize_test(every_block_waits, "late_software", reset=None)
+parameterize_test(every_block_waits, "reset_while_full", reset="hardware")
+parameterize_test(every_block_waits, "software_reset_while_full", reset="software")
 parameterize_test(resets_at_any_time, "resets_while_moving")
+parameterize_test(software_resets_at_any_time, "software_resets_while_moving")
+parameterize_test(routes_reset_when_they_hang, "software_reset_of_hanging_routes")
 parameterize_test(times_of_tones, "flow_tones", count=6)
 parameterize_test(times_of_echoes, "flow_echoes", count=4)
 parameterize_test(calculated_flows, "flow_calculation")
@@ -543,9 +547,12 @@ for name, (test, settings) in {
         "unusable_packets": (bad_packets, {}),
         "down_converter_packets": (packets_without_gap, {}),
         "detections": (detections_to_software, {}),
-        "late_software": (every_block_waits, dict(reset=False)),
-        "reset_while_full": (every_block_waits, dict(reset=True)),
-        "resets_while_moving": (resets_at_any_time, {})}.items():
+        "late_software": (every_block_waits, dict(reset=None)),
+        "reset_while_full": (every_block_waits, dict(reset="hardware")),
+        "software_reset_while_full": (every_block_waits, dict(reset="software")),
+        "resets_while_moving": (resets_at_any_time, {}),
+        "software_resets_while_moving": (software_resets_at_any_time, {}),
+        "software_reset_of_hanging_routes": (routes_reset_when_they_hang, {})}.items():
     parameterize_test(with_clocks, f"{name}_any_clocks", test, **settings)
 # The correlator of full size. Several tests, so that they can run at the same time.
 parameterize_test(one_echo, "lfm_matched", window=np.ones(LENGTH), formats=(MemoryFormat.SC32,))

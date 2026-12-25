@@ -86,14 +86,15 @@ begin
   dut : entity dsp_coproc.pkt_fir_1_0
     generic map (g_block_id => g_block_id, g_num_dsps => g_num_dsps, g_num_sets => g_num_sets)
     port map (
-      i_clk       => i_clk,
-      i_reset     => i_reset,
-      i_axil      => axil_in,
-      o_axil      => axil_out,
-      i_in        => in_1,
-      o_in_ready  => s1_axis_tready,
-      o_out       => out_1,
-      i_out_ready => m1_axis_tready
+      i_clk        => i_clk,
+      i_reset      => i_reset,
+      i_reset_axil => i_reset,
+      i_axil       => axil_in,
+      o_axil       => axil_out,
+      i_in         => in_1,
+      o_in_ready   => s1_axis_tready,
+      o_out        => out_1,
+      i_out_ready  => m1_axis_tready
     );
 
 end architecture;

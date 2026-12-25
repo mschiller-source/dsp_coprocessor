@@ -114,8 +114,8 @@ without them, or that was read from a header, counts as a block without a wait. 
 
 ## Known issues
 
-- **Two outputs that meet again behind different delays can hang.** The router lets such a route through, and only a reset
-  helps then. The Python driver refuses it, see [above](#streams-that-part-and-meet-again). Other software has to do the same.
+- **Two outputs that meet again behind different delays can hang.** The router lets such a route through, and only a
+  [reset](../../axi_sgdma/docs/axi_sgdma_1_0.md#reset-by-software) helps then, which software can give. The Python driver refuses it, see [above](#streams-that-part-and-meet-again). Other software has to do the same.
 - **Packets that meet must have the same order on all streams.** With several such pairs in different orders each one
   waits for the partner of the other, until software stops one of the channels.
 - A route cannot use a block twice. Such a packet is dropped with reason 4.

@@ -38,7 +38,8 @@ entity pkt_fir_1_0 is
   );
   port (
     i_clk          : in  std_logic;
-    i_reset        : in  std_logic;  -- synchronous, active high
+    i_reset        : in  std_logic;  -- synchronous, active high: of the packets
+    i_reset_axil   : in  std_logic;  -- the same for the registers and what software has loaded. Always together with i_reset
     i_axil         : in  t_axil_to_slave;
     o_axil         : out t_axil_from_slave;
     i_in           : in  t_stream;
@@ -124,7 +125,7 @@ begin
   ------------------------------------------------------------------------------
   -- Software side
   ------------------------------------------------------------------------------
-  reset_n <= not i_reset;
+  reset_n <= not i_reset_axil;
 
   registers : entity dsp_coproc.pkt_fir_regs_1_0
     port map (
@@ -219,7 +220,7 @@ begin
         end if;
       end if;
 
-      if i_reset = '1' then
+      if i_reset_axil = '1' then
         loading <= '0';
         loaded  <= (others => '0');
         refused <= (others => '0');

@@ -133,7 +133,8 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 | Name | Direction | Type | Description |
 | --- | --- | --- | --- |
 | `i_clk` | in | `std_logic` | Clock |
-| `i_reset` | in | `std_logic` | Synchronous reset, active high. All sets have to be loaded again |
+| `i_reset` | in | `std_logic` | Synchronous reset, active high, of the packets. The sets stay loaded |
+| `i_reset_axil` | in | `std_logic` | The same for the registers. All sets have to be loaded again. Only together with `i_reset`, which can also come alone |
 | `i_axil` | in | `t_axil_to_slave` | Registers, AXI4-Lite: from the master |
 | `o_axil` | out | `t_axil_from_slave` | Registers: to the master |
 | `i_in` | in | `t_stream` | Input stream |
@@ -148,7 +149,7 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 - **A shorter filter does not drop fewer results.** The number depends only on `g_num_dsps`.
 - **Only the set of the running packet is protected.** If a set is changed while packets in the queue still need it, they use the new
   one, or fail if it is not complete yet.
-- **One program at a time can load sets.** Two that do it at the same time get errors. After a reset all sets have to be loaded again.
+- **One program at a time can load sets.** Two that do it at the same time get errors. After a reset with `i_reset_axil` all sets have to be loaded again.
 - **The time, sample rate and number of samples in the header** stay those of the input of the route. Software works out those of the
   results, see above.
 - **A packet that is too short looks like one with a wrong set:** one empty word with the error flag. Compare its length before sending it.

@@ -244,7 +244,7 @@ A long packet occupies every block on its route at once. This has three conseque
    route are free, then reserves them together. Each is released when the packet's TLAST leaves it.
 3. **Two outputs that part must not meet again behind different delays.** If one output of the NCO goes
    to the multiplier directly and the other through an FFT, the multiplier waits for the FFT, the direct
-   path fills up, the NCO stops, and the FFT never gets the rest of its frame. Only a reset ends this. Both
+   path fills up, the NCO stops, and the FFT never gets the rest of its frame. Only a [reset](../ip/axi_sgdma/docs/axi_sgdma_1_0.md#reset-by-software) ends this, which software can give. Both
    outputs going straight to the same block is always safe, and so is each going somewhere that never meets
    the other. The Python driver refuses the routes that can hang, before anything is sent. The hardware does not.
    The [router](../ip/pkt_router/docs/pkt_router_1_0.md#streams-that-part-and-meet-again) has the exact rule.
@@ -344,9 +344,9 @@ What exists has been routed for the KR260 part, without the processor, with 300 
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 34,034 (29 %) | 37 | 24 | 225 | 0.05 ns |
-| DMA and router alone, 2 + 1 channels, all with 300 MHz | 4,525 (3.9 %) | 6 | | | 0.28 ns |
-| DMA and router alone, 8 + 8 channels, the most there can be, all with 300 MHz | 24,789 (21 %) | 32 | | | 0.08 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 34,135 (29 %) | 37 | 24 | 225 | 0.09 ns |
+| DMA and router alone, 2 + 1 channels, all with 350 MHz | 4,574 (3.9 %) | 6 | | | 0.15 ns |
+| DMA and router alone, 8 + 8 channels, the most there can be, all with 350 MHz | 25,281 (22 %) | 32 | | | 0.02 ns |
 
 Vivado stops improving a design once it meets the timing, so the slack goes up and down by some tenths
 of a nanosecond from one version to the next. The tightest paths are in the FIR, from the delay lines to the DSPs and to the next delay line.
@@ -356,7 +356,7 @@ The blocks of the complete coprocessor:
 
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
-| DMA | 3,637 | 6 | | |
+| DMA | 3,735 | 6 | | |
 | Router, with all blocks connected | 5,088 | | | |
 | Coefficient memory | 895 | | 4 | 2 |
 | Complex multiplier, each of the two | 1,244 | | | 6 |

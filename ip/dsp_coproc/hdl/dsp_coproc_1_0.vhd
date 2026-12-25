@@ -169,10 +169,17 @@ architecture rtl of dsp_coproc_1_0 is
   -- this block on its own routes them and checks their timing.
   signal reset               : std_logic;
   signal reset_flow          : std_logic;
-  -- Each block has a register of its own for it, a clock later. No packet and no register access can come so early.
+  -- What can hang is in reset also when software resets the blocks: the packets in the router and in each block. All that
+  -- has to do with registers and coefficients is not. Each block has registers of its own for both, a clock later. No
+  -- packet and no register access can come so early.
+  signal reset_blocks        : std_logic;  -- by software
+  signal reset_router        : std_logic := '1';
   signal reset_block         : std_logic_vector(c_block_coeff_memory to c_num_blocks-1) := (others => '1');
+  signal reset_axil          : std_logic_vector(0 to 1) := (others => '1');  -- as axil_to_blocks
   attribute keep             : string;
-  attribute keep of reset_block : signal is "true";  -- or synthesis makes one register of them
+  attribute keep of reset_router : signal is "true";  -- or synthesis makes one register of them
+  attribute keep of reset_block  : signal is "true";
+  attribute keep of reset_axil   : signal is "true";
 
   signal axil_in             : t_axil_to_slave;
   signal axil_out            : t_axil_from_slave;
@@ -211,7 +218,9 @@ begin
   process (i_clk_flow)
   begin
     if rising_edge(i_clk_flow) then
-      reset_block <= (others => reset_flow);
+      reset_router <= reset_flow or reset_blocks;
+      reset_block  <= (others => reset_flow or reset_blocks);
+      reset_axil   <= (others => reset_flow);
     end if;
   end process;
 
@@ -283,6 +292,7 @@ begin
       i_reset         => reset,
       i_clk_flow      => i_clk_flow,
       i_reset_flow    => reset_flow,
+      o_reset_blocks  => reset_blocks,
       i_axil          => axil_to_parts(0),
       o_axil          => axil_from_parts(0),
       o_irq           => o_irq,
@@ -321,7 +331,7 @@ begin
     generic map (g_num_packets => g_num_from_software, g_blocks => c_blocks)
     port map (
       i_clk               => i_clk_flow,
-      i_reset             => reset_flow,
+      i_reset             => reset_router,
       i_packets           => packets,
       o_packets_ready     => packets_ready,
       o_to_blocks         => to_blocks,
@@ -339,6 +349,7 @@ begin
     port map (
       i_clk         => i_clk_flow,
       i_reset       => reset_block(c_block_coeff_memory),
+      i_reset_axil  => reset_axil(0),
       i_axil        => axil_to_blocks(0),
       o_axil        => axil_from_blocks(0),
       i_in          => to_blocks(c_to_coeff_memory),
@@ -393,14 +404,15 @@ begin
   fir : entity dsp_coproc.pkt_fir_1_0
     generic map (g_block_id => c_block_fir, g_num_dsps => g_fir_num_dsps)
     port map (
-      i_clk       => i_clk_flow,
-      i_reset     => reset_block(c_block_fir),
-      i_axil      => axil_to_blocks(1),
-      o_axil      => axil_from_blocks(1),
-      i_in        => to_blocks(c_to_fir),
-      o_in_ready  => to_blocks_ready(c_to_fir),
-      o_out       => from_blocks(c_from_fir),
-      i_out_ready => from_blocks_ready(c_from_fir)
+      i_clk        => i_clk_flow,
+      i_reset      => reset_block(c_block_fir),
+      i_reset_axil => reset_axil(1),
+      i_axil       => axil_to_blocks(1),
+      o_axil       => axil_from_blocks(1),
+      i_in         => to_blocks(c_to_fir),
+      o_in_ready   => to_blocks_ready(c_to_fir),
+      o_out        => from_blocks(c_from_fir),
+      i_out_ready  => from_blocks_ready(c_from_fir)
     );
 
   cfar : entity dsp_coproc.pkt_cfar_1_0

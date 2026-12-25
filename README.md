@@ -168,11 +168,11 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 
 | Block | What it is | Tests |
 | --- | --- | --- |
-| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 115, and those of `dsp_coproc_loopback` |
+| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 132, and those of `dsp_coproc_loopback` |
 | [axil_async](ip/axil_async/docs/axil_async_1_0.md) | Takes AXI4-Lite accesses from one clock to another one | 6 |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
-| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 46, and a long one |
+| [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 52, and a long one |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 38 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 11 |

@@ -42,6 +42,7 @@ entity axi_sgdma_mm2s_flow_1_0 is
 
     i_stop         : in  std_logic;             -- stays high until o_idle
     o_idle         : out std_logic;             -- all packets have left, and i_stop has done its work
+    o_halted       : out std_logic;             -- i_stop has got to i_clk_flow, so no more beats go to the stream
 
     o_waiting      : out std_logic;             -- from the router
     o_drop         : out std_logic;             -- one clock for each packet
@@ -50,6 +51,7 @@ entity axi_sgdma_mm2s_flow_1_0 is
     -- With i_clk_flow
     i_clk_flow     : in  std_logic;
     i_reset_flow   : in  std_logic;  -- synchronous, active high
+    i_reset_blocks : in  std_logic;  -- the router is in reset, and what is left of a packet here is gone too. Only with o_halted
 
     o_stream       : out t_stream;
     i_stream_ready : in  std_logic;
@@ -83,6 +85,7 @@ architecture rtl of axi_sgdma_mm2s_flow_1_0 is
   signal valid_flow       : std_logic;
   signal ready_flow       : std_logic;
   signal idle_flow        : std_logic;
+  signal reset_unpack     : std_logic := '1';
   -- Clocks since the last word has left. The router says that it has dropped a packet up to 5 clocks after
   -- it has taken its last word. Up to 8 are possible here, so three more registers have room on the way.
   signal quiet_flow       : unsigned(2 downto 0) := (others => '0');
@@ -117,10 +120,19 @@ begin
   valid_flow <= beat_valid and not stop_flow;
   beat_ready <= ready_flow or stop_flow;
 
+  -- The router takes words also while it is in reset, so what is left in the unpacker would get out without a reset of its
+  -- own. It has one so that this does not depend on the router.
+  process (i_clk_flow)
+  begin
+    if rising_edge(i_clk_flow) then
+      reset_unpack <= i_reset_flow or i_reset_blocks;
+    end if;
+  end process;
+
   unpack : entity dsp_coproc.axi_sgdma_unpack_1_0
     port map (
       i_clk          => i_clk_flow,
-      i_reset        => i_reset_flow,
+      i_reset        => reset_unpack,
       i_beat         => beat_flow(c_beat_width-1 downto 0),
       i_last_unit    => unsigned(beat_flow(c_beat_width+1 downto c_beat_width)),
       i_last         => beat_flow(c_beat_width+2),
@@ -135,7 +147,8 @@ begin
   ------------------------------------------------------------------------------
   -- Stop, and the question whether everything has left
   ------------------------------------------------------------------------------
-  o_idle <= ask and answer and (stop_back xnor i_stop);
+  o_idle   <= ask and answer and (stop_back xnor i_stop);
+  o_halted <= i_stop and stop_back;
 
   process (i_clk)
   begin
@@ -219,5 +232,8 @@ begin
     report "a drop is lost" severity failure;
   assert not (rising_edge(i_clk_flow) and i_drop = '1' and answer_flow = '1' and i_reset_flow = '0')
     report "a drop comes too late for busy" severity failure;
+
+  assert not (rising_edge(i_clk_flow) and i_reset_blocks = '1' and valid_flow = '1' and i_reset_flow = '0')
+    report "the blocks are in reset while a packet goes to them" severity failure;
 
 end architecture;

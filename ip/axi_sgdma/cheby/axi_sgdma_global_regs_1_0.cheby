@@ -43,3 +43,19 @@ memory-map:
       - field:
           name: to_software
           range: 15-8
+  - reg:
+      name: reset
+      description: Ends all packets in the router and the processing blocks, also on a route that hangs
+      comment: |
+        Write 1, then wait until it reads 0. Every channel that was enabled has stopped with error 5 by then. Clear its
+        enable bit before it is started again. Coefficients, the registers of the blocks and the counters keep their values.
+      width: 32
+      access: rw
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: blocks
+          description: Writing 1 starts the reset. Reads 1 until it is over
+          range: 0

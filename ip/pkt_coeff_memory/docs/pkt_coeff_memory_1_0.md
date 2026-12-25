@@ -62,7 +62,8 @@ latency is 19 clocks, 14 of the shell and 5 of the memory.
 | Name | Direction | Type | Description |
 | --- | --- | --- | --- |
 | `i_clk` | in | `std_logic` | Clock |
-| `i_reset` | in | `std_logic` | Synchronous reset, active high. Does not clear the coefficients |
+| `i_reset` | in | `std_logic` | Synchronous reset, active high, of the packets. Does not clear the coefficients |
+| `i_reset_axil` | in | `std_logic` | The same for the registers. Only together with `i_reset`, which can also come alone |
 | `i_axil` | in | `t_axil_to_slave` | Registers, AXI4-Lite: from the master |
 | `o_axil` | out | `t_axil_from_slave` | Registers: to the master |
 | `i_in` | in | `t_stream` | Input stream |

@@ -229,7 +229,7 @@ State of the channel
 | 0 | active | The channel runs, or has not finished stopping |
 | 1 | waiting | Only from software. A packet waits for its blocks, or for its partner |
 | 2 | busy | From software, some of the packets have not left completely yet. To software, there is data<br>that is not in memory yet. To stop without losing data wait until it is 0. |
-| 6:4 | error | Why the channel stopped by itself. 0 no error, 1 bus error on a read, 2 bus error on a write,<br>3 descriptor not allowed, 4 tail outside of the ring. Clear enable to reset it. |
+| 6:4 | error | Why the channel stopped by itself. 0 no error, 1 bus error on a read, 2 bus error on a write,<br>3 descriptor not allowed, 4 tail outside of the ring, 5 reset by software. Clear enable to reset it. |
 
 ### 2.3. ring_base
 

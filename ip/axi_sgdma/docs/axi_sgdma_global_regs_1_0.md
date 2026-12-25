@@ -11,10 +11,11 @@ Registers of the DMA that are not for one channel
 
 | HW address | Type | Name | Description |
 | --- | --- | --- | --- |
-| `0x0` | REG | [id](#21-id) | Always 0x44535044, to check that this is the DMA |
-| `0x4` | REG | [version](#22-version) | Changes when software for the version before no longer works |
-| `0x8` | REG | [channels](#23-channels) | Number of channels |
-| `0xc` | REG | [irq](#24-irq) | Which channels raise the interrupt |
+| `0x00` | REG | [id](#21-id) | Always 0x44535044, to check that this is the DMA |
+| `0x04` | REG | [version](#22-version) | Changes when software for the version before no longer works |
+| `0x08` | REG | [channels](#23-channels) | Number of channels |
+| `0x0c` | REG | [irq](#24-irq) | Which channels raise the interrupt |
+| `0x10` | REG | [reset](#25-reset) | Write 1, then wait until it reads 0. Every channel that was enabled has stopped with error 5 by then. Clear its |
 
 ## 2. Register description
 
@@ -331,3 +332,105 @@ Which channels raise the interrupt
 | --- | --- | --- |
 | 7:0 | from_software |  |
 | 15:8 | to_software |  |
+
+### 2.5. reset
+
+<table>
+<tr><td><b>HW address:</b></td><td><code>0x10</code></td></tr>
+<tr><td><b>Block offset:</b></td><td><code>0x10</code></td></tr>
+<tr><td><b>HDL prefix:</b></td><td><code>reset</code></td></tr>
+<tr><td><b>C prefix:</b></td><td><code>reset</code></td></tr>
+<tr><td><b>Access:</b></td><td><code>read/write</code></td></tr>
+</table>
+
+Write 1, then wait until it reads 0. Every channel that was enabled has stopped with error 5 by then. Clear its  
+enable bit before it is started again. Coefficients, the registers of the blocks and the counters keep their values.
+
+Ends all packets in the router and the processing blocks, also on a route that hangs
+
+<table>
+  <tr>
+    <td><b>31</b></td>
+    <td><b>30</b></td>
+    <td><b>29</b></td>
+    <td><b>28</b></td>
+    <td><b>27</b></td>
+    <td><b>26</b></td>
+    <td><b>25</b></td>
+    <td><b>24</b></td>
+  </tr>
+  <tr>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+  </tr>
+  <tr>
+    <td><b>23</b></td>
+    <td><b>22</b></td>
+    <td><b>21</b></td>
+    <td><b>20</b></td>
+    <td><b>19</b></td>
+    <td><b>18</b></td>
+    <td><b>17</b></td>
+    <td><b>16</b></td>
+  </tr>
+  <tr>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+  </tr>
+  <tr>
+    <td><b>15</b></td>
+    <td><b>14</b></td>
+    <td><b>13</b></td>
+    <td><b>12</b></td>
+    <td><b>11</b></td>
+    <td><b>10</b></td>
+    <td><b>9</b></td>
+    <td><b>8</b></td>
+  </tr>
+  <tr>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+  </tr>
+  <tr>
+    <td><b>7</b></td>
+    <td><b>6</b></td>
+    <td><b>5</b></td>
+    <td><b>4</b></td>
+    <td><b>3</b></td>
+    <td><b>2</b></td>
+    <td><b>1</b></td>
+    <td><b>0</b></td>
+  </tr>
+  <tr>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>blocks</td>
+  </tr>
+</table>
+
+| Bits | Name | Description |
+| --- | --- | --- |
+| 0 | blocks | Writing 1 starts the reset. Reads 1 until it is over |

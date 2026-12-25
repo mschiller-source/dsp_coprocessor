@@ -38,6 +38,7 @@ entity axi_sgdma_1_0 is
     i_reset             : in  std_logic;  -- synchronous, active high. For both see fifo_async.
     i_clk_flow          : in  std_logic;  -- of all signals from and to the router
     i_reset_flow        : in  std_logic;  -- synchronous, active high
+    o_reset_blocks      : out std_logic;  -- with i_clk_flow: software resets the router and the blocks, see axi_sgdma_reset
 
     i_axil              : in  t_axil_to_slave;
     o_axil              : out t_axil_from_slave;
@@ -126,6 +127,14 @@ architecture rtl of axi_sgdma_1_0 is
   signal written          : std_logic_vector(0 to g_num_to_software-1);
   signal write_error      : std_logic;
 
+  signal reset_start      : std_logic;  -- by software
+  signal reset_bit        : std_logic;
+  signal reset_write      : std_logic;
+  signal reset_busy       : std_logic;
+  signal halt             : std_logic;
+  signal halted           : std_logic_vector(0 to c_num_channels-1);
+  signal stopped          : std_logic_vector(0 to c_num_channels-1);
+
   signal irq_from         : std_logic_vector(7 downto 0) := (others => '0');
   signal irq_to           : std_logic_vector(7 downto 0) := (others => '0');
 
@@ -153,7 +162,7 @@ begin
       areset_n                 => reset_n,
       awvalid                  => to_registers(0).awvalid,
       awready                  => from_registers(0).awready,
-      awaddr                   => to_registers(0).awaddr(3 downto 2),
+      awaddr                   => to_registers(0).awaddr(4 downto 2),
       awprot                   => "000",
       wvalid                   => to_registers(0).wvalid,
       wready                   => from_registers(0).wready,
@@ -164,7 +173,7 @@ begin
       bresp                    => from_registers(0).bresp,
       arvalid                  => to_registers(0).arvalid,
       arready                  => from_registers(0).arready,
-      araddr                   => to_registers(0).araddr(3 downto 2),
+      araddr                   => to_registers(0).araddr(4 downto 2),
       arprot                   => "000",
       rvalid                   => from_registers(0).rvalid,
       rready                   => to_registers(0).rready,
@@ -175,8 +184,12 @@ begin
       channels_from_software_i => std_logic_vector(to_unsigned(g_num_from_software, 8)),
       channels_to_software_i   => std_logic_vector(to_unsigned(g_num_to_software, 8)),
       irq_from_software_i      => irq_from,
-      irq_to_software_i        => irq_to
+      irq_to_software_i        => irq_to,
+      reset_blocks_i           => reset_busy,
+      reset_blocks_o           => reset_bit,
+      reset_wr_o               => reset_write
     );
+  reset_start <= reset_write and reset_bit;
 
   gen_registers : for k in 0 to c_num_channels-1 generate
     signal ring_base   : std_logic_vector(63 downto 0);
@@ -228,6 +241,9 @@ begin
         drop_reason_reason_i        => last_drop,
         unsigned(max_wait_o)        => control(k).max_wait
       );
+    control(k).halt      <= halt;
+    halted(k)            <= status(k).halted;
+    stopped(k)           <= status(k).stopped;
     control(k).ring_base <= unsigned(ring_base(c_address_width-1 downto 5)) & "00000";
 
     process (i_clk)
@@ -269,6 +285,24 @@ begin
   end process;
 
   ------------------------------------------------------------------------------
+  -- Reset by software
+  ------------------------------------------------------------------------------
+  software_reset : entity dsp_coproc.axi_sgdma_reset_1_0
+    generic map (g_num_channels => c_num_channels)
+    port map (
+      i_clk          => i_clk,
+      i_reset        => i_reset,
+      i_start        => reset_start,
+      o_busy         => reset_busy,
+      o_halt         => halt,
+      i_halted       => halted,
+      i_stopped      => stopped,
+      i_clk_flow     => i_clk_flow,
+      i_reset_flow   => i_reset_flow,
+      o_reset_blocks => o_reset_blocks
+    );
+
+  ------------------------------------------------------------------------------
   -- Channels
   ------------------------------------------------------------------------------
   gen_from_software : for k in 0 to g_num_from_software-1 generate
@@ -291,6 +325,7 @@ begin
         i_data            => read_data,
         i_clk_flow        => i_clk_flow,
         i_reset_flow      => i_reset_flow,
+        i_reset_blocks    => o_reset_blocks,
         o_stream          => o_streams(k),
         i_stream_ready    => i_streams_ready(k),
         o_cancel          => o_cancel(k),
@@ -320,6 +355,7 @@ begin
         i_write_error     => write_error,
         i_clk_flow        => i_clk_flow,
         i_reset_flow      => i_reset_flow,
+        i_reset_blocks    => o_reset_blocks,
         i_stream          => i_streams(k),
         o_stream_ready    => o_streams_ready(k)
       );

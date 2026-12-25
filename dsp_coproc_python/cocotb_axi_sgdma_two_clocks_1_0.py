@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """axi_sgdma with a clock of its own for the router: the tests of dsp_coproc_loopback with clocks of any ratio
 
-And tests for what crosses from one clock to the other: a sample in every clock, dropped and stopped packets, resets.
+And tests for what crosses from one clock to the other: a sample in every clock, dropped and stopped packets, and resets, those
+of the hardware and the one that software can give.
 """
 import cocotb
 from cocotb.task import bridge
@@ -10,11 +11,12 @@ from cocotb.triggers import ClockCycles, FallingEdge
 from vcst.utils import set_top_level
 
 from dsp_coproc_python import cocotb_dsp_coproc_loopback_1_0 as loopback
-from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, queue, sleep, with_clocks
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, queue, refused, sleep, with_clocks
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
-from dsp_coproc_python.sgdma_1_0 import DropReason
+from dsp_coproc_python.registers import axi_sgdma_global_regs_1_0 as global_regs
+from dsp_coproc_python.sgdma_1_0 import ChannelError, DmaError, DropReason
 
 set_top_level("axi_sgdma_two_clocks_1_0", "entity", "dsp_coproc")
 
@@ -458,6 +460,155 @@ async def reset_at_any_time(dut):
         await bench.reset(with_memory=True)
 
 
+def both_ways(bench) -> list:
+    """(from software, to software) for each channel to software, with small buffers"""
+    return [(bench.dma.from_software(k, descriptors=16, buffer_bytes=1024), bench.dma.to_software(k, descriptors=8, buffer_bytes=512))
+            for k in range(bench.dma.num_to_software)]
+
+
+def pass_through(bench, pairs) -> None:
+    """Every channel starts, and packets arrive whole"""
+    for number, (from_software, to_software) in enumerate(pairs):
+        to_software.start()
+        from_software.start()
+        packets = [bench.packet(number, samples=bench.rng.randint(1, 60)) for _ in range(2)]
+        for packet in packets:
+            from_software.send(packet)
+        for packet in packets:
+            check(to_software.receive(timeout=100e-6), packet)
+
+
+async def software_reset_at_any_time(dut):
+    """Software resets the blocks while packets move in both directions. The memory goes on, so no burst may be cut.
+
+    The hardware has all buffers back when a channel is stopped after it. The memory reports any access to them.
+    """
+    bench = await Bench(dut).start(latency=20, stall=0.1)
+    rng = bench.rng
+    slow = max(1, *(period / 5200 for period in bench.periods))  # all times are longer with a very slow clock
+    times = []
+
+    def run():
+        pairs = both_ways(bench)
+        sources = [from_software for from_software, _ in pairs]
+        channels = [channel for pair in pairs for channel in pair]
+        for number in range(40):
+            bench.memory.latency = rng.choice((2, 20, 200))
+            idle = rng.choice((None, None, None, *channels))  # one that does not run
+            for channel in channels:
+                if channel is not idle:
+                    channel.start()
+            for k, from_software in enumerate(sources):
+                if from_software is not idle:
+                    queue(from_software, [bench.packet(k, samples=rng.randint(1, 100)) for _ in range(6)])
+            sleep(rng.choice((1e-9, rng.uniform(1e-9, 100e-9), rng.uniform(1e-9, 3e-6 * slow))))
+            dropped = [channel.dropped for channel in sources]
+            begin = bench.hardware.now()
+            bench.dma.reset(timeout=20e-6 * slow)
+            times.append(bench.hardware.now() - begin)
+            for channel in channels:
+                assert channel.error == (ChannelError.NONE if channel is idle else ChannelError.RESET)
+                assert not channel.status & regs.STATUS_BUSY
+                if channel is not idle:
+                    refused(DmaError, channel.wait_for, lambda: False, 1e-6)
+            for channel, before in zip(sources, dropped):
+                assert 0 <= channel.dropped - before <= 6  # the count goes on. A packet that waits is dropped.
+            for channel in channels:
+                channel.stop(timeout=0)
+                assert channel.head == 0 and channel.error == ChannelError.NONE
+            sleep(rng.choice((1e-9, 2e-6 * slow)))
+            pass_through(bench, pairs)
+            for channel in channels:
+                channel.stop(timeout=10e-6 * slow)
+
+    await bridge(run)()
+    dut._log.info(f"a reset takes {min(times) * 1e9:.0f} to {max(times) * 1e9:.0f} ns with the accesses to its register")
+
+
+async def software_reset_of_a_full_channel(dut):
+    """Nobody takes a packet, so its channel cannot stop. A reset by software ends that."""
+    bench = await Bench(dut).start(latency=20)
+    rng = bench.rng
+
+    def run():
+        pairs = both_ways(bench)
+        for number in range(6):
+            (from_software, to_software), *others = pairs[::rng.choice((1, -1))]
+            to = pairs.index((from_software, to_software))
+            running = number % 2  # the channel to software has run out of buffers, or does not run at all
+            if running:
+                to_software.start()
+            from_software.start()
+            queue(from_software, [bench.packet(to, samples=200, memory_format=MemoryFormat.SC16) for _ in range(12)])
+            sleep(20e-6)
+            refused(TimeoutError, from_software.stop, timeout=5e-6)
+            refused(DmaError, from_software.start)  # not before it has stopped
+            dropped = from_software.dropped
+            bench.dma.reset(timeout=5e-6)
+            assert from_software.dropped == dropped  # nothing of the packet comes to the router after the reset
+            for channel in (from_software, to_software):
+                channel.stop(timeout=0)
+            pass_through(bench, pairs)
+            for pair in pairs:
+                for channel in pair:
+                    channel.stop(timeout=10e-6)
+
+    await bridge(run)()
+
+
+async def software_reset_meets_others(dut):
+    """The register of the reset. A channel that starts while it runs, and a reset by hardware in the middle of it."""
+    bench = await Bench(dut).start(latency=20, stall=0.1)
+    rng = bench.rng
+    register = global_regs.ADDR_RESET
+
+    await bench.registers.write_dword(register, 0xFFFFFFFE)  # does nothing
+    assert await bench.registers.read_dword(register) == 0
+    await bench.registers.write_dword(register, 1)
+    assert await bench.registers.read_dword(register) == 1
+    await bench.registers.write_dword(register, 1)           # one more changes nothing
+    await ClockCycles(dut.i_clk, 1500)
+    assert await bench.registers.read_dword(register) == 0
+
+    pairs = await bridge(both_ways)(bench)
+    channels = [channel for pair in pairs for channel in pair]
+    stopped = 0
+    for _ in range(40):
+        channel = rng.choice(channels)
+        actions = [bridge(channel.start), lambda: bench.registers.write_dword(register, 1)]
+        rng.shuffle(actions)
+        tasks = [cocotb.start_soon(actions[0]())]
+        await ClockCycles(dut.i_clk, rng.randint(1, 200))
+        tasks.append(cocotb.start_soon(actions[1]()))
+        for task in tasks:
+            await task
+        while await bench.registers.read_dword(register):
+            pass
+        # It has the error, or runs because it came later. It is never one that is enabled and does nothing.
+        stopped += await bridge(lambda: channel.error)() == ChannelError.RESET
+        if await bridge(lambda: channel.error)() == ChannelError.NONE:
+            await bridge(channel.stop)(timeout=10e-6)
+        await bridge(channel.stop)(timeout=0)
+        await bridge(pass_through)(bench, pairs)
+        for channel in channels:
+            await bridge(channel.stop)(timeout=10e-6)
+    assert stopped
+    dut._log.info(f"{stopped} of 40 channels that started close to a reset were stopped by it")
+
+    for _ in range(20):
+        pairs = await bridge(both_ways)(bench)
+        for number, (from_software, to_software) in enumerate(pairs):
+            await bridge(to_software.start)()
+            await bridge(from_software.start)()
+            await bridge(from_software.send)(bench.packet(number, samples=300, memory_format=MemoryFormat.SC16))
+        await bench.registers.write_dword(register, 1)
+        await ClockCycles(dut.i_clk, rng.randint(1, 400))
+        await bench.reset(rng.choice((1, 1, 2, 5)), with_memory=True)
+        assert await bench.registers.read_dword(register) == 0
+        await bridge(pass_through)(bench, await bridge(both_ways)(bench))
+        await bench.reset(with_memory=True)
+
+
 ALL = {
     "registers": (loopback.registers_answer, {}),
     "random_packets_ddr": (loopback.random_packets, dict(latency=70, stall=0.0, packets=60)),
@@ -499,6 +650,9 @@ ALL = {
     "restarts_from_software": (restarted_from_software, {}),
     "resets": (reset_in_the_middle, {}),
     "resets_at_any_time": (reset_at_any_time, {}),
+    "software_resets": (software_reset_at_any_time, {}),
+    "software_resets_while_full": (software_reset_of_a_full_channel, {}),
+    "software_resets_and_others": (software_reset_meets_others, {}),
 }
 for name, (test, settings) in ALL.items():
     parameterize_test(with_clocks, name, test, **settings)
@@ -507,8 +661,12 @@ for ratio, clock_periods in {"flow_slow": (1750, 5200), "flow_fast": (5200, 1750
     for name in ("random_packets_ddr", "random_packets_in_many_parts", "stop_while_sending", "stop_while_receiving",
                  "stop_and_discard", "discard_with_short_max_wait", "many_drops", "drops_behind_a_waiting_packet",
                  "stop_while_waiting", "restarts_to_software", "start_with_discard", "quick_restarts", "quiet_after_max_wait",
-                 "restarts_from_software", "resets", "resets_at_any_time"):
+                 "restarts_from_software", "resets", "resets_at_any_time", "software_resets", "software_resets_while_full",
+                 "software_resets_and_others"):
         parameterize_test(with_clocks, f"{name}_{ratio}", ALL[name][0], clock_periods, **ALL[name][1])
+# The clocks of a reset by software count on only one side, so its order matters most when they are far apart
+for ratio, clock_periods in {"flow_very_slow": (1500, 30000), "flow_very_fast": (30000, 1500)}.items():
+    parameterize_test(with_clocks, f"software_resets_{ratio}", software_reset_at_any_time, clock_periods)
 for sample_format in MemoryFormat:
     parameterize_test(every_clock, f"every_clock_{sample_format.name.lower()}", memory_format=sample_format)
 parameterize_test(every_clock, "every_clock_two_flows", memory_format=MemoryFormat.SC16, flows=2)

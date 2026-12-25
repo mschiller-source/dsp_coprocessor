@@ -74,6 +74,16 @@ value.
 **Each clock has its own reset, and either one resets the whole design.** [sync_reset](../../sync_bits/docs/sync_bits_1_0.md#resets) keeps both sides in reset together for long enough, whichever ends first,
 and lets the side of the registers out last. Until then the design accepts no access to a register, so software has to wait. Both clocks have to run for this.
 
+**Software can reset the router and the blocks** with a [register of the DMA](../../axi_sgdma/docs/axi_sgdma_1_0.md#reset-by-software). That ends all packets, also on a route that
+hangs. Coefficients and registers keep their values, and the memory port goes on.
+
+| Reset | From | What it clears |
+| --- | --- | --- |
+| `reset_mem` | hardware | The DMA and its registers, with `i_clk` |
+| `reset_flow` | hardware | What crosses between the clocks, on the side of `i_clk_flow` |
+| `reset_axil` | hardware | The registers of the blocks, and which sets of the FIR are loaded |
+| `reset_router`, `reset_block` | hardware and software | The packets: the router, and the state and FIFOs of each block |
+
 **One MMCM can make both clocks:** from 100 MHz, times 10.5 to a VCO of 1050 MHz, then divided by 3.5 to 300 MHz and by 3 to 350 MHz. Only output 0 can divide by 3.5. The VCO
 has to be between 800 and 1600 MHz in this speed grade.
 
@@ -97,7 +107,8 @@ Both stay the same when a DMA channel or a block is added.
 
 1. Write its core and put a [pkt_shell](../../pkt_shell/docs/pkt_shell_1_0.md) around it.
 2. Give it the next block number, and its router ports in `f_blocks`. It gets `i_clk_flow` and its own bit of `reset_block`.
-3. If it has registers, give it a window of `decoder_flow`, the decoder behind the `axil_async`.
+3. If it has registers, give it a window of `decoder_flow`, the decoder behind the `axil_async`. They need a bit of `reset_axil`: an access must get its
+   answer also while software resets the block.
 4. Add it to `blocks_1_0.py`, and its arithmetic to `model_1_0.py`.
 
 ## Generics
@@ -130,10 +141,9 @@ Both stay the same when a DMA channel or a block is added.
 ## Known issues
 
 - **It has not run on a board yet**, only in simulation.
-- **Software cannot reset it.** If a route hangs, see [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#known-issues), only `i_reset`
-  helps. The board design has to give software a way to set it.
-- **Reset only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
-- **After a reset load all coefficients again.** The memories keep their content, but a write can be repeated just before the reset gets to them.
+- **The reset by software ends the packets of all routes,** not only of the one that hangs.
+- **Set `i_reset` only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
+- **After a reset by hardware load all coefficients again.** The memories keep their content, but a write can be repeated just before the reset gets to them.
 - **`i_reset_flow` alone takes some clocks to get to `i_clk`.** An access to a register that begins within 10 clocks after it can stay without an answer. `i_reset` works at once.
 - There is one NCO, one coefficient memory, one FIR, one resampler and one CFAR detector. So only one correlator and one down converter can run at a time. For both at once, `g_num_to_software` has to be at least 2.
 - The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
@@ -142,8 +152,8 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part with 300 and 350 MHz, without the processor block, with 2 channels from software and 1 to software: 34,034 LUTs (29 %),
-52,457 registers (22 %), 37 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.05 ns to spare.
+Routed for the KR260 part with 300 and 350 MHz, without the processor block, with 2 channels from software and 1 to software: 34,135 LUTs (29 %),
+52,391 registers (22 %), 37 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.09 ns to spare.
 The tightest paths are in the FIR, from the delay lines to the DSPs and to the next delay line.
 
 ## Test

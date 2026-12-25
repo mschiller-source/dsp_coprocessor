@@ -53,6 +53,7 @@ entity axi_sgdma_s2mm_1_0 is
 
     i_clk_flow         : in  std_logic;
     i_reset_flow       : in  std_logic;  -- synchronous, active high
+    i_reset_blocks     : in  std_logic;  -- the router and the blocks are in reset, and the channel is halted
     i_stream           : in  t_stream;
     o_stream_ready     : out std_logic
   );
@@ -65,6 +66,7 @@ architecture rtl of axi_sgdma_s2mm_1_0 is
   type t_state is (s_stopped, s_buffer, s_burst, s_requested, s_written, s_status, s_status_written, s_drain);
   signal state         : t_state := s_stopped;
   signal running       : std_logic;
+  signal stopped       : std_logic;
   signal stop          : std_logic;
   signal error         : t_error := c_error_none;
 
@@ -132,12 +134,15 @@ begin
   busy     <= '1' when pack_empty = '0' or info_count /= 0 or fifo_count /= 0 or next_beat_valid = '1'
               or (state /= s_buffer and state /= s_burst) or bytes /= 0 else '0';
   stop     <= '1' when i_control.enable = '0' or error /= c_error_none else '0';
+  stopped  <= '1' when state = s_stopped else '0';
   o_status <= (active    => active,
                busy      => running and busy,
                error     => error,
                head      => head,
                irq_done  => irq_done,
-               irq_error => irq_error);
+               irq_error => irq_error,
+               halted    => pack_stopped,
+               stopped   => stopped);
 
   ring : entity dsp_coproc.axi_sgdma_ring_1_0
     port map (
@@ -182,6 +187,7 @@ begin
       o_burst_valid  => burst_valid,
       i_clk_flow     => i_clk_flow,
       i_reset_flow   => i_reset_flow,
+      i_reset_blocks => i_reset_blocks,
       i_stream       => i_stream,
       o_stream_ready => o_stream_ready
     );
@@ -282,7 +288,7 @@ begin
           if error = c_error_none then  -- else head shows where it stopped, until enable is cleared
             head <= (others => '0');
           end if;
-          if i_control.enable = '1' and error = c_error_none and pack_stopped = '1' then
+          if i_control.enable = '1' and error = c_error_none and pack_stopped = '1' and i_control.halt = '0' then
             state <= s_buffer;
           end if;
           if i_control.enable = '0' then
@@ -398,6 +404,10 @@ begin
           error     <= c_error_write;
           irq_error <= '1';
         end if;
+      end if;
+      if error = c_error_none and i_control.halt = '1' and i_control.enable = '1' then
+        error     <= c_error_reset;
+        irq_error <= '1';
       end if;
 
       if i_reset = '1' then

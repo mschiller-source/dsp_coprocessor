@@ -106,9 +106,11 @@ package pkg_axi_sgdma_1_0 is
   constant c_error_write       : t_error := "010";
   constant c_error_descriptor  : t_error := "011";
   constant c_error_ring        : t_error := "100";
+  constant c_error_reset       : t_error := "101";  -- see axi_sgdma_reset
 
-  -- Settings of a channel from its registers
+  -- Settings of a channel from its registers, and halt from axi_sgdma_reset
   type t_channel_control is record
+    halt      : std_logic;  -- stop with c_error_reset, and do not start
     enable    : std_logic;
     discard   : std_logic;
     ring_base : t_address;
@@ -125,6 +127,8 @@ package pkg_axi_sgdma_1_0 is
     head        : unsigned(15 downto 0);
     irq_done    : std_logic;  -- one clock
     irq_error   : std_logic;  -- one clock
+    halted      : std_logic;  -- no word goes to the router or comes from it
+    stopped     : std_logic;  -- completely
   end record;
   type t_channel_status_array is array (natural range <>) of t_channel_status;
 

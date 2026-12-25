@@ -53,7 +53,7 @@ memory-map:
           name: error
           description: |
             Why the channel stopped by itself. 0 no error, 1 bus error on a read, 2 bus error on a write,
-            3 descriptor not allowed, 4 tail outside of the ring. Clear enable to reset it.
+            3 descriptor not allowed, 4 tail outside of the ring, 5 reset by software. Clear enable to reset it.
           range: 6-4
   - reg:
       name: ring_base

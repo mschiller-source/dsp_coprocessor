@@ -11,7 +11,7 @@ entity axi_sgdma_global_regs_1_0 is
     areset_n             : in    std_logic;
     awvalid              : in    std_logic;
     awready              : out   std_logic;
-    awaddr               : in    std_logic_vector(3 downto 2);
+    awaddr               : in    std_logic_vector(4 downto 2);
     awprot               : in    std_logic_vector(2 downto 0);
     wvalid               : in    std_logic;
     wready               : out   std_logic;
@@ -22,7 +22,7 @@ entity axi_sgdma_global_regs_1_0 is
     bresp                : out   std_logic_vector(1 downto 0);
     arvalid              : in    std_logic;
     arready              : out   std_logic;
-    araddr               : in    std_logic_vector(3 downto 2);
+    araddr               : in    std_logic_vector(4 downto 2);
     arprot               : in    std_logic_vector(2 downto 0);
     rvalid               : out   std_logic;
     rready               : in    std_logic;
@@ -41,27 +41,36 @@ entity axi_sgdma_global_regs_1_0 is
 
     -- REG irq
     irq_from_software_i  : in    std_logic_vector(7 downto 0);
-    irq_to_software_i    : in    std_logic_vector(7 downto 0)
+    irq_to_software_i    : in    std_logic_vector(7 downto 0);
+
+    -- Write 1, then wait until it reads 0. Every channel that was enabled has stopped with error 5 by then. Clear its
+    -- enable bit before it is started again. Coefficients, the registers of the blocks and the counters keep their values.
+    reset_blocks_i       : in    std_logic;
+    reset_blocks_o       : out   std_logic;
+    reset_wr_o           : out   std_logic
   );
 end axi_sgdma_global_regs_1_0;
 
 architecture syn of axi_sgdma_global_regs_1_0 is
   signal wr_req                         : std_logic;
   signal wr_ack                         : std_logic;
-  signal wr_addr                        : std_logic_vector(3 downto 2);
+  signal wr_addr                        : std_logic_vector(4 downto 2);
+  signal wr_data                        : std_logic_vector(31 downto 0);
   signal axi_awset                      : std_logic;
   signal axi_wset                       : std_logic;
   signal axi_wdone                      : std_logic;
   signal rd_req                         : std_logic;
   signal rd_ack                         : std_logic;
-  signal rd_addr                        : std_logic_vector(3 downto 2);
+  signal rd_addr                        : std_logic_vector(4 downto 2);
   signal rd_data                        : std_logic_vector(31 downto 0);
   signal axi_arset                      : std_logic;
   signal axi_rdone                      : std_logic;
+  signal reset_wreq                     : std_logic;
   signal rd_ack_d0                      : std_logic;
   signal rd_dat_d0                      : std_logic_vector(31 downto 0);
   signal wr_req_d0                      : std_logic;
-  signal wr_adr_d0                      : std_logic_vector(3 downto 2);
+  signal wr_adr_d0                      : std_logic_vector(4 downto 2);
+  signal wr_dat_d0                      : std_logic_vector(31 downto 0);
 begin
 
   -- AW, W and B channels
@@ -83,6 +92,7 @@ begin
           wr_req <= axi_wset;
         end if;
         if wvalid = '1' and axi_wset = '0' then
+          wr_data <= wdata;
           axi_wset <= '1';
           wr_req <= axi_awset or awvalid;
         end if;
@@ -136,12 +146,14 @@ begin
         rd_ack <= '0';
         rd_data <= "00000000000000000000000000000000";
         wr_req_d0 <= '0';
-        wr_adr_d0 <= "00";
+        wr_adr_d0 <= "000";
+        wr_dat_d0 <= "00000000000000000000000000000000";
       else
         rd_ack <= rd_ack_d0;
         rd_data <= rd_dat_d0;
         wr_req_d0 <= wr_req;
         wr_adr_d0 <= wr_addr;
+        wr_dat_d0 <= wr_data;
       end if;
     end if;
   end process;
@@ -154,20 +166,29 @@ begin
 
   -- Register irq
 
+  -- Register reset
+  reset_blocks_o <= wr_dat_d0(0);
+  reset_wr_o <= reset_wreq;
+
   -- Process for write requests.
   process (wr_adr_d0, wr_req_d0) begin
-    case wr_adr_d0(3 downto 2) is
-    when "00" =>
+    reset_wreq <= '0';
+    case wr_adr_d0(4 downto 2) is
+    when "000" =>
       -- Reg id
       wr_ack <= wr_req_d0;
-    when "01" =>
+    when "001" =>
       -- Reg version
       wr_ack <= wr_req_d0;
-    when "10" =>
+    when "010" =>
       -- Reg channels
       wr_ack <= wr_req_d0;
-    when "11" =>
+    when "011" =>
       -- Reg irq
+      wr_ack <= wr_req_d0;
+    when "100" =>
+      -- Reg reset
+      reset_wreq <= wr_req_d0;
       wr_ack <= wr_req_d0;
     when others =>
       wr_ack <= wr_req_d0;
@@ -176,30 +197,36 @@ begin
 
   -- Process for read requests.
   process (rd_addr, rd_req, id_i, version_i, channels_from_software_i,
-           channels_to_software_i, irq_from_software_i, irq_to_software_i) begin
+           channels_to_software_i, irq_from_software_i, irq_to_software_i,
+           reset_blocks_i) begin
     -- By default ack read requests
     rd_dat_d0 <= (others => 'X');
-    case rd_addr(3 downto 2) is
-    when "00" =>
+    case rd_addr(4 downto 2) is
+    when "000" =>
       -- Reg id
       rd_ack_d0 <= rd_req;
       rd_dat_d0 <= id_i;
-    when "01" =>
+    when "001" =>
       -- Reg version
       rd_ack_d0 <= rd_req;
       rd_dat_d0 <= version_i;
-    when "10" =>
+    when "010" =>
       -- Reg channels
       rd_ack_d0 <= rd_req;
       rd_dat_d0(7 downto 0) <= channels_from_software_i;
       rd_dat_d0(15 downto 8) <= channels_to_software_i;
       rd_dat_d0(31 downto 16) <= (others => '0');
-    when "11" =>
+    when "011" =>
       -- Reg irq
       rd_ack_d0 <= rd_req;
       rd_dat_d0(7 downto 0) <= irq_from_software_i;
       rd_dat_d0(15 downto 8) <= irq_to_software_i;
       rd_dat_d0(31 downto 16) <= (others => '0');
+    when "100" =>
+      -- Reg reset
+      rd_ack_d0 <= rd_req;
+      rd_dat_d0(0) <= reset_blocks_i;
+      rd_dat_d0(31 downto 1) <= (others => '0');
     when others =>
       rd_ack_d0 <= rd_req;
     end case;
