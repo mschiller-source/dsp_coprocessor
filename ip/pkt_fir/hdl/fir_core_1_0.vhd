@@ -34,6 +34,7 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 library dsp_coproc;
+use dsp_coproc.pkg_pkt_shell_1_0.all;
 
 entity fir_core_1_0 is
   generic (
@@ -113,7 +114,7 @@ architecture rtl of fir_core_1_0 is
 
   constant c_levels       : positive := f_log2(c_columns);                -- of adders, before the accumulator
   constant c_add          : positive := c_rows - 1 + 7 + c_levels;        -- a sum goes to the accumulator
-  constant c_done         : positive := c_add + 2 + 4;                    -- a result has been rounded
+  constant c_done         : positive := c_add + 2 + c_shift_round_latency;  -- a result has been rounded
   signal control          : t_control_array(0 to c_done);
   signal control_now      : t_control;
   signal control_delay    : t_control_array(1 to c_done) := (others => c_control_idle);
@@ -332,7 +333,7 @@ begin
     type t_sums is array (0 to g_num_dsps-1) of signed(47 downto 0);
     signal sum          : t_sums;
     signal node         : t_nodes := (others => (others => (others => '0')));
-    -- In two halves, the upper one a clock later: all bits at once take too long for 400 MHz
+    -- In two halves, the upper one a clock later: all bits at once take too long for 450 MHz
     constant c_low      : positive := c_sum_width/2;
     constant c_high     : positive := c_sum_width - c_low;
     signal low          : unsigned(c_low downto 0) := (others => '0');     -- on top what it takes from the upper half

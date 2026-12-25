@@ -47,8 +47,8 @@ flowchart LR
 | 1 | 63:0 | Step: input samples for each result, times 2^56. At least 2^56, which is the same rate, and up to almost 256 |
 | 2 | 63:0 | Start: position of the first result, in input samples times 2^56, after the first position that is possible |
 
-The step is rounded to 2^-56 samples. For 512 / 341, or any other ratio that is not exact, the error after an hour at 400 MHz is less than
-1/100000 of a sample. `Resampler.after` works out the start of each packet without adding up errors.
+The step is rounded to 2^-56 samples. For 512 / 341, or any other ratio that is not exact, the error after an hour at 450 MHz is less than
+1/80000 of a sample. `Resampler.after` works out the start of each packet without adding up errors.
 
 ## Which results come out
 
@@ -105,7 +105,7 @@ saturate, use an output shift of 1 or 2.
 
 - **The input takes one sample per clock**, for every step, unless the output has to wait.
 - **A result waits for the next one**, or for the end of the packet, because only then it is known whether it is the last one.
-- The latency is 50 clocks from the last sample that a result needs, and the time until the next result.
+- The latency is 53 clocks from the last sample that a result needs, and the time until the next result.
 
 ## Generics
 
@@ -138,7 +138,7 @@ saturate, use an output shift of 1 or 2.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,083 LUTs, 6,165 registers and 84 DSPs, 2 of them for the gain. 873 of the LUTs are shift registers.
+2,204 LUTs, 6,592 registers and 84 DSPs, 2 of them for the gain. 874 of the LUTs are shift registers.
 
 ## Test
 

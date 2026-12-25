@@ -30,7 +30,7 @@ The same as those of [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md), but 
 
 | Name | Direction | Type | Description |
 | --- | --- | --- | --- |
-| `i_clk` | in | `std_logic` | The one clock of the design, 300 MHz. Both AXI ports use it |
+| `i_clk` | in | `std_logic` | The one clock of the design. Both AXI ports use it |
 | `i_reset` | in | `std_logic` | Synchronous reset, active high. See the known issues |
 | `o_irq` | out | `std_logic` | Interrupt, active high, as long as an enabled event is pending |
 | `s_axil_*` | bus | | Registers, AXI4-Lite slave with 16 bit addresses and 32 bit data |
@@ -43,12 +43,12 @@ The same as those of [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md), but 
 ## Known issues
 
 - It has not run on a board yet, only in simulation.
-- With a clock that is not 300 MHz the driver has to know it: `Sgdma(hardware, clock_hz=250e6)`.
+- With a clock that is not 327.27 MHz the driver has to know it: `Sgdma(hardware, clock_hz=250e6)`.
 - Those of the [DMA](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues) and the [router](../../pkt_router/docs/pkt_router_1_0.md#known-issues).
 
 ## Size
 
-Routed at 300 MHz (`python scripts/build_ooc.py dsp_coproc_loopback_1_0 -c i_clk=300`): 4,525 LUTs and 6 block RAMs with 2 + 1 channels, 24,789 LUTs and 32 block RAMs with 8 + 8.
+Routed at 350 MHz (`python scripts/build_ooc.py dsp_coproc_loopback_1_0 -c i_clk=350`): 4,570 LUTs and 6 block RAMs with 2 + 1 channels, 25,116 LUTs and 32 block RAMs with 8 + 8.
 
 ## Test
 

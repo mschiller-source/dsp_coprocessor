@@ -71,7 +71,7 @@ flowchart LR
 ![Timing of the two outputs](pkt_nco_timing.svg)
 
 - **The two outputs are not in step.** Sample n on one belongs to sample n on the other, but the first output
-  is 21 clocks ahead: 3 clocks of latency, and 24 for the oscillator.
+  is 24 clocks ahead: 4 clocks of latency, and 28 for the oscillator.
 - The block that takes both waits for the later one. The FIFOs in the shell hold the difference, so nothing stalls.
 
 ## Generics
@@ -105,7 +105,7 @@ flowchart LR
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-1,223 LUTs, 1,512 registers, half a block RAM and 5 DSPs, 2 of them for the gain.
+1,284 LUTs, 1,918 registers, half a block RAM and 5 DSPs, 2 of them for the gain.
 
 ## Test
 

@@ -18,7 +18,7 @@ from cocotb.triggers import ClockCycles, Timer
 from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, MemoryFormat, PacketHeader, Tsf, Tsi
 
 CLOCK_NS = 4  # of everything that is tested with one clock
-DMA_CLOCK_PS, FLOW_CLOCK_PS = 3333, 2500  # 300 and 400 MHz, the two clocks the complete design is for
+DMA_CLOCK_PS, FLOW_CLOCK_PS = 3056, 2222  # 327 and 450 MHz, the two clocks the complete design is for
 # Simulated time after which a test fails. Without it a design that never stops, or never answers,
 # would keep the test running for ever. The longest test takes 1.8 ms, but for the long one, which sets its own limit.
 LIMIT_MS = 6

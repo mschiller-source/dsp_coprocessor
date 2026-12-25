@@ -29,7 +29,7 @@ Only the [gain word](../../pkt_shell/docs/pkt_shell_1_0.md#the-gain-word).
 
 ## Timing
 
-One sample per clock, 22 clocks of latency: 14 of the shell, 4 of the multiplier and 4 of the rounding. A sample is taken only when
+One sample per clock, 26 clocks of latency: 17 of the shell, 4 of the multiplier and 5 of the rounding. A sample is taken only when
 both inputs have one.
 
 ## Generics
@@ -61,7 +61,7 @@ both inputs have one.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-1,244 LUTs, 1,727 registers and 6 DSPs. Most of the LUTs are the variable shifts.
+1,308 LUTs, 2,158 registers and 6 DSPs. Most of the LUTs are the variable shifts.
 
 ## Test
 

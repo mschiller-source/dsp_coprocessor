@@ -59,7 +59,7 @@ architecture rtl of cfar_window_1_0 is
   constant c_test          : positive := c_after_leaves + c_cells_latency;
   constant c_before_enters : positive := c_test + c_cells_latency;
   constant c_before_leaves : positive := c_before_enters + c_cells_latency;
-  constant c_change        : positive := c_before_leaves + 2;
+  constant c_change        : positive := c_before_leaves + 3;
   signal valid             : std_logic_vector(0 to c_window_latency);
   signal valid_delay       : std_logic_vector(1 to c_window_latency) := (others => '0');
 
@@ -75,6 +75,12 @@ architecture rtl of cfar_window_1_0 is
   signal before_enters     : t_cell;
   signal before_enters_late : t_cell;          -- in the clock of before_leaves
   signal before_leaves     : t_cell;
+
+  -- A clock later. What comes from a block RAM is too late for a subtraction in the same clock.
+  signal after_plus        : t_cell;
+  signal after_minus       : t_cell;
+  signal before_plus       : t_cell;
+  signal before_minus      : t_cell;
 
   signal guard_before      : unsigned(3 downto 0);
 
@@ -181,8 +187,12 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      change_after  <= f_change(new_cell_late, after_leaves);
-      change_before <= f_change(before_enters_late, before_leaves);
+      after_plus    <= new_cell_late;
+      after_minus   <= after_leaves;
+      before_plus   <= before_enters_late;
+      before_minus  <= before_leaves;
+      change_after  <= f_change(after_plus, after_minus);
+      change_before <= f_change(before_plus, before_minus);
       change_sum    <= f_sum(change_after_late) + f_sum(change_before);
       change_count  <= f_count(change_after_late) + f_count(change_before);
       if valid(c_change) = '1' then

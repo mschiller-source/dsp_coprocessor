@@ -123,7 +123,7 @@ without them, or that was read from a header, counts as a block without a wait. 
 
 ## Size
 
-5,088 LUTs and 4,175 registers for 2 streams from software and the 10 blocks of the routed `dsp_coproc`.
+5,138 LUTs and 4,190 registers for 2 streams from software and the 10 blocks of the routed `dsp_coproc`.
 
 ## Test
 

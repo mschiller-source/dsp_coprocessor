@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 - **Beats of 128 bits cross, not samples.** So a stream has a sample in every clock of `i_clk_flow` as long as the memory keeps up. 128 bits at
-  300 MHz are 4.8 GB/s in each direction, for all channels together. A flow of 400 MSPS needs 1.6 GB/s with samples of 16+16 bits, and 3.2 GB/s with 32+32.
+  327 MHz are 5.2 GB/s in each direction, for all channels together. A flow of 450 MSPS needs 1.8 GB/s with samples of 16+16 bits, and 3.6 GB/s with 32+32.
 - **Stopping** goes back and forth: a channel is stopped only when `i_clk_flow` has answered that it has thrown away all beats and ended the open packet, and it
   starts only when the end of the stop has arrived there too. So no beat of an old packet comes out behind a new one.
 - **`busy` and the count of dropped packets** fit together: `busy` is 0 only when all beats have left, the router is done with them, and what it dropped has been counted.
@@ -137,8 +137,9 @@ The status is written only when all data is in memory. So software that sees "do
 - **No channel holds up another.** A burst is requested only when its channel has room for all of it, or has all of
   its data.
 - **Without buffers** a packet to software waits. Nothing is lost, but the blocks on its route stay occupied.
-- **Rate:** once a packet runs it has one sample in every clock of `i_clk_flow`, in all formats, with 300 and 400 MHz and a memory latency of 280 ns in the
-  simulation. Two flows at once with samples of 16+16 bits do too.
+- **Rate:** once a packet runs it has one sample in every clock of `i_clk_flow`, in all formats, with 327 and 450 MHz and a memory latency of 280 ns in the
+  simulation. Two flows at once with samples of 16+16 bits do too. Between two buffers a channel to software writes no samples for some 200 clocks of
+  `i_clk`, until the memory has answered. So with 32+32 bits the buffers need 16 KiB or more for this rate. The driver takes 64 KiB if it is not told another size.
 
 ## When software gets a buffer
 
@@ -153,7 +154,7 @@ sooner and is not affected. In the test of rare data with 5 us and a memory late
 sent.
 
 - After a reset it is 0. `to_software` in `sgdma_1_0.py` sets it to 1 ms, or to its argument `max_wait`. The driver has to know the frequency of `i_clk`
-  for this, 300 MHz if `Sgdma` is not told another one. `receive_part()` gives each buffer as it comes, and
+  for this, 327.27 MHz if `Sgdma` is not told another one. `receive_part()` gives each buffer as it comes, and
   `receive()` still waits for the whole packet.
 - With `send(..., end=False)` software can send a packet in parts too, as samples come in. Until its end the packet keeps the blocks
   on its route, and packets of other channels to these blocks wait.
@@ -266,7 +267,7 @@ The processor's AXI ports take a part of the clock, so all outputs of `m_axi_*` 
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-3,735 LUTs, 4,702 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
+3,711 LUTs, 4,739 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
 with its registers, some 1,000 LUTs from software or 1,500 to software.
 
 ## Test

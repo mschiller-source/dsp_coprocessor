@@ -45,8 +45,8 @@ A write to the set that a packet is using is refused and counted. The address mo
 
 ## Timing
 
-Its outputs have the timing of [pkt_nco](../../pkt_nco/docs/pkt_nco_1_0.md#timing), but the second one is 3 clocks earlier: the
-latency is 21 clocks, 14 of the shell and 7 of the memory.
+Its outputs have the timing of [pkt_nco](../../pkt_nco/docs/pkt_nco_1_0.md#timing), but the second one is 4 clocks earlier: the
+latency is 24 clocks, 17 of the shell and 7 of the memory.
 
 ## Generics
 
@@ -85,7 +85,7 @@ latency is 21 clocks, 14 of the shell and 7 of the memory.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-895 LUTs, 1,138 registers, 4 UltraRAMs and 2 DSPs, with 4 sets of 8,192.
+963 LUTs, 1,571 registers, 4 UltraRAMs and 2 DSPs, with 4 sets of 8,192.
 
 ## Test
 

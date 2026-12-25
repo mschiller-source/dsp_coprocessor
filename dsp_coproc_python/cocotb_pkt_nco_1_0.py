@@ -204,10 +204,10 @@ async def record_timing(dut):
     header = PacketHeader(hops=[nco_hop(Nco(1))]).to_words()
     header = [word if at != 8 else word & ~0xFF | BLOCK_ID for at, word in enumerate(header)]
     bench.send(StreamPacket(header, zeros(4)))
-    await ClockCycles(dut.i_clk, 47)
-    for wave, block, cuts, title in zip(waves, ("pkt_nco", "pkt_shell"), ([(3, 13), (26, 37)], [(3, 13)]), (
+    await ClockCycles(dut.i_clk, 55)
+    for wave, block, cuts, title in zip(waves, ("pkt_nco", "pkt_shell"), ([(3, 13), (29, 45)], [(3, 13)]), (
             "A packet of 4 samples through the NCO. Both outputs have the same samples, but not at the same time",
-            "The shell around the NCO, a core with a latency of 10 clocks")):
+            "The shell around the NCO, a core with a latency of 11 clocks")):
         wave.finish(block, f"{block}_timing", title, cuts)
 
 

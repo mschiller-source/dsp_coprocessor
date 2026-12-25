@@ -23,8 +23,8 @@ package pkg_cfar_1_0 is
   -- Clocks from an input to its result
   constant c_power_latency        : positive := 6;   -- cfar_power_1_0
   constant c_cells_latency        : positive := 3;   -- cfar_cells_1_0
-  constant c_window_latency       : positive := c_power_latency + 4*c_cells_latency + 3;
-  constant c_power_db_latency     : positive := 6;
+  constant c_window_latency       : positive := c_power_latency + 4*c_cells_latency + 4;
+  constant c_power_db_latency     : positive := 7;
   constant c_threshold_latency    : positive := c_power_db_latency + 3;
   constant c_cordic_phase_latency : positive := 23;
 

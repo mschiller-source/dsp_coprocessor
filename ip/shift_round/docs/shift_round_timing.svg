@@ -50,21 +50,19 @@
 <text x="299.3" y="135" font-size="11" text-anchor="middle">100</text>
 <rect x="315.3" y="122" width="148" height="18" fill="#eef0f3"/>
 <text x="94.3" y="181" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_data</text>
-<rect x="105.3" y="167" width="148" height="18" fill="#eef0f3"/>
-<polygon points="257.3,167 281.3,167 284.3,176 281.3,185 257.3,185 254.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="269.3" y="180" font-size="11" text-anchor="middle">5</text>
-<polygon points="287.3,167 341.3,167 344.3,176 341.3,185 287.3,185 284.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="314.3" y="180" font-size="11" text-anchor="middle">6</text>
-<rect x="345.3" y="167" width="28" height="18" fill="#eef0f3"/>
-<polygon points="377.3,167 401.3,167 404.3,176 401.3,185 377.3,185 374.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="389.3" y="180" font-size="11" text-anchor="middle">100</text>
+<rect x="105.3" y="167" width="178" height="18" fill="#eef0f3"/>
+<polygon points="287.3,167 311.3,167 314.3,176 311.3,185 287.3,185 284.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="299.3" y="180" font-size="11" text-anchor="middle">5</text>
+<polygon points="317.3,167 371.3,167 374.3,176 371.3,185 317.3,185 314.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="344.3" y="180" font-size="11" text-anchor="middle">6</text>
+<rect x="375.3" y="167" width="28" height="18" fill="#eef0f3"/>
 <polygon points="407.3,167 431.3,167 434.3,176 431.3,185 407.3,185 404.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="419.3" y="180" font-size="11" text-anchor="middle">127</text>
-<rect x="435.3" y="167" width="28" height="18" fill="#eef0f3"/>
+<text x="419.3" y="180" font-size="11" text-anchor="middle">100</text>
+<polygon points="437.3,167 461.3,167 464.3,176 461.3,185 437.3,185 434.3,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="449.3" y="180" font-size="11" text-anchor="middle">127</text>
 <text x="94.3" y="211" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_saturated</text>
-<rect x="105.3" y="197" width="148" height="18" fill="#eef0f3"/>
-<polyline points="254.3,215 344.3,215" fill="none" stroke="#1f2933" stroke-width="1.5"/>
-<rect x="345.3" y="197" width="28" height="18" fill="#eef0f3"/>
-<polyline points="374.3,215 404.3,215 404.3,197 434.3,197" fill="none" stroke="#1f2933" stroke-width="1.5"/>
-<rect x="435.3" y="197" width="28" height="18" fill="#eef0f3"/>
+<rect x="105.3" y="197" width="178" height="18" fill="#eef0f3"/>
+<polyline points="284.3,215 374.3,215" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<rect x="375.3" y="197" width="28" height="18" fill="#eef0f3"/>
+<polyline points="404.3,215 434.3,215 434.3,197 464.3,197" fill="none" stroke="#1f2933" stroke-width="1.5"/>
 </svg>

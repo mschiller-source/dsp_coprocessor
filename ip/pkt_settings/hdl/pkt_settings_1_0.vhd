@@ -4,15 +4,16 @@
 -- Unit name:   pkt_settings_1_0
 -- Description: Reads the settings of one block from the packets that go by.
 --
--- Listens to a stream and does not change or delay it. Looks for g_block_id in the list of hops in
--- the header, follows the pointer there, and keeps the g_settings_words words it finds.
+-- Listens to a stream and does not change it. Looks for g_block_id in the list of hops in the header,
+-- follows the pointer there, and keeps the g_settings_words words it finds.
 --
+-- Each word that is taken from the stream is on o_word one clock later, and all other outputs belong to that one.
 -- o_valid is high with the first sample of a packet if the header was good and had the settings of
 -- this block, in the number of words it expects. If it is low there, the block must not process the
 -- packet. It goes low after TLAST, so that a packet without a header is not valid either.
 -- o_settings stays as it is until the settings of the next packet arrive.
 --
--- o_taken(k) is high in the clock in which word k of the settings goes by, for a block that writes into it.
+-- o_taken(k) is high while word k of the settings is on o_word, for a block that writes into it.
 -- It is never high for a word of another block: not for a bad header, and not if the number of words is wrong.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
@@ -40,10 +41,16 @@ entity pkt_settings_1_0 is
     s_axis_tvalid : in  std_logic;
     s_axis_tready : in  std_logic;
 
+    -- The word that has been taken in the clock before
+    o_word        : out std_logic_vector(c_word_width-1 downto 0);
+    o_word_user   : out std_logic_vector(c_tuser_width-1 downto 0);
+    o_word_last   : out std_logic;
+    o_word_valid  : out std_logic;
+
     -- Word 0 of the settings in the lowest bits
     o_settings    : out std_logic_vector(g_settings_words*c_word_width-1 downto 0);
     o_valid       : out std_logic;
-    o_taken       : out std_logic_vector(0 to g_settings_words-1)  -- without a register
+    o_taken       : out std_logic_vector(0 to g_settings_words-1)  -- together with o_word
   );
 end entity;
 
@@ -52,6 +59,14 @@ architecture rtl of pkt_settings_1_0 is
   -- What is worked out from a word of the header is in registers when the next word comes: where the list of
   -- hops ends, the highest place that the settings can start at, and how far away they are.
   type t_part is (s_start, s_common, s_hops, s_settings);
+  signal word         : std_logic_vector(c_word_width-1 downto 0);
+  signal word_user    : std_logic_vector(c_tuser_width-1 downto 0);
+  signal word_last    : std_logic;
+  signal word_valid   : std_logic := '0';
+  -- What the word says if it is a hop, found out on its way into the register. What it is compared with comes from the
+  -- first word of the header, long before.
+  signal hop_is_mine  : std_logic;
+  signal hop_is_good  : std_logic;                                 -- the same as f_settings_ok for this number of words
   signal part         : t_part := s_start;                         -- of the header, that the next word belongs to
   signal position     : unsigned(4 downto 0);                      -- of that word, up to the end of the list of hops
   signal last_hop     : unsigned(4 downto 0);                      -- its position
@@ -76,7 +91,27 @@ begin
   end generate;
   o_valid <= '1' when header_ok = '1' and num_captured = g_settings_words else '0';
 
-  header_word <= s_axis_tvalid and s_axis_tready and s_axis_tuser(c_tuser_header);
+  o_word       <= word;
+  o_word_user  <= word_user;
+  o_word_last  <= word_last;
+  o_word_valid <= word_valid;
+
+  process (i_clk)
+    variable hop : t_hop;
+  begin
+    if rising_edge(i_clk) then
+      word        <= s_axis_tdata;
+      word_user   <= s_axis_tuser;
+      word_last   <= s_axis_tlast;
+      word_valid  <= s_axis_tvalid and s_axis_tready and not i_reset;
+      hop         := f_hop(s_axis_tdata);
+      hop_is_mine <= '1' when hop.block_id = g_block_id else '0';
+      hop_is_good <= '1' when hop.settings_words = g_settings_words and hop.settings_start > last_hop
+                     and signed(resize(hop.settings_start, last_start'length)) <= last_start else '0';
+    end if;
+  end process;
+
+  header_word <= word_valid and word_user(c_tuser_header);
   is_setting  <= header_word and found and distance(distance'high) when num_captured < g_settings_words else '0';
   gen_taken : for i in o_taken'range generate
     o_taken(i) <= is_setting and header_ok when num_captured = i else '0';
@@ -97,7 +132,7 @@ begin
 
         case part is
           when s_start =>
-            start      := f_header_start(s_axis_tdata);
+            start      := f_header_start(word);
             version_ok <= '1' when start.magic = c_header_magic and start.version = c_header_version else '0';
             hops_ok    <= '1' when start.num_hops >= 1 and start.num_hops <= c_max_hops
                           and start.entry_hop < start.num_hops else '0';
@@ -115,13 +150,11 @@ begin
             end if;
 
           when s_hops =>
-            hop := f_hop(s_axis_tdata);
-            if hop.block_id = g_block_id then
+            hop := f_hop(word);
+            if hop_is_mine = '1' then
               found    <= '1';
               distance <= signed(resize(hop.settings_start, distance'length)) - signed(resize(position, distance'length)) - 2;
-              -- The same as f_settings_ok for this number of words
-              if found = '1' or hop.settings_words /= g_settings_words or hop.settings_start <= last_hop
-                or signed(resize(hop.settings_start, last_start'length)) > last_start then
+              if found = '1' or hop_is_good = '0' then
                 header_ok <= '0';
               end if;
             end if;
@@ -137,12 +170,12 @@ begin
           distance <= distance - 1;
         end if;
         if is_setting = '1' then
-          settings(num_captured) <= s_axis_tdata;
+          settings(num_captured) <= word;
           num_captured           <= num_captured + 1;
         end if;
       end if;
 
-      if (s_axis_tvalid = '1' and s_axis_tready = '1' and s_axis_tlast = '1') or i_reset = '1' then
+      if (word_valid = '1' and word_last = '1') or i_reset = '1' then
         part         <= s_start;
         check        <= '0';
         header_ok    <= '0';

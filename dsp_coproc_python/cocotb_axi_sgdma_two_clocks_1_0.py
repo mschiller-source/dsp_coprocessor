@@ -35,7 +35,7 @@ async def watch(dut, signal, clocks: list):
 
 async def every_clock(dut, memory_format, flows=1):
     """Once a packet runs, a sample of it moves in every single clock of i_clk_flow, from software and to software"""
-    bench = await Bench(dut).start(latency=84)  # 280 ns
+    bench = await Bench(dut).start(latency=92)  # 280 ns
     count = 30000
     packets = [bench.packet(k, samples=count, memory_format=memory_format) for k in range(flows)]
     sent, taken = ([[] for _ in range(len(signal))] for signal in (dut.o_word_sent, dut.o_word_taken))
@@ -657,7 +657,7 @@ ALL = {
 for name, (test, settings) in ALL.items():
     parameterize_test(with_clocks, name, test, **settings)
 # Those that depend most on the crossings, at the ends of the range, and with the same clock on both sides
-for ratio, clock_periods in {"flow_slow": (1750, 5200), "flow_fast": (5200, 1750), "same_clock": (3000, 3000), "real": (3333, 2500)}.items():
+for ratio, clock_periods in {"flow_slow": (1750, 5200), "flow_fast": (5200, 1750), "same_clock": (3000, 3000), "real": (3056, 2222)}.items():
     for name in ("random_packets_ddr", "random_packets_in_many_parts", "stop_while_sending", "stop_while_receiving",
                  "stop_and_discard", "discard_with_short_max_wait", "many_drops", "drops_behind_a_waiting_packet",
                  "stop_while_waiting", "restarts_to_software", "start_with_discard", "quick_restarts", "quiet_after_max_wait",

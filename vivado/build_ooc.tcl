@@ -42,6 +42,11 @@ foreach source [lsearch -all -inline $sources *.xdc] {
     set_property PROCESSING_ORDER LATE [get_files $source]
 }
 
+# Moves cells of the paths that are still too long, and routes them again
+proc phys_opt_after_route {} {
+    phys_opt_design
+}
+
 step synth_design -top $top -part $part -mode out_of_context -generic $generics
 write_checkpoint -force post_synth.dcp
 
@@ -49,6 +54,10 @@ step opt_design
 step place_design
 step phys_opt_design
 step route_design
+# From one version to the next the slack goes up and down a little. What misses by that little can be repaired here.
+if {[get_property SLACK [get_timing_paths -setup]] < 0} {
+    step phys_opt_after_route
+}
 write_checkpoint -force post_route.dcp
 
 report_utilization -file utilization.rpt

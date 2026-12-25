@@ -109,6 +109,9 @@ begin
   gen_horner : for power in 0 to c_farrow_order-1 generate
     constant c_before   : natural := (c_farrow_order - 1 - power)*c_horner_latency;  -- clocks after the first one
     signal nu_here      : signed(c_nu_width-1 downto 0);
+    -- The filters for I and for Q have the same one. Without this Vivado makes one register of the two and hands it on from
+    -- DSP to DSP, which takes too long if they are not next to each other.
+    attribute keep of nu_here : signal is "true";
     signal factor       : signed(26 downto 0);
     signal nu_register  : signed(c_nu_width-1 downto 0);
     signal product      : signed(44 downto 0);

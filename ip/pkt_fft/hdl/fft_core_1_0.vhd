@@ -45,7 +45,7 @@ entity fft_core_1_0 is
     i_last      : in  std_logic;  -- of the packet
     o_ready     : out std_logic;
 
-    -- 6 more results can come after i_room goes low
+    -- 7 more results can come after i_room goes low
     i_room      : in  std_logic;
     o_sample    : out t_fft_sample;
     o_last      : out std_logic;
@@ -57,7 +57,7 @@ architecture rtl of fft_core_1_0 is
 
   constant c_fifo_log2     : positive := 5;
   constant c_history_log2  : positive := g_max_log2 - 1;
-  constant c_history_latency : positive := 3;
+  constant c_history_latency : positive := 4;
 
   subtype t_index is unsigned(g_max_log2-1 downto 0);
   subtype t_history_address is unsigned(c_history_log2-1 downto 0);

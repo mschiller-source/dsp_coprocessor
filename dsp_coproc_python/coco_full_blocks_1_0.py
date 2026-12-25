@@ -156,7 +156,7 @@ async def every_block_waits(dut, reset):
     With a reset, while all blocks are full: nothing is left of that packet, and the next one is right. After one by hardware
     the coefficients have to be loaded again, and after one by software they are still there.
     """
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
     rng = np.random.default_rng(bench.rng.getrandbits(32))
     count = 4000
 

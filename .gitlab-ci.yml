@@ -7,7 +7,7 @@
 # ghdl_sim      the same with GHDL, started by hand
 # questa_sim    the same with Questa, started by hand
 # nvc_long      the tests that take more than 45 minutes each, which the other jobs leave out, with NVC, started by hand
-# vivado_ooc    synthesis, place and route of the coprocessor at 300 and 400 MHz, out of context. Runs by itself
+# vivado_ooc    synthesis, place and route of the coprocessor at 327 and 450 MHz, out of context. Runs by itself
 #               when a push changes the design or the build, otherwise started by hand
 #
 # .github/workflows/ci.yml has lint, nvc_sim and ghdl_sim for GitHub: keep the two in step.

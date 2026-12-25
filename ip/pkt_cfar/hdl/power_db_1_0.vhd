@@ -98,7 +98,9 @@ begin
     signal e_16     : unsigned(1 downto 0);
     signal e_4      : unsigned(3 downto 0);
     signal e        : unsigned(5 downto 0);
+    signal e_late   : unsigned(5 downto 0);
     signal zero     : std_logic;
+    signal zero_1   : std_logic;
     signal zero_2   : std_logic;
     signal exponent : unsigned(19 downto 0);
     attribute rom_style of exponent : signal is "distributed";
@@ -107,7 +109,6 @@ begin
     empty_4 <= f_empty(f_groups(v_16, 4));
     empty_1 <= f_empty(f_groups(v_4, 1));
     v_1     <= f_move_up(v_4, empty_1, 1);
-    m(n)    <= unsigned(v_1(62 downto 63-c_m_width));
 
     process (i_clk)
       variable empty_16 : unsigned(1 downto 0);
@@ -123,13 +124,17 @@ begin
         -- 3
         v_4      <= f_move_up(v_16, empty_4, 4);
         e_4      <= e_16 & not empty_4;
-        -- 4, with the first clock of the block RAM
+        -- 4
+        m(n)     <= unsigned(v_1(62 downto 63-c_m_width));
         e        <= e_4 & not empty_1;
         zero     <= not v_1(63);
-        -- 5
-        exponent <= c_exponents(to_integer(e));
-        zero_2   <= zero;
+        -- 5, with the first clock of the block RAM
+        e_late   <= e;
+        zero_1   <= zero;
         -- 6
+        exponent <= c_exponents(to_integer(e_late));
+        zero_2   <= zero_1;
+        -- 7
         level(n) <= exponent + unsigned(table_data_2(n));
         if zero_2 = '1' then
           level(n) <= (others => '0');

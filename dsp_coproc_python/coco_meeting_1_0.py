@@ -38,7 +38,7 @@ async def streams_meet(dut, slowly):
 
     Then the least of them fit between two blocks: a block that stops still puts what is on its way into its FIFO.
     """
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
     oscillator, block_length = Nco.tuned(5e6, 125e6), 24
     small = Fft(BUFFERED_SAMPLES.bit_length() - 1)
     large = Fft(7, overlap=64)

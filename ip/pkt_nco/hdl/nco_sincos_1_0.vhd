@@ -79,7 +79,7 @@ architecture rtl of nco_sincos_1_0 is
 
   signal step              : unsigned(c_table_log2-1 downto 0);
   signal fine              : unsigned(c_fine_width-1 downto 0);
-  type t_quadrants is array (1 to c_sincos_latency-2) of unsigned(1 downto 0);
+  type t_quadrants is array (1 to c_sincos_latency-3) of unsigned(1 downto 0);
   signal quadrant          : t_quadrants;
 
   type t_table_pipe is array (1 to 3) of unsigned(c_table_width-1 downto 0);
@@ -109,6 +109,12 @@ architecture rtl of nco_sincos_1_0 is
   signal cosine_sum        : t_sum;
   signal sine_out          : signed(c_coefficient_width-1 downto 0);
   signal cosine_out        : signed(c_coefficient_width-1 downto 0);
+  signal result_i          : signed(c_coefficient_width-1 downto 0);
+  signal result_q          : signed(c_coefficient_width-1 downto 0);
+  -- Without this Vivado takes them into the DSP that comes next, and the sign has to get there in the same clock
+  attribute keep           : string;
+  attribute keep of result_i : signal is "true";
+  attribute keep of result_q : signal is "true";
 
 begin
 
@@ -151,16 +157,18 @@ begin
       sine_sum        <= sine_base_2 + cosine_product;
       cosine_sum      <= cosine_base_2 - sine_product;
 
-      -- 8 and 9: all four quadrants from the first one. A DSP comes before this and another one behind it, so the
-      -- sign needs a clock of its own.
+      -- 8 to 10: all four quadrants from the first one. A DSP comes before this and another one behind it, so the
+      -- sign needs a clock of its own, and the way to the next DSP as well.
       sine_out   <= resize(shift_right(sine_sum, c_d_fraction + 1), c_coefficient_width);
       cosine_out <= resize(shift_right(cosine_sum, c_d_fraction + 1), c_coefficient_width);
       case quadrant(quadrant'high) is
-        when "00"   => o_i <= cosine_out;  o_q <= sine_out;
-        when "01"   => o_i <= -sine_out;   o_q <= cosine_out;
-        when "10"   => o_i <= -cosine_out; o_q <= -sine_out;
-        when others => o_i <= sine_out;    o_q <= -cosine_out;
+        when "00"   => result_i <= cosine_out;  result_q <= sine_out;
+        when "01"   => result_i <= -sine_out;   result_q <= cosine_out;
+        when "10"   => result_i <= -cosine_out; result_q <= -sine_out;
+        when others => result_i <= sine_out;    result_q <= -cosine_out;
       end case;
+      o_i <= result_i;
+      o_q <= result_q;
     end if;
   end process;
 

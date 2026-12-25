@@ -66,13 +66,13 @@ architecture rtl of fft_butterfly_1_0 is
   -- Clocks from the address of a read to its data. The difference of two samples must be in the memory
   -- when it is read again D clocks later: 1 needs D >= 2, more need D >= c_latency + 2 because the write
   -- then has a register too. The memory of D = 1 is a single register, that needs no read.
-  -- The output of an UltraRAM is slow even with its own register, so it gets another one.
+  -- The outputs of a block RAM and of an UltraRAM are slow even with their own registers, so they get another one.
   function f_latency return positive is
   begin
     if g_delay_log2 <= 6 then
       return 1;
     elsif g_delay_log2 <= 10 then
-      return 2;
+      return 3;
     end if;
     return 4;
   end function;

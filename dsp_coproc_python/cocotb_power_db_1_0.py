@@ -15,7 +15,7 @@ from dsp_coproc_python.model_1_0 import power_db
 
 set_top_level("power_db_1_0", "entity", "dsp_coproc")
 
-LATENCY = 6
+LATENCY = 7
 
 
 @cocotb.test()

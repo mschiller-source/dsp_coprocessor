@@ -29,12 +29,13 @@ from dsp_coproc_python.compile_dsp_coproc import SOURCES  # noqa: E402
 PART = "xck26-sfvc784-2LV-c"  # the one on the KR260
 # MHz. In the design with both clocks i_clk is that of the memory, and i_clk_flow that of the router and the blocks.
 # A block with one clock works with that of the blocks, which it calls i_clk.
-DMA_CLOCK, FLOW_CLOCK = 300.0, 400.0
-# What a clock manager adds, in ns. Vivado gives 0.087 at 400 MHz and 0.092 at 300 MHz for one that makes both from
-# 100 MHz. A clock that comes from a port would have none.
+DMA_CLOCK, FLOW_CLOCK = 327.27, 450.0
+# What a clock manager adds, in ns. With this Vivado takes away 0.058 ns of each clock period. With one that makes
+# both clocks from 100 MHz it is less, 0.055 and 0.053 ns. A clock that comes from a port would have none.
 CLOCK_JITTER = 0.092
 RESULTS = ("*.rpt", "*.dcp", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
 STEPS = ("synth_design", "opt_design", "place_design", "phys_opt_design", "route_design")
+REPAIR = "phys_opt_after_route"  # only when the timing is not met after them
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
 # What check_timing may find: these two are about ports, which ooc.xdc constrains in another way
 PORT_CHECKS = ("partial_input_delay", "partial_output_delay")
@@ -173,7 +174,7 @@ def write_junit(top: str, output: Path, checks: dict) -> None:
     suite = ElementTree.Element("testsuite", name=f"vivado {top}")
     # Without checks the first step that did not end is the one that failed, or else the reports after them
     failed = None if checks else next((step for step in STEPS if step not in times), "reports")
-    for step in (*STEPS, "reports"):
+    for step in (*STEPS, *([REPAIR] if REPAIR in times else []), "reports"):
         case = ElementTree.SubElement(suite, "testcase", classname=f"{top}.build", name=step,
                                       time=str(times.get(step, 0)))
         if step == failed:

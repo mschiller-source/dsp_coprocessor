@@ -67,9 +67,12 @@ architecture rtl of fifo_async_1_0 is
 
   signal fetched      : t_number := (others => '0');       -- from the RAM to the output register
   signal fetched_next : t_number := to_unsigned(1, g_depth_log2 + 1);
+  attribute max_fanout : integer;
+  attribute max_fanout of fetched   : signal is 50;         -- these two go to each bit of the RAM
   signal taken_gray   : t_gray;                        -- from the output register
   signal written_out  : t_gray;                        -- as i_clk_out sees it
   signal available    : std_logic := '0';                  -- there is a word in the RAM
+  attribute max_fanout of available : signal is 50;
   signal fetch        : std_logic;
   signal out_valid    : std_logic := '0';
 

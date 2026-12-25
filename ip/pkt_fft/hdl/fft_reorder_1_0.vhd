@@ -40,7 +40,7 @@ entity fft_reorder_1_0 is
     i_num_frames_known : in  std_logic;
     o_frame_read       : out std_logic;  -- one clock for each frame: its memory is free again
 
-    -- Results still come for 5 clocks after i_room goes low
+    -- Results still come for 6 clocks after i_room goes low
     i_room             : in  std_logic;
     o_sample           : out t_fft_sample;
     o_last             : out std_logic   -- of the packet
@@ -51,7 +51,7 @@ architecture rtl of fft_reorder_1_0 is
 
   constant c_words        : positive := g_buffers * 2**g_max_log2;
   constant c_address_bits : positive := g_max_log2 + 3;
-  constant c_read_latency : positive := 4;
+  constant c_read_latency : positive := 6;
 
   subtype t_ram_word is std_logic_vector(2*c_data_width-1 downto 0);
   type t_ram is array (0 to c_words-1) of t_ram_word;
@@ -97,8 +97,11 @@ architecture rtl of fft_reorder_1_0 is
   signal read_address     : t_address;
   signal read_valid       : std_logic_vector(0 to c_read_latency) := (others => '0');
   signal read_last        : std_logic_vector(0 to c_read_latency);
-  type t_read_data is array (1 to c_read_latency) of t_ram_word;
+  type t_read_data is array (1 to c_read_latency-1) of t_ram_word;
   signal read_data        : t_read_data;
+  -- The others go into the UltraRAMs. This one must not: it is on the way from them to the logic.
+  signal read_word        : t_ram_word;
+  attribute keep of read_word : signal is "true";
 
   function f_reverse(index : t_index) return t_index is
     variable result : t_index;
@@ -228,9 +231,10 @@ begin
   begin
     if rising_edge(i_clk) then
       read_data(1) <= ram(to_integer(read_address));
-      for k in 2 to c_read_latency loop
+      for k in read_data'low + 1 to read_data'high loop
         read_data(k) <= read_data(k-1);
       end loop;
+      read_word    <= read_data(read_data'high);
       if write_enable = '1' then
         ram(to_integer(write_address)) := write_data;
       end if;
@@ -238,8 +242,8 @@ begin
   end process;
 
   o_sample.valid <= read_valid(c_read_latency);
-  o_sample.i     <= signed(read_data(c_read_latency)(c_data_width-1 downto 0));
-  o_sample.q     <= signed(read_data(c_read_latency)(2*c_data_width-1 downto c_data_width));
+  o_sample.i     <= signed(read_word(c_data_width-1 downto 0));
+  o_sample.q     <= signed(read_word(2*c_data_width-1 downto c_data_width));
   o_last         <= read_last(c_read_latency);
 
 end architecture;

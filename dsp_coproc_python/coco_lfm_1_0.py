@@ -74,7 +74,7 @@ class CorrelatorBench:
 
 
 async def start(dut) -> Bench:
-    bench = await Bench(dut).start(latency=84)  # 280 ns
+    bench = await Bench(dut).start(latency=92)  # 280 ns
     bench.registers.write_if.log.setLevel("WARNING")  # loading a set takes 16384 writes
     return bench
 

@@ -1,6 +1,6 @@
 # DSP Coprocessor
 
-A coprocessor in VHDL that takes the heavy signal processing of a software defined radio off the processor. It is made for FPGAs with ARM cores that run Linux, first of all the AMD Xilinx KRIA KR260, and processes one complex sample per clock at 400 MHz.
+A coprocessor in VHDL that takes the heavy signal processing of a software defined radio off the processor. It is made for FPGAs with ARM cores that run Linux, first of all the AMD Xilinx KRIA KR260, and processes one complex sample per clock at 450 MHz.
 
 Software decides what happens to the samples, packet by packet:
 
@@ -32,7 +32,7 @@ flowchart LR
 
 ## Status
 
-The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 300 MHz for the DMA and 400 MHz for everything else, and takes about a third of the LUTs. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
+The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 327 MHz for the DMA and 450 MHz for everything else, and takes about a third of the LUTs. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
 
 - [Correlator](docs/requirements.md#9-the-correlator), with a reference of up to 4096 samples, and with the [detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) behind it
 - [Down converter](docs/requirements.md#10-the-down-converter), to any lower sample rate
@@ -119,7 +119,7 @@ python scripts/build_ooc.py pkt_fir_1_0 -g g_block_id=13      # one block, with 
 python scripts/build_ooc.py -c i_clk=250 -c i_clk_flow=250    # with other clocks, in MHz
 ```
 
-This synthesizes, places and routes the design for the KR260 part, out of context: on its own, without pins and without the processor. The DMA gets 300 MHz (`i_clk`) and everything else 400 MHz (`i_clk_flow`), both with the jitter of a real clock generator. It fails if the timing is not met, if a net is not routed, if something crosses from one clock to the other without a synchronizer or a constraint, if a port is used with the wrong clock, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc), and those between the two clocks next to the VHDL of what crosses there, for example [sync_bits_1_0.xdc](ip/sync_bits/hdl/sync_bits_1_0.xdc).
+This synthesizes, places and routes the design for the KR260 part, out of context: on its own, without pins and without the processor. The DMA gets 327.27 MHz (`i_clk`) and everything else 450 MHz (`i_clk_flow`), both with the jitter of a real clock generator. If a path is still too long after routing, Vivado gets one more pass over the routed design to repair it. The build fails if the timing is not met, if a net is not routed, if something crosses from one clock to the other without a synchronizer or a constraint, if a port is used with the wrong clock, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc), and those between the two clocks next to the VHDL of what crosses there, for example [sync_bits_1_0.xdc](ip/sync_bits/hdl/sync_bits_1_0.xdc).
 
 ## Adding a testbench
 

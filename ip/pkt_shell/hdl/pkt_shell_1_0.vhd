@@ -78,7 +78,7 @@ entity pkt_shell_1_0 is
     o_settings_valid  : out std_logic;
     i_settings_ok     : in  std_logic := '1';  -- the core can work with these settings. Read in the first clock of o_settings_valid
     o_active          : out std_logic;         -- from o_start to the last result
-    o_start           : out std_logic;         -- one clock, 5 clocks before the first sample of a packet or more
+    o_start           : out std_logic;         -- one clock, 6 clocks before the first sample of a packet or more
     o_valid           : out std_logic;
     o_last            : out std_logic;
     o_first_i         : out signed(g_first_width-1 downto 0);
@@ -110,7 +110,7 @@ end entity;
 
 architecture rtl of pkt_shell_1_0 is
 
-  type t_state is (s_header, s_settle, s_check, s_start, s_samples, s_finish, s_error);
+  type t_state is (s_header, s_settle, s_settle_2, s_check, s_start, s_samples, s_finish, s_error);
   signal state             : t_state := s_header;
   -- A bit for each state: the ready signals depend on it, and still have a long way to go in this clock
   attribute fsm_encoding   : string;
@@ -126,13 +126,13 @@ architecture rtl of pkt_shell_1_0 is
   end function;
   constant c_result_delay  : positive := f_result_delay;
   -- Results that can still come when no more samples are let in, and a few clocks to notice
-  constant c_margin        : positive := c_shift_round_latency + g_core_latency + c_result_delay + 6;
+  constant c_margin        : positive := c_shift_round_latency + g_core_latency + c_result_delay + 8;
   -- An output that is only a copy of the input has nothing on its way. Its FIFO holds the samples
   -- that leave before their results on the other output do.
   function f_margin_1 return positive is
   begin
     if g_two_outputs then
-      return 6;
+      return 9;
     end if;
     return c_margin;
   end function;
@@ -155,17 +155,21 @@ architecture rtl of pkt_shell_1_0 is
   signal done_2            : std_logic := '0';
   signal take_sample       : std_logic;
   signal core_ready        : std_logic;
+  signal ready_here        : std_logic := '0';  -- i_ready a clock later, so that the FIFO of the core can be far away
 
   signal settings          : std_logic_vector(g_settings_words*c_word_width-1 downto 0);
   signal settings_valid    : std_logic;
   signal settings_taken    : std_logic_vector(0 to g_settings_words-1);
+  -- The word that was taken from the first input in the clock before. The header goes on from here.
+  signal passing           : t_stream;
+  signal passing_header    : std_logic := '0';
   type t_gains  is array (0 to 1) of t_gain;  -- of I and of Q
   type t_shifts is array (0 to 1) of signed(4 downto 0);
   type t_factors is array (0 to 1) of signed(17 downto 0);
   signal gain              : t_gains;
   signal gain_ok           : std_logic;
   signal core_ok           : std_logic;
-  signal settings_ok       : std_logic;  -- both, two clocks after the settings
+  signal settings_ok       : std_logic;  -- both, and the settings are there. Two clocks after them.
   signal in_shift          : t_shifts;
   signal in_shift_2        : t_shifts;
   signal out_shift         : t_shifts;
@@ -196,12 +200,16 @@ architecture rtl of pkt_shell_1_0 is
   signal result_valid      : std_logic_vector(1 to c_result_delay) := (others => '0');
   signal result_last       : std_logic_vector(1 to c_result_delay);
 
-  signal copy              : t_stream;                -- header words, and samples that are only passed on
-  signal copy_samples      : std_logic;
+  signal copy_next         : t_stream;                -- a header word, with what the block writes into it
+  signal copy              : t_stream;                -- a clock later
+  signal copy_samples      : std_logic;               -- to the first output, which only passes them on
+  signal error_ends        : std_logic;               -- in s_error: the empty word goes out
   signal computed          : t_stream;                -- results, and the end of a packet with an error
-  signal fifo_in           : t_fifo_words;
+  signal fifo_next         : t_fifo_words;
+  signal write_next        : std_logic_vector(1 to 2);
+  signal fifo_in           : t_fifo_words;            -- a clock later, so that no decision has to get to all of the RAM
   signal fifo_out          : t_fifo_words;
-  signal fifo_write        : std_logic_vector(1 to 2);
+  signal fifo_write        : std_logic_vector(1 to 2) := "00";
   signal fifo_valid        : std_logic_vector(1 to 2);
   signal fifo_ready        : std_logic_vector(1 to 2);
   signal not_full          : std_logic_vector(1 to 2) := "11";
@@ -233,6 +241,10 @@ begin
       s_axis_tlast  => in_1.last,
       s_axis_tvalid => in_1.valid,
       s_axis_tready => in_1_take,
+      o_word        => passing.data,
+      o_word_user   => passing.user,
+      o_word_last   => passing.last,
+      o_word_valid  => passing.valid,
       o_settings    => settings,
       o_valid       => settings_valid,
       o_taken       => settings_taken
@@ -240,7 +252,7 @@ begin
   -- While the rest of a refused packet is thrown away nothing needs them any more
   o_settings_valid <= '1' when active = '1' or (settings_valid = '1' and state /= s_error and state /= s_finish) else '0';
   o_settings_taken <= settings_taken;
-  o_settings_word  <= in_1.data;
+  o_settings_word  <= passing.data;
 
   gen_settings : for k in 0 to g_settings_words-1 generate
     o_settings(k) <= settings((k + 1)*c_word_width-1 downto k*c_word_width);
@@ -257,7 +269,7 @@ begin
     if rising_edge(i_clk) then
       gain_ok     <= '1' when f_gain_ok(gain(0)) and f_gain_ok(gain(1)) else '0';
       core_ok     <= i_settings_ok;
-      settings_ok <= gain_ok and core_ok;
+      settings_ok <= gain_ok and core_ok and settings_valid;
       for k in 0 to 1 loop
         in_shift(k)   <= gain(k).in_shift(4 downto 0);
         in_shift_2(k) <= gain(k).in_shift_2(4 downto 0);
@@ -277,7 +289,7 @@ begin
   in_2_free    <= in_2_take or not in_2.valid;
   o_in_1_ready <= in_1_free;
   o_in_2_ready <= in_2_free when g_two_inputs else '0';
-  core_ready   <= i_ready when g_buffered else room;
+  core_ready   <= ready_here when g_buffered else room;
   o_room       <= room;
   take_sample  <= '1' when state = s_samples and core_ready = '1' and in_1.valid = '1' and in_2_valid = '1' else '0';
   sample_last  <= in_1.last or in_2.last when g_two_inputs else in_1.last;
@@ -285,6 +297,7 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
+      ready_here <= i_ready;
       if in_1_free = '1' then
         in_1 <= i_in_1;
       end if;
@@ -353,11 +366,14 @@ begin
           end if;
 
         when s_settle =>
-          -- The settings were there in the clock before, settings_ok will be in the next one
+          -- The settings are there now, settings_ok is two clocks later
+          state <= s_settle_2;
+
+        when s_settle_2 =>
           state <= s_check;
 
         when s_check =>
-          if settings_valid = '1' and settings_ok = '1' then
+          if settings_ok = '1' then
             o_start <= '1';
             active  <= '1';
             state   <= s_start;
@@ -366,7 +382,7 @@ begin
           end if;
 
         when s_start =>
-          -- The cores get o_start 5 clocks before the first sample
+          -- The cores get o_start 6 clocks before the first sample
           state <= s_samples;
 
         when s_samples =>
@@ -386,7 +402,7 @@ begin
           end if;
 
         when s_error =>
-          if room = '1' then
+          if error_ends = '1' then
             result_done <= '1';
             state       <= s_finish;
           end if;
@@ -500,27 +516,26 @@ begin
   -- Outputs
   ------------------------------------------------------------------------------
   copy_samples <= take_sample when g_two_outputs else '0';
+  -- The last word of the header can still be on its way when the second packet has ended in its header
+  error_ends   <= room and not copy.valid;
 
   process (all)
   begin
-    copy       <= in_1;
-    copy.valid <= '0';
-    if state = s_header then
-      copy.valid <= in_1.valid and in_1_take;
-      for k in settings_taken'range loop
-        if settings_taken(k) = '1' then
-          copy.data <= (in_1.data and not i_write_mask(k)) or (i_write_data(k) and i_write_mask(k));
-        end if;
-      end loop;
-      if in_1.last = '1' then
-        copy.user(c_tuser_error) <= '1';
+    copy_next       <= passing;
+    copy_next.valid <= passing_header;
+    for k in settings_taken'range loop
+      if settings_taken(k) = '1' then
+        copy_next.data <= (passing.data and not i_write_mask(k)) or (i_write_data(k) and i_write_mask(k));
       end if;
+    end loop;
+    if passing.last = '1' then
+      copy_next.user(c_tuser_error) <= '1';
     end if;
 
     computed       <= c_stream_idle;
     computed.user(c_tuser_header) <= '1' when g_word_results else '0';
     if state = s_error then
-      computed.valid               <= room;
+      computed.valid               <= error_ends;
       computed.last                <= '1';
       computed.user(c_tuser_error) <= '1';
     else
@@ -537,16 +552,37 @@ begin
   process (all)
     variable both : std_logic;
   begin
-    -- The header, and the end after an error, go to both outputs
+    -- The header, and the end after an error, go to both outputs. Nothing else comes at the same time as a header word:
+    -- the state has to change some times before the first sample, and s_error waits for the last header word.
     both          := '1' when state = s_error else '0';
-    fifo_in(2)    <= f_to_slv(copy) when copy.valid = '1' else f_to_slv(computed);
-    fifo_write(2) <= copy.valid or computed.valid when g_two_outputs else '0';
+    fifo_next(2)  <= f_to_slv(copy) when copy.valid = '1' else f_to_slv(computed);
+    write_next(2) <= copy.valid or computed.valid when g_two_outputs else '0';
     if g_two_outputs then
-      fifo_in(1)    <= f_to_slv(computed) when both = '1' else f_to_slv(copy);
-      fifo_write(1) <= copy.valid or copy_samples or (computed.valid and both);
+      fifo_next(1)  <= f_to_slv(in_1);
+      if copy.valid = '1' then
+        fifo_next(1) <= f_to_slv(copy);
+      elsif both = '1' then
+        fifo_next(1) <= f_to_slv(computed);
+      end if;
+      write_next(1) <= copy.valid or copy_samples or (computed.valid and both);
     else
-      fifo_in(1)    <= f_to_slv(copy) when copy.valid = '1' else f_to_slv(computed);
-      fifo_write(1) <= copy.valid or computed.valid;
+      fifo_next(1)  <= f_to_slv(copy) when copy.valid = '1' else f_to_slv(computed);
+      write_next(1) <= copy.valid or computed.valid;
+    end if;
+  end process;
+
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      passing_header <= '1' when in_1.valid = '1' and in_1_take = '1' and state = s_header else '0';
+      copy           <= copy_next;
+      fifo_in        <= fifo_next;
+      fifo_write     <= write_next;
+      if i_reset = '1' then
+        passing_header <= '0';
+        copy.valid     <= '0';
+        fifo_write     <= "00";
+      end if;
     end if;
   end process;
 
@@ -577,6 +613,8 @@ begin
   begin
     if rising_edge(i_clk) then
       assert (fifo_write and not not_full) = "00" or i_reset = '1' report "no room for a result" severity failure;
+      assert copy.valid = '0' or (computed.valid = '0' and copy_samples = '0') or i_reset = '1'
+        report "a header word and something else at the same time" severity failure;
       -- The first one only happens if the output stops at a bad time, and this one always
       assert g_buffered or i_valid = '0' or i_reset = '1' or since_sample <= g_core_latency
         report "a result comes later than g_core_latency says" severity failure;

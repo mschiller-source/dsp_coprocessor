@@ -117,7 +117,7 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 
 - **The input takes one sample per clock**, for every decimation, unless the output has to wait.
 - **A result waits for the next one**, or for the end of the packet, because only then it is known whether it is the last one.
-  Here y0 is the filter over x2 to x5. It comes out 28 clocks after x7, the end of the next block. With 32 DSPs these are 43 clocks.
+  Here y0 is the filter over x2 to x5. It comes out 32 clocks after x7, the end of the next block. With 32 DSPs these are 47 clocks.
 - x10 is behind the last whole block, and has no effect.
 
 ## Generics
@@ -162,7 +162,7 @@ gives 80 %, and the /1 filter in the plot is a narrower one, with 40 %. The
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size), with 32 DSPs each for I and Q:
-3,367 LUTs, 5,994 registers, 8 block RAMs and 66 DSPs. 1,818 of the LUTs are the memories of the delay lines. The number of sets does not change the block RAM.
+3,557 LUTs, 8,161 registers, 8 block RAMs and 66 DSPs. 1,976 of the LUTs are the memories of the delay lines. The number of sets does not change the block RAM.
 
 ## Test
 

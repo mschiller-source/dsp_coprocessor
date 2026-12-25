@@ -47,17 +47,49 @@ architecture rtl of axi_sgdma_unpack_1_0 is
   constant c_beat_start : natural := 8;
   constant c_beat_end   : natural := 40;
   signal before         : std_logic_vector(31 downto 0) := (others => '0');
-  signal position       : unsigned(5 downto 0) := to_unsigned(c_beat_start, 6);  -- of the next word
-  signal size_format    : t_memory_format := c_memory_sc32;                      -- has the size of the next word
-  signal size           : unsigned(4 downto 0);
+  constant c_most       : positive := 16;       -- the size of a word with 64 bits
+
+  -- Where the next word is, and what depends on it and on its size. It is all worked out with the word before: whether a
+  -- beat is done has to get to all bits of the next one in the same clock.
+  type t_place is record
+    position    : unsigned(5 downto 0);
+    word_end    : unsigned(5 downto 0);
+    -- The beat is done with this word: if it is the last beat, when its last used unit of 32 bits comes before this one
+    -- (less than 32 bits behind the word only fill the packet up to a multiple of 32 bits). If it is another beat,
+    -- when the word after this one, with the same size, is not completely in it.
+    unit_after  : unsigned(2 downto 0);
+    done        : std_logic;
+  end record;
+  type t_size is record
+    size        : unsigned(4 downto 0);
+    less_one    : unsigned(3 downto 0);
+  end record;
+  function f_size(size : natural) return t_size is
+  begin
+    return (size => to_unsigned(size, 5), less_one => to_unsigned(size - 1, 4));
+  end function;
+  function f_place(position : unsigned(5 downto 0); size : t_size) return t_place is
+    variable result : t_place;
+    variable last   : unsigned(5 downto 0);
+  begin
+    result.position  := position;
+    result.word_end  := position + size.size;
+    last             := position + size.less_one;
+    result.unit_after := last(5 downto 3);
+    result.done      := '1' when resize(position, 7) + (size.size & '0') > c_beat_end else '0';
+    return result;
+  end function;
+  constant c_first_place : t_place := f_place(to_unsigned(c_beat_start, 6), f_size(c_most));
+  signal place          : t_place := c_first_place;
+  signal next_size      : t_size := f_size(c_most);  -- of the word after that one
 
   signal in_packet      : std_logic := '0';
   signal in_header      : std_logic := '1';     -- the next word is a header word
-  signal header_left    : unsigned(15 downto 0);  -- header words after this one
+  signal header_left    : unsigned(15 downto 0);  -- header words after this one, and 2 more
+  signal header_ends    : std_logic;              -- there are none
   signal memory_format  : t_memory_format := c_memory_sc16;
 
   signal used_end       : unsigned(5 downto 0);  -- where the used part of the beat ends
-  signal word_end       : unsigned(5 downto 0);
   signal beat_done      : std_logic;
   signal cut            : std_logic;             -- the packet ends in the middle of a word
 
@@ -65,9 +97,15 @@ architecture rtl of axi_sgdma_unpack_1_0 is
   signal advance_1      : std_logic;
   signal valid_1        : std_logic := '0';
   signal part           : std_logic_vector(75 downto 0);
-  signal fine           : unsigned(2 downto 0);  -- where the word starts in it
-  signal wide           : std_logic;             -- 64 bits, fine is 0
-  signal part_format    : t_memory_format;
+  -- The format and where the word starts in the unit, in one number: a choice of 16 fits into one level of logic.
+  -- 18+18 bits can start at each of the 8 positions, 24+24 bits at two of them, and all others only at the first one.
+  constant c_choose_18  : natural := 0;
+  constant c_choose_24  : natural := 8;
+  constant c_choose_16  : natural := 10;
+  constant c_choose_64  : natural := 11;
+  signal choice         : unsigned(3 downto 0);
+  attribute max_fanout  : integer;
+  attribute max_fanout of choice : signal is 100;
   signal header_1       : std_logic;
   signal error_1        : std_logic;
   signal last_1         : std_logic;
@@ -76,27 +114,6 @@ architecture rtl of axi_sgdma_unpack_1_0 is
   signal advance_2      : std_logic;
   signal valid_2        : std_logic := '0';
 
-  -- The beat is done when a word starts behind this position. It could be worked out from the ends of the word and of
-  -- the beat, but that takes two adders in a row.
-  -- The last beat ends the packet if less than 32 bits are left behind the word: they only fill it up to a multiple of
-  -- 32 bits. Another beat ends when the word after this one is not completely in it.
-  type t_limits is array (0 to 31) of signed(6 downto 0);  -- for the format, i_last and i_last_unit
-  function f_limits return t_limits is
-    variable result     : t_limits;
-    variable size       : natural;
-  begin
-    for k in 0 to 3 loop
-      size := f_memory_size(std_logic_vector(to_unsigned(k, 2)));
-      for unit in 0 to 3 loop
-        result(8*k + unit)     := to_signed(c_beat_end - 2*size, 7);
-        result(8*k + 4 + unit) := to_signed(2*c_beat_start + 8*unit - 8 - size, 7);
-      end loop;
-    end loop;
-    return result;
-  end function;
-  constant c_limits     : t_limits := f_limits;
-  signal limit          : signed(6 downto 0);
-
 begin
 
   advance_2      <= not valid_2 or i_stream_ready;
@@ -104,12 +121,9 @@ begin
   o_stream.valid <= valid_2;
   o_idle         <= not in_packet and not valid_1 and not valid_2;
 
-  size      <= to_unsigned(f_memory_size(size_format), 5);
   used_end  <= ('0' & i_last_unit & "000") + to_unsigned(2*c_beat_start, 6);
-  word_end  <= position + size;
-  cut       <= '1' when word_end > used_end else '0';
-  limit     <= c_limits(to_integer(unsigned(size_format) & i_last & i_last_unit));
-  beat_done <= '1' when signed('0' & position) > limit else '0';
+  cut       <= '1' when place.word_end > used_end else '0';
+  beat_done <= '1' when (i_last = '1' and place.unit_after > i_last_unit) or (i_last = '0' and place.done = '1') else '0';
   o_ready   <= advance_1 and beat_done;
 
   process (i_clk)
@@ -117,7 +131,7 @@ begin
     variable start      : t_header_start;
     variable new_header : std_logic;
     variable new_format : t_memory_format;
-    variable word       : t_word;
+    variable words      : t_word_array(0 to 15);  -- for each choice
   begin
     if rising_edge(i_clk) then
       --------------------------------------------------------------------------
@@ -129,16 +143,19 @@ begin
         window(159 downto 0) := i_beat & before;
         part        <= (others => '0');
         for k in 0 to 4 loop
-          if position(5 downto 3) = k then
+          if place.position(5 downto 3) = k then
             part <= window(32*k + 75 downto 32*k);
           end if;
         end loop;
-        fine        <= position(2 downto 0);
-        wide        <= in_header;
-        if memory_format = c_memory_sc32 then
-          wide      <= '1';
+        case memory_format is
+          when c_memory_sc18 => choice <= to_unsigned(c_choose_18, 4) or resize(place.position(2 downto 0), 4);
+          when c_memory_sc24 => choice <= to_unsigned(c_choose_24, 4) or resize(place.position(2 downto 2), 4);
+          when c_memory_sc32 => choice <= to_unsigned(c_choose_64, 4);
+          when others        => choice <= to_unsigned(c_choose_16, 4);
+        end case;
+        if in_header = '1' then
+          choice    <= to_unsigned(c_choose_64, 4);
         end if;
-        part_format <= memory_format;
         header_1    <= in_header;
         error_1     <= cut;
         last_1      <= i_last and beat_done;
@@ -148,29 +165,37 @@ begin
           new_format  := memory_format;
           in_packet   <= '1';
           header_left <= header_left - 1;
+          header_ends <= '1' when header_left = 3 else '0';
+          -- Header words have 64 bits too
+          next_size   <= f_size(c_most);
+          if in_packet = '1' and (in_header = '0' or header_ends = '1' or header_left = 3) then
+            next_size <= f_size(f_memory_size(memory_format));
+          end if;
           if in_packet = '0' then
-            -- A packet starts with a beat
+            -- A packet starts with a beat. The next two words belong to the header too, whatever the first one says: the
+            -- router refuses a header with less than 5 words. So their places do not depend on the beat.
             start       := f_header_start(i_beat(63 downto 0));
             new_format  := start.format_in;
-            header_left <= start.header_words - 2;
-            new_header  := '1' when start.header_words > 1 else '0';
-          elsif header_left = 0 then
+            header_left <= start.header_words;
+            header_ends <= '0';
+            new_header  := '1';
+          elsif header_ends = '1' then
             new_header  := '0';
           end if;
 
-          position <= word_end;
+          place <= f_place(place.word_end, next_size);
           if beat_done = '1' then
-            position <= word_end - 32;
-            before   <= i_beat(127 downto 96);
+            place  <= f_place(place.word_end - 32, next_size);
+            before <= i_beat(127 downto 96);
             if i_last = '1' then
-              position   <= to_unsigned(c_beat_start, 6);
+              place      <= c_first_place;
+              next_size  <= f_size(c_most);
               in_packet  <= '0';
               new_header := '1';
             end if;
           end if;
           in_header     <= new_header;
           memory_format <= new_format;
-          size_format   <= c_memory_sc32 when new_header = '1' else new_format;  -- header words have 64 bits too
 
         elsif i_abort = '1' then
           valid_1   <= in_packet;
@@ -178,8 +203,8 @@ begin
           header_1  <= in_header;
           error_1   <= '1';
           last_1    <= '1';
-          position  <= to_unsigned(c_beat_start, 6);
-          size_format <= c_memory_sc32;
+          place     <= c_first_place;
+          next_size <= f_size(c_most);
           in_packet <= '0';
           in_header <= '1';
         end if;
@@ -190,28 +215,19 @@ begin
       --------------------------------------------------------------------------
       if advance_2 = '1' then
         valid_2 <= valid_1;
-        word    := part(63 downto 0);
-        for k in 1 to 7 loop
-          if fine = k then
-            word(47 downto 0) := part(4*k + 47 downto 4*k);
-          end if;
+        words   := (others => (others => '0'));
+        for k in 0 to 7 loop
+          words(c_choose_18 + k)(31 downto 14) := part(4*k + 17 downto 4*k);
+          words(c_choose_18 + k)(63 downto 46) := part(4*k + 35 downto 4*k + 18);
         end loop;
-        if wide = '1' then
-          o_stream.data <= part(63 downto 0);
-        else
-          o_stream.data <= (others => '0');
-          case part_format is
-            when c_memory_sc18 =>
-              o_stream.data(31 downto 14) <= word(17 downto 0);
-              o_stream.data(63 downto 46) <= word(35 downto 18);
-            when c_memory_sc24 =>
-              o_stream.data(31 downto  8) <= word(23 downto 0);
-              o_stream.data(63 downto 40) <= word(47 downto 24);
-            when others =>
-              o_stream.data(31 downto 16) <= word(15 downto 0);
-              o_stream.data(63 downto 48) <= word(31 downto 16);
-          end case;
-        end if;
+        for k in 0 to 1 loop
+          words(c_choose_24 + k)(31 downto  8) := part(16*k + 23 downto 16*k);
+          words(c_choose_24 + k)(63 downto 40) := part(16*k + 47 downto 16*k + 24);
+        end loop;
+        words(c_choose_16)(31 downto 16) := part(15 downto 0);
+        words(c_choose_16)(63 downto 48) := part(31 downto 16);
+        words(c_choose_64)               := part(63 downto 0);
+        o_stream.data                 <= words(to_integer(choice));
         o_stream.user                 <= (others => '0');
         o_stream.user(c_tuser_header) <= header_1;
         o_stream.user(c_tuser_error)  <= error_1;
@@ -219,8 +235,8 @@ begin
       end if;
 
       if i_reset = '1' then
-        position  <= to_unsigned(c_beat_start, 6);
-        size_format <= c_memory_sc32;
+        place     <= c_first_place;
+        next_size <= f_size(c_most);
         in_packet <= '0';
         in_header <= '1';
         valid_1   <= '0';

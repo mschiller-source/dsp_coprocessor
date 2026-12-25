@@ -51,6 +51,8 @@ architecture rtl of fifo_sync_1_0 is
 
   signal wr_ptr    : unsigned(g_depth_log2-1 downto 0) := (others => '0');
   signal rd_ptr    : unsigned(g_depth_log2-1 downto 0) := (others => '0');
+  attribute max_fanout : integer;
+  attribute max_fanout of rd_ptr : signal is 50;  -- it goes to each bit of a distributed RAM
   signal ram_count : unsigned(g_depth_log2 downto 0)   := (others => '0');
   signal ram_valid : std_logic := '0';  -- ram_count is not 0. In a register, as every bit of o_data waits for it.
   signal count     : unsigned(g_depth_log2 downto 0)   := (others => '0');

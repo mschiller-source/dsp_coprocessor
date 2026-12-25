@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """dsp_coproc: packets from software through the processing blocks and back, bit for bit as in model_1_0
 
-The clocks are those of the real design, 300 and 400 MHz, but for the tests that end with _any_clocks.
+The clocks are those of the real design, 327 and 450 MHz, but for the tests that end with _any_clocks.
 """
 from itertools import pairwise
 
@@ -216,7 +216,7 @@ def read_in_parts(rng, reader, packet) -> None:
 
 async def detections_to_software(dut):
     """The words of the CFAR detector, which are not samples, come to software whole in every memory format"""
-    bench = await Bench(dut).start(latency=84, stall=0.2)
+    bench = await Bench(dut).start(latency=92, stall=0.2)
     rng = bench.rng
 
     def run():
@@ -255,7 +255,7 @@ async def detections_to_software(dut):
 
 async def detections_on_the_way(dut):
     """Software has the detections of a packet that goes on and on soon after they are found"""
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
     rng = np.random.default_rng(bench.rng.getrandbits(32))
     settings = Cfar(Cfar.alpha_for(1e-12, 32), 16)  # the noise alone gives no detection, whatever the seed
     header = PacketHeader(hops=route(cfar_hop(settings), to_software_hop(0)), sample_rate=hz_to_fixed(1e6))
@@ -312,7 +312,7 @@ async def correlator(dut):
 
     Overlap/save with frames of 128 and a reference of 33 samples, so 96 new samples in each frame.
     """
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
     rng = np.random.default_rng(bench.rng.getrandbits(32))
     size, length = 128, 33
     overlap = length - 1
@@ -361,7 +361,7 @@ async def correlator(dut):
 
 async def mixer(dut):
     """The NCO and the multiplier shift a tone to zero, with a phase that goes on from packet to packet"""
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
     rate, frequency = 125e6, 17.3e6
 
     def run():
@@ -392,7 +392,7 @@ async def mixer(dut):
 
 async def signal_generator(dut):
     """The oscillator alone goes to software, while the samples of the packet go nowhere"""
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
 
     def run():
         to_software = bench.dma.to_software(0)
@@ -414,7 +414,7 @@ async def signal_generator(dut):
 
 async def two_ffts_at_once(dut):
     """Both FFT blocks work at the same time, on packets from and to channels of their own"""
-    bench = await Bench(dut).start(latency=84)
+    bench = await Bench(dut).start(latency=92)
 
     def run(channel, block_id):
         rng = np.random.default_rng(bench.rng.getrandbits(32))
@@ -440,7 +440,7 @@ async def two_ffts_at_once(dut):
 
 async def throughput(dut, memory_format):
     """A long packet moves through the blocks with one sample in every clock of i_clk_flow"""
-    bench = await Bench(dut).start(latency=84)  # 280 ns
+    bench = await Bench(dut).start(latency=92)  # 280 ns
     count = 10000
     times = []
 
@@ -452,8 +452,10 @@ async def throughput(dut, memory_format):
                               memory_format=memory_format)
         data, samples = random_samples(bench.rng, count, memory_format)
         result = complex_mult(samples, coeff_memory(samples, coefficients, 50, Gain()), Gain(1))
-        to_software = bench.dma.to_software(0, buffer_bytes=8192)
-        from_software = bench.dma.from_software(0, buffer_bytes=8192)
+        # With 8 KiB for samples of 8 bytes there is not enough time between two buffers, see axi_sgdma_1_0.md
+        buffer_bytes = 16384 if memory_format is MemoryFormat.SC32 else 8192
+        to_software = bench.dma.to_software(0, buffer_bytes=buffer_bytes)
+        from_software = bench.dma.from_software(0, buffer_bytes=buffer_bytes)
         to_software.start()
         from_software.start()
         from_software.send(header.to_bytes() + data)
@@ -517,7 +519,7 @@ async def real_sizes(dut):
     await bridge(run)()
 
 
-parameterize_test(random_correlations, "random_packets_ddr", latency=84, stall=0.0, packets=30)
+parameterize_test(random_correlations, "random_packets_ddr", latency=92, stall=0.0, packets=30)
 parameterize_test(random_correlations, "random_packets_slow_memory", latency=150, stall=0.6, packets=20)
 parameterize_test(two_packets_multiplied, "two_channels_multiplied")
 parameterize_test(both_outputs_to_software, "coefficients_to_software")

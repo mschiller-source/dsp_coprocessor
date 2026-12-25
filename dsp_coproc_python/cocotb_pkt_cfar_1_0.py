@@ -389,8 +389,8 @@ async def record_timing(dut):
     values[6] = 9000
     wanted = StreamPacket(header, cfar(to_stream(values * LSB), Cfar(10.0, 4, 4, 1, 1), Gain()), detections=True)
     bench.send(StreamPacket(header, to_stream(values * LSB)))
-    await ClockCycles(dut.i_clk, 110)
-    wave.finish("pkt_cfar", "pkt_cfar_timing", "4 + 4 averaging cells, 1 + 1 guard cells: x6 of 16 samples is a detection", [(3, 12), (36, 94)])
+    await ClockCycles(dut.i_clk, 118)
+    wave.finish("pkt_cfar", "pkt_cfar_timing", "4 + 4 averaging cells, 1 + 1 guard cells: x6 of 16 samples is a detection", [(3, 12), (37, 101)])
     await bench.expect(wanted)
 
 

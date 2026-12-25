@@ -15,7 +15,7 @@ from dsp_coproc_python.model_1_0 import shift_round
 
 set_top_level("shift_round_1_0", "entity", "dsp_coproc")
 
-LATENCY = 4
+LATENCY = 5
 
 
 def exact(value: int, shift: int, width: int) -> tuple:

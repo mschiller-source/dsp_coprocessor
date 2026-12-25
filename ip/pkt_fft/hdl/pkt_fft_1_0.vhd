@@ -122,7 +122,7 @@ begin
       g_block_id       => g_block_id,
       g_settings_words => 3,
       g_buffered       => true,
-      g_core_latency   => 7
+      g_core_latency   => 9
     )
     port map (
       i_clk            => i_clk,

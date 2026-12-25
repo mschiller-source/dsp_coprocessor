@@ -40,18 +40,22 @@ async def expect(dut, source, words, num_samples, expected, name=""):
     """Send a packet, and check the outputs with every one of its samples. expected None: not valid."""
     source.send_nowait(AxiStreamFrame(words + list(range(num_samples)),
                                       tuser=[HEADER] * len(words) + [0] * num_samples))
-    seen, position, taken = 0, 0, []
+    seen, taken, passed = 0, [], []
     while seen < num_samples:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
-        taken += [(position, k) for k, value in enumerate(str(dut.o_taken.value)) if value == "1"]  # 0 is on the left
-        position += int(dut.s_axis_tvalid.value == 1 and dut.s_axis_tready.value == 1)
-        # After the edge: the beat now on the bus, if it is a sample, has the settings with it
-        if dut.s_axis_tvalid.value == 1 and dut.s_axis_tuser.value.to_unsigned() & HEADER == 0:
+        taken += [(len(passed), k) for k, value in enumerate(str(dut.o_taken.value)) if value == "1"]  # 0 is on the left
+        if dut.o_word_valid.value != 1:
+            continue
+        passed.append(dut.o_word.value.to_unsigned())
+        assert dut.o_word_last.value == (len(passed) == len(words) + num_samples), name
+        # The word that is there now, if it is a sample, has the settings with it
+        if dut.o_word_user.value.to_unsigned() & HEADER == 0:
             assert dut.o_valid.value == (expected is not None), name
             if expected is not None:
                 assert dut.o_settings.value.to_unsigned() == settings_vector(expected), name
-            seen += int(dut.s_axis_tready.value)
+            seen += 1
+    assert passed == words + list(range(num_samples)), f"{name}: o_word"
     first = words.index(expected[0]) if expected else 0
     assert taken == [(first + k, k) for k in range(len(expected or ()))], f"{name}: o_taken for {taken}"
 
@@ -136,21 +140,26 @@ async def record_timing(dut):
     words = PacketHeader(hops=hops).to_words()
     names = dict(enumerate(["start"] + [f"C{k}" for k in range(1, COMMON_WORDS)] + ["H0", "H1", "A0", "B0", "B1", "B2"]))
     names |= {len(words) + k: f"D{k}" for k in range(3)}
-    taken = [0]
-    valid = bit(dut.s_axis_tvalid)
+    valid, word_valid = bit(dut.s_axis_tvalid), bit(dut.o_word_valid)
 
-    def word():
-        if valid() != 1:
-            return None
-        taken[0] += 1  # nothing stalls
-        return names[taken[0] - 1]
+    def word(is_there):
+        count = [0]
+
+        def name():
+            if is_there() != 1:
+                return None
+            count[0] += 1  # nothing stalls
+            return names[count[0] - 1]
+        return name
 
     wave = Timing(dut.i_clk, {
         "s_axis_tvalid": valid,
-        "s_axis_tdata": word,
+        "s_axis_tdata": word(valid),
         "s_axis_tuser(0)": bit(dut.s_axis_tuser, 0, valid),
         "s_axis_tlast": bit(dut.s_axis_tlast, when=valid),
         " ": None,
+        "o_word_valid": word_valid,
+        "o_word": word(word_valid),
         "o_taken": lambda: next((f"bit {k}" for k, value in enumerate(str(dut.o_taken.value)) if value == "1"), None),
         "o_valid": bit(dut.o_valid),
         "o_settings": label(dut.o_settings, lambda value: "B0 to B2", bit(dut.o_valid))})

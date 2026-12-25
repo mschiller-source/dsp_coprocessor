@@ -118,7 +118,7 @@ architecture rtl of cfar_core_1_0 is
   -- What can still come into the FIFO when its count gets to the limit: one for each sample that is in
   -- the pipeline from i_valid to the FIFO, that comes until o_ready is low, and that comes after that,
   -- and the last candidate and the trailer
-  constant c_to_fifo      : positive := 1 + c_window_latency + c_threshold_latency + 2;
+  constant c_to_fifo      : positive := 1 + c_window_latency + c_threshold_latency + 4;
   constant c_margin       : positive := c_to_fifo + 1 + 10 + 2;
   constant c_limit        : integer  := 2**c_fifo_log2 - c_margin;
 

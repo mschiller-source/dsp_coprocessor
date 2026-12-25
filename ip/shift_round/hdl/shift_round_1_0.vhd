@@ -6,7 +6,7 @@
 --                o_data = i_data * 2**(-(g_base_shift + i_shift))
 --              rounded to the nearest, to the even one when it is in the middle, and saturated.
 --              i_shift is -16 to 15 and must not change while there is data in the pipeline.
---              A new number in every clock, 4 clocks of latency.
+--              A new number in every clock, 5 clocks of latency.
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -53,7 +53,16 @@ architecture rtl of shift_round_1_0 is
   signal coarse_rest   : std_logic;  -- a 1 was shifted out
   signal fine          : signed(c_width+c_fraction-1 downto 0);
   signal fine_rest     : std_logic;
+  -- What decides about rounding, and whether the rounded number fits: it does if all bits above the output, with its
+  -- sign, are the same. Rounding up can change that in both directions.
+  constant c_above     : positive := c_width - g_out_width + 2;
+  signal whole         : signed(c_width downto 0);
+  signal round_up      : std_logic;
+  signal above_same    : std_logic;
+  signal above_minus_2 : std_logic;  -- fits only after rounding up
+  signal below_ones    : std_logic;  -- rounding up carries into the bits above
   signal rounded       : signed(c_width downto 0);
+  signal too_large     : std_logic;
 
 begin
 
@@ -62,7 +71,7 @@ begin
   process (i_clk)
     variable padded  : signed(c_width+c_fraction-1 downto 0);
     variable amount  : natural range 0 to 63;
-    variable round_up : std_logic;
+    variable above   : signed(c_above-1 downto 0);
   begin
     if rising_edge(i_clk) then
       if g_variable then
@@ -92,13 +101,22 @@ begin
         end if;
       end loop;
 
-      round_up := fine(c_fraction-1) and (fine(c_fraction) or fine_rest or (or fine(c_fraction-2 downto 0)));
-      rounded  <= resize(fine(fine'high downto c_fraction), c_width + 1) + ('0' & round_up);
+      whole         <= resize(fine(fine'high downto c_fraction), c_width + 1);
+      round_up      <= fine(c_fraction-1) and (fine(c_fraction) or fine_rest or (or fine(c_fraction-2 downto 0)));
+      above         := resize(fine(fine'high downto c_fraction+g_out_width-1), c_above);
+      above_same    <= '1' when above = 0 or above = -1 else '0';
+      above_minus_2 <= '1' when above = -2 else '0';
+      below_ones    <= and fine(c_fraction+g_out_width-2 downto c_fraction);
 
-      o_saturated <= '0';
+      rounded   <= whole + ('0' & round_up);
+      too_large <= not above_same;
+      if round_up = '1' and below_ones = '1' then
+        too_large <= not (above_minus_2 or (above_same and whole(c_width)));
+      end if;
+
+      o_saturated <= too_large;
       o_data      <= rounded(g_out_width-1 downto 0);
-      if rounded(c_width downto g_out_width-1) /= (c_width downto g_out_width-1 => rounded(c_width)) then
-        o_saturated <= '1';
+      if too_large = '1' then
         o_data      <= (others => not rounded(c_width));
         o_data(g_out_width-1) <= rounded(c_width);
       end if;

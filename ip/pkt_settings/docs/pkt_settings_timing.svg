@@ -1,39 +1,39 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="629.5" height="323" viewBox="0 0 629.5 323" font-family="Helvetica, Arial, sans-serif" fill="#1f2933" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="629.5" height="383" viewBox="0 0 629.5 383" font-family="Helvetica, Arial, sans-serif" fill="#1f2933" role="img">
 <!-- Drawn by scripts/generate_timing.py, do not edit. Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
 <title>A header with two blocks. This block is the second one and has 3 settings</title>
-<rect width="629.5" height="323" fill="#ffffff"/>
+<rect width="629.5" height="383" fill="#ffffff"/>
 <text x="12" y="22" font-size="14" font-weight="bold">A header with two blocks. This block is the second one and has 3 settings</text>
 <text x="123.5" y="46" font-size="11" text-anchor="end" fill="#667085">clock</text>
-<line x1="133.5" y1="54" x2="133.5" y2="317" stroke="#e4e7ec"/>
+<line x1="133.5" y1="54" x2="133.5" y2="377" stroke="#e4e7ec"/>
 <text x="148.5" y="46" font-size="11" text-anchor="middle" fill="#667085">0</text>
-<line x1="163.5" y1="54" x2="163.5" y2="317" stroke="#e4e7ec"/>
+<line x1="163.5" y1="54" x2="163.5" y2="377" stroke="#e4e7ec"/>
 <text x="178.5" y="46" font-size="11" text-anchor="middle" fill="#667085">1</text>
-<line x1="193.5" y1="54" x2="193.5" y2="317" stroke="#e4e7ec"/>
+<line x1="193.5" y1="54" x2="193.5" y2="377" stroke="#e4e7ec"/>
 <text x="208.5" y="46" font-size="11" text-anchor="middle" fill="#667085">2</text>
-<line x1="223.5" y1="54" x2="223.5" y2="317" stroke="#e4e7ec"/>
+<line x1="223.5" y1="54" x2="223.5" y2="377" stroke="#e4e7ec"/>
 <text x="238.5" y="46" font-size="11" text-anchor="middle" fill="#667085">3</text>
-<line x1="253.5" y1="54" x2="253.5" y2="317" stroke="#e4e7ec"/>
-<line x1="283.5" y1="54" x2="283.5" y2="317" stroke="#e4e7ec"/>
+<line x1="253.5" y1="54" x2="253.5" y2="377" stroke="#e4e7ec"/>
+<line x1="283.5" y1="54" x2="283.5" y2="377" stroke="#e4e7ec"/>
 <text x="298.5" y="46" font-size="11" text-anchor="middle" fill="#667085">9</text>
-<line x1="313.5" y1="54" x2="313.5" y2="317" stroke="#e4e7ec"/>
+<line x1="313.5" y1="54" x2="313.5" y2="377" stroke="#e4e7ec"/>
 <text x="328.5" y="46" font-size="11" text-anchor="middle" fill="#667085">10</text>
-<line x1="343.5" y1="54" x2="343.5" y2="317" stroke="#e4e7ec"/>
+<line x1="343.5" y1="54" x2="343.5" y2="377" stroke="#e4e7ec"/>
 <text x="358.5" y="46" font-size="11" text-anchor="middle" fill="#667085">11</text>
-<line x1="373.5" y1="54" x2="373.5" y2="317" stroke="#e4e7ec"/>
+<line x1="373.5" y1="54" x2="373.5" y2="377" stroke="#e4e7ec"/>
 <text x="388.5" y="46" font-size="11" text-anchor="middle" fill="#667085">12</text>
-<line x1="403.5" y1="54" x2="403.5" y2="317" stroke="#e4e7ec"/>
+<line x1="403.5" y1="54" x2="403.5" y2="377" stroke="#e4e7ec"/>
 <text x="418.5" y="46" font-size="11" text-anchor="middle" fill="#667085">13</text>
-<line x1="433.5" y1="54" x2="433.5" y2="317" stroke="#e4e7ec"/>
+<line x1="433.5" y1="54" x2="433.5" y2="377" stroke="#e4e7ec"/>
 <text x="448.5" y="46" font-size="11" text-anchor="middle" fill="#667085">14</text>
-<line x1="463.5" y1="54" x2="463.5" y2="317" stroke="#e4e7ec"/>
+<line x1="463.5" y1="54" x2="463.5" y2="377" stroke="#e4e7ec"/>
 <text x="478.5" y="46" font-size="11" text-anchor="middle" fill="#667085">15</text>
-<line x1="493.5" y1="54" x2="493.5" y2="317" stroke="#e4e7ec"/>
+<line x1="493.5" y1="54" x2="493.5" y2="377" stroke="#e4e7ec"/>
 <text x="508.5" y="46" font-size="11" text-anchor="middle" fill="#667085">16</text>
-<line x1="523.5" y1="54" x2="523.5" y2="317" stroke="#e4e7ec"/>
+<line x1="523.5" y1="54" x2="523.5" y2="377" stroke="#e4e7ec"/>
 <text x="538.5" y="46" font-size="11" text-anchor="middle" fill="#667085">17</text>
-<line x1="553.5" y1="54" x2="553.5" y2="317" stroke="#e4e7ec"/>
+<line x1="553.5" y1="54" x2="553.5" y2="377" stroke="#e4e7ec"/>
 <text x="568.5" y="46" font-size="11" text-anchor="middle" fill="#667085">18</text>
-<line x1="583.5" y1="54" x2="583.5" y2="317" stroke="#e4e7ec"/>
+<line x1="583.5" y1="54" x2="583.5" y2="377" stroke="#e4e7ec"/>
 <text x="598.5" y="46" font-size="11" text-anchor="middle" fill="#667085">19</text>
 <text x="123.5" y="76" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_clk</text>
 <polyline points="133.5,80 133.5,62 148.5,62 148.5,80 163.5,80 163.5,80 163.5,62 178.5,62 178.5,80 193.5,80 193.5,80 193.5,62 208.5,62 208.5,80 223.5,80 223.5,80 223.5,62 238.5,62 238.5,80 253.5,80 253.5,80 253.5,62 268.5,62 268.5,80 283.5,80 283.5,80 283.5,62 298.5,62 298.5,80 313.5,80 313.5,80 313.5,62 328.5,62 328.5,80 343.5,80 343.5,80 343.5,62 358.5,62 358.5,80 373.5,80 373.5,80 373.5,62 388.5,62 388.5,80 403.5,80 403.5,80 403.5,62 418.5,62 418.5,80 433.5,80 433.5,80 433.5,62 448.5,62 448.5,80 463.5,80 463.5,80 463.5,62 478.5,62 478.5,80 493.5,80 493.5,80 493.5,62 508.5,62 508.5,80 523.5,80 523.5,80 523.5,62 538.5,62 538.5,80 553.5,80 553.5,80 553.5,62 568.5,62 568.5,80 583.5,80 583.5,80 583.5,62 598.5,62 598.5,80 613.5,80" fill="none" stroke="#1f2933" stroke-width="1.5"/>
@@ -74,24 +74,53 @@
 <rect x="134.5" y="182" width="28" height="18" fill="#eef0f3"/>
 <polyline points="163.5,200 523.5,200 523.5,182 553.5,182" fill="none" stroke="#1f2933" stroke-width="1.5"/>
 <rect x="554.5" y="182" width="58" height="18" fill="#eef0f3"/>
-<text x="123.5" y="241" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_taken</text>
-<rect x="134.5" y="227" width="238" height="18" fill="#eef0f3"/>
-<polygon points="376.5,227 400.5,227 403.5,236 400.5,245 376.5,245 373.5,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="388.5" y="240" font-size="11" text-anchor="middle">bit 0</text>
-<polygon points="406.5,227 430.5,227 433.5,236 430.5,245 406.5,245 403.5,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="418.5" y="240" font-size="11" text-anchor="middle">bit 1</text>
-<polygon points="436.5,227 460.5,227 463.5,236 460.5,245 436.5,245 433.5,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="448.5" y="240" font-size="11" text-anchor="middle">bit 2</text>
-<rect x="464.5" y="227" width="148" height="18" fill="#eef0f3"/>
-<text x="123.5" y="271" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_valid</text>
-<polyline points="133.5,275 463.5,275 463.5,257 553.5,257 553.5,275 613.5,275" fill="none" stroke="#1f2933" stroke-width="1.5"/>
-<text x="123.5" y="301" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_settings</text>
-<rect x="134.5" y="287" width="328" height="18" fill="#eef0f3"/>
-<polygon points="466.5,287 550.5,287 553.5,296 550.5,305 466.5,305 463.5,296" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
-<text x="508.5" y="300" font-size="11" text-anchor="middle">B0 to B2</text>
-<rect x="554.5" y="287" width="58" height="18" fill="#eef0f3"/>
-<rect x="261.5" y="52" width="14" height="265" fill="#ffffff"/>
+<text x="123.5" y="241" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_word_valid</text>
+<polyline points="133.5,245 193.5,245 193.5,227 583.5,227 583.5,245 613.5,245" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="123.5" y="271" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_word</text>
+<rect x="134.5" y="257" width="58" height="18" fill="#eef0f3"/>
+<polygon points="196.5,257 220.5,257 223.5,266 220.5,275 196.5,275 193.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="208.5" y="270" font-size="11" text-anchor="middle">start</text>
+<polygon points="226.5,257 280.5,257 283.5,266 280.5,275 226.5,275 223.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="238.5" y="270" font-size="11" text-anchor="middle">C1</text>
+<polygon points="286.5,257 310.5,257 313.5,266 310.5,275 286.5,275 283.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="298.5" y="270" font-size="11" text-anchor="middle">C7</text>
+<polygon points="316.5,257 340.5,257 343.5,266 340.5,275 316.5,275 313.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="328.5" y="270" font-size="11" text-anchor="middle">H0</text>
+<polygon points="346.5,257 370.5,257 373.5,266 370.5,275 346.5,275 343.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="358.5" y="270" font-size="11" text-anchor="middle">H1</text>
+<polygon points="376.5,257 400.5,257 403.5,266 400.5,275 376.5,275 373.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="388.5" y="270" font-size="11" text-anchor="middle">A0</text>
+<polygon points="406.5,257 430.5,257 433.5,266 430.5,275 406.5,275 403.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="418.5" y="270" font-size="11" text-anchor="middle">B0</text>
+<polygon points="436.5,257 460.5,257 463.5,266 460.5,275 436.5,275 433.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="448.5" y="270" font-size="11" text-anchor="middle">B1</text>
+<polygon points="466.5,257 490.5,257 493.5,266 490.5,275 466.5,275 463.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="478.5" y="270" font-size="11" text-anchor="middle">B2</text>
+<polygon points="496.5,257 520.5,257 523.5,266 520.5,275 496.5,275 493.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="508.5" y="270" font-size="11" text-anchor="middle">D0</text>
+<polygon points="526.5,257 550.5,257 553.5,266 550.5,275 526.5,275 523.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="538.5" y="270" font-size="11" text-anchor="middle">D1</text>
+<polygon points="556.5,257 580.5,257 583.5,266 580.5,275 556.5,275 553.5,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="568.5" y="270" font-size="11" text-anchor="middle">D2</text>
+<rect x="584.5" y="257" width="28" height="18" fill="#eef0f3"/>
+<text x="123.5" y="301" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_taken</text>
+<rect x="134.5" y="287" width="268" height="18" fill="#eef0f3"/>
+<polygon points="406.5,287 430.5,287 433.5,296 430.5,305 406.5,305 403.5,296" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="418.5" y="300" font-size="11" text-anchor="middle">bit 0</text>
+<polygon points="436.5,287 460.5,287 463.5,296 460.5,305 436.5,305 433.5,296" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="448.5" y="300" font-size="11" text-anchor="middle">bit 1</text>
+<polygon points="466.5,287 490.5,287 493.5,296 490.5,305 466.5,305 463.5,296" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="478.5" y="300" font-size="11" text-anchor="middle">bit 2</text>
+<rect x="494.5" y="287" width="118" height="18" fill="#eef0f3"/>
+<text x="123.5" y="331" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_valid</text>
+<polyline points="133.5,335 493.5,335 493.5,317 583.5,317 583.5,335 613.5,335" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="123.5" y="361" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_settings</text>
+<rect x="134.5" y="347" width="358" height="18" fill="#eef0f3"/>
+<polygon points="496.5,347 580.5,347 583.5,356 580.5,365 496.5,365 493.5,356" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="538.5" y="360" font-size="11" text-anchor="middle">B0 to B2</text>
+<rect x="584.5" y="347" width="28" height="18" fill="#eef0f3"/>
+<rect x="261.5" y="52" width="14" height="325" fill="#ffffff"/>
 <text x="268.5" y="46" font-size="11" text-anchor="middle" fill="#667085">...</text>
-<line x1="261.5" y1="52" x2="261.5" y2="317" stroke="#667085" stroke-dasharray="3 3"/>
-<line x1="275.5" y1="52" x2="275.5" y2="317" stroke="#667085" stroke-dasharray="3 3"/>
+<line x1="261.5" y1="52" x2="261.5" y2="377" stroke="#667085" stroke-dasharray="3 3"/>
+<line x1="275.5" y1="52" x2="275.5" y2="377" stroke="#667085" stroke-dasharray="3 3"/>
 </svg>

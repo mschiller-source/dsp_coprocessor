@@ -62,13 +62,13 @@ clocks between the two.
 
 - **Each input has a register** that keeps its word until the shell takes it. Everything is decided behind it, so there is no path from an
   input straight to an output. The first sample, D0, is in this register while the shell checks the settings, and D1 waits outside.
-- **`o_start`** comes at least 5 clocks before the first sample. The settings are stable from then on until `o_active` falls.
+- **`o_start`** comes at least 6 clocks before the first sample. The settings are stable from then on until `o_active` falls.
 - **The core never stops.** It takes a sample whenever `o_valid` is high, and gives each result with `i_valid` at most
   `g_core_latency` clocks later. The shell takes samples only while its FIFO has room for all results on their way.
   A core can also keep a result back until the next one is ready or the packet ends, as the FIR does. That needs no more room.
 - **One `i_last` for each `o_last`.** A core can give fewer results than it gets samples, but always the last one.
-- **Latency of a block:** 14 clocks and that of its core, or 8 with `g_word_results`, where there is no output gain. Here D1 goes in during clock 20 and its result
-  comes out in clock 44. A header word, and a sample that is only copied to the first output, takes 3 clocks.
+- **Latency of a block:** 17 clocks and that of its core, or 10 with `g_word_results`, where there is no output gain. Here D1 goes in during clock 21 and its result
+  comes out in clock 49. A header word takes 6 clocks, and a sample that is only copied to the first output 4.
 - **`g_buffered`** is for a core with memory of its own, like the FFT. It can give more or fewer results than it
   gets samples. It gets samples while `i_ready` is high, and up to 9 more after that. It gives results while `o_room` is
   high, and the last one at most `g_core_latency` clocks after that.
@@ -142,7 +142,7 @@ clocks between the two.
 ## Known issues
 
 - **One packet at a time.** The next packet comes in only when the last result of the one before is in the output FIFO.
-  So between two packets a block is idle for its latency. That is 23 clocks for the NCO, but two
+  So between two packets a block is idle for its latency. That is 27 clocks for the NCO, but two
   frames for the [FFT](../../pkt_fft/docs/pkt_fft_1_0.md#known-issues).
 - The flags come with the last word. The samples before it have left by then.
 - The header of the second input is thrown away. If two packets meet in a block, only the settings in the first

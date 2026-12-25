@@ -53,7 +53,7 @@ architecture rtl of pkt_fir_1_0 is
 
   constant c_max_decimation : positive := 16;
   constant c_first_width    : positive := 26;  -- the sum of two samples has 27 bits
-  constant c_core_latency   : positive := 33;  -- with 256 DSPs. With 32 it is 30.
+  constant c_core_latency   : positive := 34;  -- with 256 DSPs. With 32 it is 31.
 
   -- What this block writes into word 2 of its settings
   constant c_decimation_low  : natural := 16;
@@ -74,6 +74,7 @@ architecture rtl of pkt_fir_1_0 is
   signal coefficient_set   : std_logic_vector(7 downto 0);
   signal coefficient_write : std_logic;
   signal refused           : unsigned(15 downto 0) := (others => '0');
+  signal refuse            : std_logic := '0';          -- counted in the next clock
 
   -- The set that is being loaded, and where its next coefficient goes
   signal loading           : std_logic := '0';
@@ -82,6 +83,7 @@ architecture rtl of pkt_fir_1_0 is
   signal load_shift        : unsigned(3 downto 0);
   signal load_tap          : unsigned(7 downto 0);
   signal load_phase        : unsigned(3 downto 0);
+  signal load_phase_ends   : std_logic;  -- load_phase is load_decimation. Software cannot write in two clocks in a row.
 
   -- What belongs to each set
   type t_numbers is array (0 to 7) of unsigned(3 downto 0);
@@ -176,11 +178,16 @@ begin
     variable new_set : unsigned(2 downto 0);
   begin
     if rising_edge(i_clk) then
+      refuse      <= '0';
+      if refuse = '1' then
+        refused   <= refused + 1;
+      end if;
       write       <= '0';
       write_set   <= load_set;
       write_tap   <= load_tap;
       write_phase <= load_phase;
       write_data  <= signed(coefficient);
+      load_phase_ends <= '1' when load_phase = load_decimation else '0';
 
       if setup_write = '1' then
         new_set         := unsigned(setup_set(2 downto 0));
@@ -193,7 +200,7 @@ begin
         if unsigned(setup_set) >= g_num_sets or unsigned(setup_decimation) = 0
           or unsigned(setup_decimation) > c_max_decimation or unsigned(setup_shift) > 15
           or (in_use = '1' and new_set = set) or (passing_ok = '1' and new_set = passing_set) then
-          refused <= refused + 1;
+          refuse <= '1';
         else
           loading                     <= '1';
           loaded(to_integer(new_set)) <= '0';
@@ -202,10 +209,10 @@ begin
       elsif coefficient_write = '1' then
         if loading = '0' or unsigned(coefficient_set) /= load_set then
           loading <= '0';
-          refused <= refused + 1;
+          refuse  <= '1';
         else
           write <= '1';
-          if load_phase /= load_decimation then
+          if load_phase_ends = '0' then
             load_phase <= load_phase + 1;
           else
             load_phase <= (others => '0');
@@ -224,6 +231,7 @@ begin
         loading <= '0';
         loaded  <= (others => '0');
         refused <= (others => '0');
+        refuse  <= '0';
         write   <= '0';
       end if;
     end if;

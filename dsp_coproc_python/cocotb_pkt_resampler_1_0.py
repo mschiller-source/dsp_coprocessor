@@ -340,8 +340,8 @@ async def record_timing(dut):
     resampler = Resampler.between(3, 2)
     header = PacketHeader(hops=[Hop(BLOCK_ID, resampler_hop(resampler).settings)]).to_words()
     bench.send(StreamPacket(header, random_samples(bench.rng, 42)))
-    await ClockCycles(dut.i_clk, 109)
-    wave.finish("pkt_resampler", "pkt_resampler_timing", "3 samples give 2 results: 42 samples give 5", [(3, 10), (17, 45), (59, 91)])
+    await ClockCycles(dut.i_clk, 115)
+    wave.finish("pkt_resampler", "pkt_resampler_timing", "3 samples give 2 results: 42 samples give 5", [(3, 10), (17, 45), (61, 101)])
 
 
 parameterize_test(random_packets, "no_stalls", 0, 0)

@@ -138,6 +138,12 @@ architecture rtl of pkt_router_control_1_0 is
   signal used           : std_logic_vector(0 to c_num_blocks-1);
   signal unknown_block  : std_logic;
   signal impossible     : std_logic;
+  signal reasons        : std_logic_vector(0 to 7) := (others => '0');  -- why it is, found in the clock before
+  -- What fed says about this hop, and about the ones that it sends to. Looked up a clock before it is needed.
+  signal fed_here       : std_logic_vector(0 to 1);
+  signal fed_there      : std_logic_vector(0 to 1);
+  signal bad_there      : std_logic_vector(0 to 1);       -- no hop that comes later
+  signal same_there     : std_logic;                      -- both outputs to the same input
   signal blocked        : std_logic;
   signal missing        : std_logic;                      -- an input nothing goes to
   signal missing_input  : unsigned(4 downto 0);
@@ -223,6 +229,10 @@ begin
       o_reject   <= (others => '0');
       link_valid <= '0';
       v_reject   := false;
+      reasons    <= (others => '0');
+      if or reasons then
+        impossible <= '1';
+      end if;
 
       o_connect      <= link_valid;
       o_connect_drop <= link_drop;
@@ -266,6 +276,14 @@ begin
 
         when s_look_up =>
           hop_block <= c_block_rom(to_integer(hop_fields.block_id));
+          for k in 0 to 1 loop
+            destination  := hop_fields.first_output when k = 0 else hop_fields.second_output;
+            fed_here(k)  <= fed(to_integer(hop & to_unsigned(k, 1)));
+            fed_there(k) <= fed(to_integer(destination.hop & destination.second_input));
+            bad_there(k) <= '1' when destination.hop <= hop or destination.hop >= request.num_hops else '0';
+          end loop;
+          same_there <= '1' when hop_fields.first_output.used = '1' and hop_fields.first_output.hop = hop_fields.second_output.hop
+                        and hop_fields.first_output.second_input = hop_fields.second_output.second_input else '0';
           state     <= s_check;
 
         when s_check =>
@@ -278,9 +296,7 @@ begin
           if hop_block.exists = '0' then
             unknown_block <= '1';
           else
-            if used(hop_block.number) = '1' then
-              impossible <= '1';
-            end if;
+            reasons(0) <= used(hop_block.number);
             used(hop_block.number) <= '1';
             if block_busy(hop_block.number) = '1' then
               blocked <= '1';
@@ -293,13 +309,9 @@ begin
             input := hop & to_unsigned(k, 1);
             in_ports(to_integer(input)) <= hop_block.inp(k);
             if hop_block.inp(k).exists = '0' then
-              if fed(to_integer(input)) = '1' then
-                impossible <= '1';
-              end if;
-            elsif fed(to_integer(input)) = '0' then
-              if v_missing = '1' then
-                impossible <= '1';  -- more than two packets would have to meet
-              end if;
+              reasons(1 + k) <= fed_here(k);
+            elsif fed_here(k) = '0' then
+              reasons(3 + k) <= v_missing;  -- more than two packets would have to meet
               v_missing     := '1';
               missing_input <= input;
             end if;
@@ -311,9 +323,9 @@ begin
             goes_nowhere(to_integer(hop & to_unsigned(k, 1))) <= not destination.used;
             goes_to(to_integer(hop & to_unsigned(k, 1)))      <= input;
             if destination.used = '1' then
-              if hop_block.outp(k).exists = '0' or destination.hop <= hop
-                or destination.hop >= request.num_hops or v_fed(to_integer(input)) = '1' then
-                impossible <= '1';
+              reasons(5 + k) <= not hop_block.outp(k).exists or bad_there(k) or fed_there(k);
+              if k = 1 then
+                reasons(7)   <= same_there;
               end if;
               v_fed(to_integer(input)) := '1';
             end if;

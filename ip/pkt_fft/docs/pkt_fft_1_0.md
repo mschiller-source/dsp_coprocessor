@@ -73,7 +73,7 @@ reach 133 dB.
 | What | Clocks |
 | --- | --- |
 | Rate | One sample per clock, in and out, for all sizes |
-| Last sample in to last result out | 2N + 183 for N points, measured with 8, 128, 1024 and 8192 |
+| Last sample in to last result out | 2N + 200 for N points, measured with 8, 128, 1024 and 8192 |
 
 **Overlap:** a frame of N samples with an overlap of M takes N clocks for N - M new samples, so the input can take (N - M)/N samples per
 clock on average. While the core repeats the overlap it takes none. What comes meanwhile waits in a FIFO at the input, for a quarter of the
@@ -105,7 +105,7 @@ output stops the input at the end of a frame, not at once.
 ## Known issues
 
 - **Short packets are slow.** The next packet waits until the last result of the one before has left. With 8192 points that is some
-  16,600 clocks, 41 µs at 400 MHz, after each packet. Use packets of many frames.
+  16,600 clocks, 37 µs at 450 MHz, after each packet. Use packets of many frames.
 - **The output is always whole frames**, so it can be longer than the input.
 - **Software has to choose the shifts.** They are fixed for a packet. There is no block floating point, and the only sign of an
   overflow is the flag at the end.
@@ -115,7 +115,7 @@ output stops the input at the end of a frame, not at once.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-6,213 LUTs, 10,331 registers, 9 block RAMs, 10 UltraRAMs and 26 DSPs for up to 8192 points.
+6,413 LUTs, 11,250 registers, 9 block RAMs, 10 UltraRAMs and 26 DSPs for up to 8192 points.
 
 ## Test
 

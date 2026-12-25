@@ -53,7 +53,13 @@ architecture rtl of resampler_core_1_0 is
   signal position        : unsigned(c_fraction_bits + 8 downto 0);
   signal position_first  : unsigned(position'range);
   signal step_less_one   : unsigned(position'range);
-  signal position_add    : unsigned(position'range);
+  -- The position after a result is worked out in two halves. The lower one only changes with a result, always by the
+  -- same step, so it is known one result ahead, with what it carries into the upper one.
+  constant c_low         : positive := c_fraction_bits/2;
+  signal low             : unsigned(c_low-1 downto 0);
+  signal low_next        : unsigned(c_low downto 0);  -- after the next result, on top what it carries
+  signal low_first_next  : unsigned(c_low downto 0);
+  signal high            : unsigned(position'high downto c_low);
   signal within          : std_logic;  -- position is below 1
 
   -- What the pipeline does in a clock. Element k of the array is k clocks after the sample.
@@ -80,20 +86,33 @@ begin
   ------------------------------------------------------------------------------
   -- Positions of the results
   ------------------------------------------------------------------------------
-  within       <= '1' when position(position'high downto c_fraction_bits) = 0 else '0';
-  position_add <= step_less_one when within = '1'
-                  else unsigned(to_signed(-1, 9)) & (c_fraction_bits-1 downto 0 => '0');
+  within   <= '1' when position(position'high downto c_fraction_bits) = 0 else '0';
+  position <= high & low;
 
   process (i_clk)
+    variable sum : unsigned(high'length downto 0);
   begin
     if rising_edge(i_clk) then
       step_less_one  <= ('0' & i_step) - ('0' & to_unsigned(1, 8) & (c_fraction_bits-1 downto 0 => '0'));
       position_first <= ('0' & i_start_position)
                         + (to_unsigned(c_samples_before + c_samples_after, 9) & (c_fraction_bits-1 downto 0 => '0'));
+      low_first_next <= ('0' & position_first(low'range)) + ('0' & step_less_one(low'range));
+      -- After a result. Worked out in every clock, and only then chosen: before the adder there is no time for that.
+      -- One bit more at the lower end adds the carry without another adder.
+      sum := (high & '1') + (step_less_one(high'range) & low_next(c_low));
       if i_start = '1' then
-        position <= position_first;
+        high     <= position_first(high'range);
+        low      <= position_first(low'range);
+        low_next <= low_first_next;
       elsif i_valid = '1' then
-        position <= position + position_add;
+        if within = '1' then
+          high     <= sum(high'length downto 1);
+          low      <= low_next(low'range);
+          low_next <= ('0' & low_next(low'range)) + ('0' & step_less_one(low'range));
+        else
+          -- One sample further, and no result
+          high(position'high downto c_fraction_bits) <= high(position'high downto c_fraction_bits) - 1;
+        end if;
       end if;
     end if;
   end process;

@@ -20,7 +20,7 @@ package pkg_pkt_shell_1_0 is
   constant c_data_width        : positive := 27;
   constant c_coefficient_width : positive := 18;
 
-  constant c_shift_round_latency : positive := 4;
+  constant c_shift_round_latency : positive := 5;
   constant c_gain_latency        : positive := 3;
 
   -- Shifts are -16 to 15. A packet with others is an error.

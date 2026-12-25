@@ -133,7 +133,7 @@ an amplitude of 100 steps, 0.3 degree.
 - d0 and d1 are the two words of a detection, t0 and t1 those of the trailer.
 - **The input takes one sample per clock** as long as there are few detections. Each one takes 2 clocks at the output, so when more than
   every second sample is a detection the input waits. Nothing is ever lost.
-- **A detection comes some 70 clocks after the last cell that it needs**, here x11, and when its group has ended. The trailer comes
+- **A detection comes some 75 clocks after the last cell that it needs**, here x11, and when its group has ended. The trailer comes
   after the last sample has been tested, which takes as many clocks more as there are cells after it.
 
 ## Generics
@@ -176,7 +176,7 @@ an amplitude of 100 steps, 0.3 degree.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,647 LUTs, 4,227 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
+2,752 LUTs, 4,748 registers, 4.5 block RAMs and 4 DSPs. The shell is a quarter of
 the LUTs, and another quarter is the CORDIC.
 
 ## Test

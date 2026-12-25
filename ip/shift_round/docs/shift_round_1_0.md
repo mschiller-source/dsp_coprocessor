@@ -14,7 +14,8 @@ adds no offset to a signal.
 flowchart LR
   data(["i_data"]) --> coarse["Shift by<br/>multiples of 8"]
   coarse --> fine["Shift by<br/>0 to 7"]
-  fine --> round["Round<br/>to even"]
+  fine --> prepare["Up or not?<br/>Does it fit?"]
+  prepare --> round["Round<br/>to even"]
   round --> sat["Saturate"]
   sat --> out(["o_data, o_saturated"])
   shift(["i_shift"]) --> add["+ g_base_shift"]
@@ -28,7 +29,7 @@ Each box in the upper row is one clock. A bit remembers if a 1 was shifted out, 
 
 ![Timing of the shift](shift_round_timing.svg)
 
-- **Four clocks of latency**, and a new number in every clock. There is no valid signal: whoever uses it delays
+- **Five clocks of latency**, and a new number in every clock. There is no valid signal: whoever uses it delays
   one of its own.
 - **`i_shift` goes first.** It has a register of its own, so it must be there one clock before the first number that
   uses it.
@@ -51,7 +52,7 @@ Each box in the upper row is one clock. A bit remembers if a 1 was shifted out, 
 | `i_clk` | in | `std_logic` | Clock |
 | `i_shift` | in | `signed(4 downto 0)` | The variable part of the right shift, -16 to 15. Negative: left |
 | `i_data` | in | `signed(g_in_width-1 downto 0)` | The number |
-| `o_data` | out | `signed(g_out_width-1 downto 0)` | The result, 4 clocks later |
+| `o_data` | out | `signed(g_out_width-1 downto 0)` | The result, 5 clocks later |
 | `o_saturated` | out | `std_logic` | The result did not fit. High together with `o_data` |
 
 ## Known issues

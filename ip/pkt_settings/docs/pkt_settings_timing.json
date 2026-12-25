@@ -7,7 +7,9 @@
   {"name": "s_axis_tuser(0)", "wave": "x1..|......0..x."},
   {"name": "s_axis_tlast", "wave": "x0..|........1x."},
   {},
-  {"name": "o_taken", "wave": "x...|...===x....", "data": ["bit 0", "bit 1", "bit 2"]},
-  {"name": "o_valid", "wave": "0...|......1..0."},
-  {"name": "o_settings", "wave": "x...|......=..x.", "data": ["B0 to B2"]}
+  {"name": "o_word_valid", "wave": "0.1.|..........0"},
+  {"name": "o_word", "wave": "x.==|==========x", "data": ["start", "C1", "C7", "H0", "H1", "A0", "B0", "B1", "B2", "D0", "D1", "D2"]},
+  {"name": "o_taken", "wave": "x...|....===x...", "data": ["bit 0", "bit 1", "bit 2"]},
+  {"name": "o_valid", "wave": "0...|.......1..0"},
+  {"name": "o_settings", "wave": "x...|.......=..x", "data": ["B0 to B2"]}
  ]}

@@ -24,7 +24,7 @@ from dsp_coproc_python.registers import axi_sgdma_global_regs_1_0 as global_regs
 
 DMA_ID = 0x44535044
 DMA_VERSION = 1
-CLOCK_HZ = 300_000_000  # of the DMA (i_clk) in the complete design
+CLOCK_HZ = 1.35e9 / 4.125  # 327.27 MHz, of the DMA (i_clk) in the complete design
 FROM_SOFTWARE_WINDOW = 0x400
 TO_SOFTWARE_WINDOW = 0x600
 WINDOW_BYTES = 0x40

@@ -62,6 +62,8 @@ architecture rtl of pkt_nco_1_0 is
 
   signal start          : std_logic;
   signal start_late     : std_logic := '0';  -- next to the adders: it comes long before the first sample
+  attribute max_fanout  : integer;
+  attribute max_fanout of start_late : signal is 40;
   signal valid          : std_logic;
   signal last           : std_logic;
   signal valid_delay    : std_logic_vector(1 to c_latency) := (others => '0');
