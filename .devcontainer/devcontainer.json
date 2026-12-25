@@ -23,7 +23,9 @@
         // Host Claude Code login, settings and history, shared with the Claude extension in the container.
         "source=${localEnv:HOME}/.claude,target=/home/ubuntu/.claude,type=bind",
         // Chrome profile (logins, cookies, bookmarks) in a named volume, so it survives container rebuilds.
-        "source=fpga-dev-chrome-profile,target=/home/ubuntu/.config/google-chrome,type=volume"
+        "source=fpga-dev-chrome-profile,target=/home/ubuntu/.config/google-chrome,type=volume",
+        // glab (GitLab CLI) login, including its access token, kept across container rebuilds.
+        "source=fpga-dev-glab-config,target=/home/ubuntu/.config/glab-cli,type=volume"
     ],
     "runArgs": [
         // Host runs SELinux in enforcing mode; without this the bind mounts are unreadable.
