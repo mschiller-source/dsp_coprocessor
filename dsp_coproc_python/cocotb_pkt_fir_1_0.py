@@ -285,8 +285,8 @@ async def record_timing(dut):
     wave = Timing(dut.i_clk, {**stream("s1_axis", "x"), " ": None, **stream("m1_axis", "y")})
     header = PacketHeader(hops=[fir_hop(0, block_id=BLOCK_ID)]).to_words()
     bench.send(StreamPacket(header, random_samples(bench.rng, 11)))
-    await ClockCycles(dut.i_clk, 54)
-    wave.finish("pkt_fir", "pkt_fir_timing", "4 taps, decimation 2: 11 samples give 3 results", [(3, 10), (30, 43)])
+    await ClockCycles(dut.i_clk, 56)
+    wave.finish("pkt_fir", "pkt_fir_timing", "4 taps, decimation 2: 11 samples give 3 results", [(3, 10), (30, 45)])
 
 
 async def loading_rules(dut):

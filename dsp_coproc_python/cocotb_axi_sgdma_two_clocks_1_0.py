@@ -657,7 +657,7 @@ ALL = {
 for name, (test, settings) in ALL.items():
     parameterize_test(with_clocks, name, test, **settings)
 # Those that depend most on the crossings, at the ends of the range, and with the same clock on both sides
-for ratio, clock_periods in {"flow_slow": (1750, 5200), "flow_fast": (5200, 1750), "same_clock": (3000, 3000), "real": (3333, 2857)}.items():
+for ratio, clock_periods in {"flow_slow": (1750, 5200), "flow_fast": (5200, 1750), "same_clock": (3000, 3000), "real": (3333, 2500)}.items():
     for name in ("random_packets_ddr", "random_packets_in_many_parts", "stop_while_sending", "stop_while_receiving",
                  "stop_and_discard", "discard_with_short_max_wait", "many_drops", "drops_behind_a_waiting_packet",
                  "stop_while_waiting", "restarts_to_software", "start_with_discard", "quick_restarts", "quiet_after_max_wait",

@@ -48,7 +48,8 @@ architecture rtl of axi_sgdma_unpack_1_0 is
   constant c_beat_end   : natural := 40;
   signal before         : std_logic_vector(31 downto 0) := (others => '0');
   signal position       : unsigned(5 downto 0) := to_unsigned(c_beat_start, 6);  -- of the next word
-  signal size           : unsigned(4 downto 0) := to_unsigned(16, 5);            -- of the next word
+  signal size_format    : t_memory_format := c_memory_sc32;                      -- has the size of the next word
+  signal size           : unsigned(4 downto 0);
 
   signal in_packet      : std_logic := '0';
   signal in_header      : std_logic := '1';     -- the next word is a header word
@@ -75,6 +76,27 @@ architecture rtl of axi_sgdma_unpack_1_0 is
   signal advance_2      : std_logic;
   signal valid_2        : std_logic := '0';
 
+  -- The beat is done when a word starts behind this position. It could be worked out from the ends of the word and of
+  -- the beat, but that takes two adders in a row.
+  -- The last beat ends the packet if less than 32 bits are left behind the word: they only fill it up to a multiple of
+  -- 32 bits. Another beat ends when the word after this one is not completely in it.
+  type t_limits is array (0 to 31) of signed(6 downto 0);  -- for the format, i_last and i_last_unit
+  function f_limits return t_limits is
+    variable result     : t_limits;
+    variable size       : natural;
+  begin
+    for k in 0 to 3 loop
+      size := f_memory_size(std_logic_vector(to_unsigned(k, 2)));
+      for unit in 0 to 3 loop
+        result(8*k + unit)     := to_signed(c_beat_end - 2*size, 7);
+        result(8*k + 4 + unit) := to_signed(2*c_beat_start + 8*unit - 8 - size, 7);
+      end loop;
+    end loop;
+    return result;
+  end function;
+  constant c_limits     : t_limits := f_limits;
+  signal limit          : signed(6 downto 0);
+
 begin
 
   advance_2      <= not valid_2 or i_stream_ready;
@@ -82,13 +104,12 @@ begin
   o_stream.valid <= valid_2;
   o_idle         <= not in_packet and not valid_1 and not valid_2;
 
+  size      <= to_unsigned(f_memory_size(size_format), 5);
   used_end  <= ('0' & i_last_unit & "000") + to_unsigned(2*c_beat_start, 6);
   word_end  <= position + size;
   cut       <= '1' when word_end > used_end else '0';
-  -- The last beat ends the packet if less than 32 bits are left: they only fill it up to a multiple of
-  -- 32 bits. Another beat ends when the next word is not completely in it.
-  beat_done <= '1' when (i_last = '1' and word_end + 8 > used_end)
-                     or (i_last = '0' and word_end + size > c_beat_end) else '0';
+  limit     <= c_limits(to_integer(unsigned(size_format) & i_last & i_last_unit));
+  beat_done <= '1' when signed('0' & position) > limit else '0';
   o_ready   <= advance_1 and beat_done;
 
   process (i_clk)
@@ -149,7 +170,7 @@ begin
           end if;
           in_header     <= new_header;
           memory_format <= new_format;
-          size          <= to_unsigned(16, 5) when new_header = '1' else to_unsigned(f_memory_size(new_format), 5);
+          size_format   <= c_memory_sc32 when new_header = '1' else new_format;  -- header words have 64 bits too
 
         elsif i_abort = '1' then
           valid_1   <= in_packet;
@@ -158,7 +179,7 @@ begin
           error_1   <= '1';
           last_1    <= '1';
           position  <= to_unsigned(c_beat_start, 6);
-          size      <= to_unsigned(16, 5);
+          size_format <= c_memory_sc32;
           in_packet <= '0';
           in_header <= '1';
         end if;
@@ -199,7 +220,7 @@ begin
 
       if i_reset = '1' then
         position  <= to_unsigned(c_beat_start, 6);
-        size      <= to_unsigned(16, 5);
+        size_format <= c_memory_sc32;
         in_packet <= '0';
         in_header <= '1';
         valid_1   <= '0';

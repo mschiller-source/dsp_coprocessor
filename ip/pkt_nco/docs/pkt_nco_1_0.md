@@ -71,7 +71,7 @@ flowchart LR
 ![Timing of the two outputs](pkt_nco_timing.svg)
 
 - **The two outputs are not in step.** Sample n on one belongs to sample n on the other, but the first output
-  is 20 clocks ahead: 3 clocks of latency, and 23 for the oscillator.
+  is 21 clocks ahead: 3 clocks of latency, and 24 for the oscillator.
 - The block that takes both waits for the later one. The FIFOs in the shell hold the difference, so nothing stalls.
 
 ## Generics

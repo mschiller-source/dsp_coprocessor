@@ -82,6 +82,8 @@ architecture rtl of cfar_window_1_0 is
   constant c_change_width  : positive := c_cfar_power_width + 1;
   subtype t_change is std_logic_vector(c_change_width+1 downto 0);
   signal change_after      : t_change;
+  attribute shreg_extract  : string;
+  attribute shreg_extract of change_after : signal is "no";  -- the way into a shift register is too slow for its subtraction
   signal change_after_late : t_change;         -- in the clock of change_before
   signal change_before     : t_change;
   signal change_sum        : signed(c_change_width downto 0);

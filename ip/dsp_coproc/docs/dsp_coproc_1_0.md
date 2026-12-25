@@ -65,7 +65,7 @@ flowchart LR
 | Clock | MHz | What works with it |
 | --- | --- | --- |
 | `i_clk` | 300 | Both AXI ports, the DMA with its registers and the interrupt |
-| `i_clk_flow` | 350 | The router and all processing blocks: one sample per clock on each route |
+| `i_clk_flow` | 400 | The router and all processing blocks: one sample per clock on each route |
 
 The two can have any ratio and phase, and can also be the same clock. Data crosses in the DMA, as [beats of 128 bits](../../axi_sgdma/docs/axi_sgdma_1_0.md#two-clocks).
 The registers of the processing blocks are behind an [axil_async](../../axil_async/docs/axil_async_1_0.md). A write to them still has its response only when the block has the
@@ -84,7 +84,7 @@ hangs. Coefficients and registers keep their values, and the memory port goes on
 | `reset_axil` | hardware | The registers of the blocks, and which sets of the FIR are loaded |
 | `reset_router`, `reset_block` | hardware and software | The packets: the router, and the state and FIFOs of each block |
 
-**One MMCM can make both clocks:** from 100 MHz, times 10.5 to a VCO of 1050 MHz, then divided by 3.5 to 300 MHz and by 3 to 350 MHz. Only output 0 can divide by 3.5. The VCO
+**One MMCM can make both clocks:** from 100 MHz, times 12 to a VCO of 1200 MHz, then divided by 4 to 300 MHz and by 3 to 400 MHz. The VCO
 has to be between 800 and 1600 MHz in this speed grade.
 
 ## Blocks and registers
@@ -128,7 +128,7 @@ Both stay the same when a DMA channel or a block is added.
 | --- | --- | --- | --- |
 | `i_clk` | in | `std_logic` | Clock of both AXI ports, the DMA and the interrupt, 300 MHz |
 | `i_reset` | in | `std_logic` | Synchronous reset, active high. See the known issues |
-| `i_clk_flow` | in | `std_logic` | Clock of the router and the processing blocks, 350 MHz |
+| `i_clk_flow` | in | `std_logic` | Clock of the router and the processing blocks, 400 MHz |
 | `i_reset_flow` | in | `std_logic` | Synchronous reset, active high |
 | `o_irq` | out | `std_logic` | Interrupt, active high, as long as an enabled event is pending |
 | `s_axil_*` | bus | | Registers, AXI4-Lite slave with 16 bit addresses and 32 bit data |
@@ -152,13 +152,13 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part with 300 and 350 MHz, without the processor block, with 2 channels from software and 1 to software: 34,135 LUTs (29 %),
-52,391 registers (22 %), 37 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.09 ns to spare.
-The tightest paths are in the FIR, from the delay lines to the DSPs and to the next delay line.
+Routed for the KR260 part with 300 and 400 MHz, without the processor block, with 2 channels from software and 1 to software: 34,288 LUTs (29 %),
+53,408 registers (23 %), 37 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.05 ns to spare.
+The tightest path is in the FIR, from a delay line to a DSP.
 
 ## Test
 
-`python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model, with 300 and 350 MHz. The tests `*_any_clocks` use random
+`python run.py "*dsp_coproc_1_0*"`: packets from memory to memory, bit for bit as in the Python model, with 300 and 400 MHz. The tests `*_any_clocks` use random
 clocks from 1:3 to 3:1. The tests `lfm_*` run the
 [correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
 behind it, `down_converter` the

@@ -45,8 +45,8 @@ A write to the set that a packet is using is refused and counted. The address mo
 
 ## Timing
 
-Its outputs have the timing of [pkt_nco](../../pkt_nco/docs/pkt_nco_1_0.md#timing), but the second one is 4 clocks earlier: the
-latency is 19 clocks, 14 of the shell and 5 of the memory.
+Its outputs have the timing of [pkt_nco](../../pkt_nco/docs/pkt_nco_1_0.md#timing), but the second one is 3 clocks earlier: the
+latency is 21 clocks, 14 of the shell and 7 of the memory.
 
 ## Generics
 

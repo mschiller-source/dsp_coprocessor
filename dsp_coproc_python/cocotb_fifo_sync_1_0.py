@@ -21,7 +21,8 @@ class Bench:
         self.dut = dut
         self.rng = random.Random(cocotb.RANDOM_SEED)
         self.model = deque()
-        self.depth = 2 ** int(dut.g_depth_log2.value)
+        self.slow_ram = bool(int(dut.g_slow_ram.value))
+        self.depth = 2 ** int(dut.g_depth_log2.value) + 1 + 16 * self.slow_ram
 
     async def start(self):
         self.dut.i_valid.value = 0
@@ -57,7 +58,7 @@ async def random_traffic(dut, write_probability, read_probability):
     await bench.start()
     for _ in range(3000):
         await bench.clock(bench.rng.random() < write_probability, bench.rng.random() < read_probability)
-    for _ in range(bench.depth + 5):
+    for _ in range(bench.depth + 10):
         await bench.clock(False, True)
     assert not bench.model, "words are left in the FIFO"
 
@@ -65,15 +66,20 @@ async def random_traffic(dut, write_probability, read_probability):
 async def capacity_and_rate(dut):
     """Holds what it says, then moves a word in and out in every clock
 
-    The full rate needs two words inside, because a word takes two clocks from input to output.
+    The full rate needs two words inside, because a word takes two clocks from input to output, or six with g_slow_ram.
     """
     bench = Bench(dut)
     await bench.start()
-    for _ in range(bench.depth + 5):
+    for _ in range(bench.depth + 10):
         await bench.clock(True, False)
-    assert len(bench.model) == bench.depth + 1
+    assert len(bench.model) == bench.depth
     assert dut.o_ready.value == 0
-    await bench.clock(False, True)
+    for _ in range(1 + bench.slow_ram):
+        await bench.clock(False, True)
+    for _ in range(200):
+        assert await bench.clock(True, True) == (True, True)
+    while len(bench.model) > (6 if bench.slow_ram else 2):
+        await bench.clock(False, True)
     for _ in range(200):
         assert await bench.clock(True, True) == (True, True)
 
@@ -81,14 +87,14 @@ async def capacity_and_rate(dut):
 async def reset_empties(dut):
     bench = Bench(dut)
     await bench.start()
-    for _ in range(bench.depth + 5):
+    for _ in range(bench.depth + 10):
         await bench.clock(True, False)
     dut.i_valid.value = 0
     dut.i_reset.value = 1
     await FallingEdge(dut.i_clk)
     dut.i_reset.value = 0
     bench.model.clear()
-    for _ in range(5):
+    for _ in range(10):
         await bench.clock(False, True)
     for _ in range(100):
         await bench.clock(bench.rng.random() < 0.5, bench.rng.random() < 0.5)

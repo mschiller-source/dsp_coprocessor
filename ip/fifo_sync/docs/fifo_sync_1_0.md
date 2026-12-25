@@ -19,6 +19,20 @@ flowchart LR
   cnt --> count(["o_count"])
 ```
 
+With `g_slow_ram` there is more behind the RAM. This is for a large UltraRAM and a fast clock: such a RAM needs
+most of a clock to give a word, which leaves no time for logic behind it.
+
+```mermaid
+flowchart LR
+  in(["i_data, i_valid"]) --> ram["RAM<br/>2**g_depth_log2 words"]
+  ram --> regs["Two registers"]
+  regs --> small["Small RAM<br/>16 words"]
+  small --> reg["Output register<br/>1 word"]
+  reg --> out(["o_data, o_valid"])
+```
+
+A word leaves the large RAM as soon as it has a place in the small one, so `i_ready` does not reach the large RAM.
+
 ## Flags and timing
 
 | What | How to see it |
@@ -39,6 +53,9 @@ A word moves at the rising edge that ends a clock in which valid and ready are b
 - **`o_ready` rises one clock after the first read.** The full FIFO is read in clock 9 and takes D5 in clock 10.
 - **Full rate** needs at least two words inside. Then a word goes in and one comes out in each clock.
 
+With `g_slow_ram` it takes six clocks from input to output, it holds 2\*\*g_depth_log2 + 17 words, and full rate needs
+at least six words inside.
+
 ## Generics
 
 | Name | Type | Default | Description |
@@ -46,6 +63,7 @@ A word moves at the rising edge that ends a clock in which valid and ready are b
 | `g_width` | `positive` | `64` | Bits in a word |
 | `g_depth_log2` | `positive` | `5` | The RAM has 2\*\*g_depth_log2 words |
 | `g_ram_style` | `string` | `"auto"` | Kind of RAM: auto, distributed, block or ultra |
+| `g_slow_ram` | `boolean` | `false` | More registers behind the RAM, for UltraRAM with a fast clock. Needs `g_depth_log2` of 5 or more |
 
 ## Inputs and outputs
 
@@ -63,10 +81,10 @@ A word moves at the rising edge that ends a clock in which valid and ready are b
 
 ## Known issues
 
-- The style `ultra` has not been used in a design or gone through synthesis yet.
+- Without `g_slow_ram` an UltraRAM has no output register. It is slow then, and the chip allows only 404 MHz.
 - A reset does not clear the RAM or `o_data`. Look at `o_data` only while `o_valid` is high.
 - It cannot connect two clocks.
 
 ## Test
 
-`python run.py "*fifo_sync*"` compares it with a Python queue in every clock, with 2 and 32 words.
+`python run.py "*fifo_sync*"` compares it with a Python queue in every clock, with 2 and 32 words, and with `g_slow_ram`.

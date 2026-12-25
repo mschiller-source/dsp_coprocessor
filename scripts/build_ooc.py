@@ -29,7 +29,10 @@ from dsp_coproc_python.compile_dsp_coproc import SOURCES  # noqa: E402
 PART = "xck26-sfvc784-2LV-c"  # the one on the KR260
 # MHz. In the design with both clocks i_clk is that of the memory, and i_clk_flow that of the router and the blocks.
 # A block with one clock works with that of the blocks, which it calls i_clk.
-DMA_CLOCK, FLOW_CLOCK = 300.0, 350.0
+DMA_CLOCK, FLOW_CLOCK = 300.0, 400.0
+# What a clock manager adds, in ns. Vivado gives 0.087 at 400 MHz and 0.092 at 300 MHz for one that makes both from
+# 100 MHz. A clock that comes from a port would have none.
+CLOCK_JITTER = 0.092
 RESULTS = ("*.rpt", "*.dcp", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
 STEPS = ("synth_design", "opt_design", "place_design", "phys_opt_design", "route_design")
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
@@ -61,7 +64,7 @@ def run_vivado(top: str, clocks: dict, generics: list, threads: int, output: Pat
     sources += [str(path) for pattern in SOURCES for path in sorted(ROOT.glob(pattern.replace(".vhd", ".xdc")))]
     (output / "sources.txt").write_text("\n".join(sources) + "\n")
     (output / "clocks.xdc").write_text("".join(f"create_clock -name {name} -period {1000 / mhz:.3f} [get_ports {name}]\n"
-                                               for name, mhz in clocks.items()))
+                                               f"set_input_jitter {name} {CLOCK_JITTER}\n" for name, mhz in clocks.items()))
     command = ["vivado", "-mode", "batch", "-nojournal", "-log", "vivado.log", "-source",
                str(ROOT / "vivado" / "build_ooc.tcl"), "-tclargs", PART, top, str(threads), "sources.txt", *generics]
     with subprocess.Popen(command, cwd=output, stdout=subprocess.PIPE, text=True, errors="replace") as vivado:

@@ -143,7 +143,7 @@ class BlockBench:
         for output, packet in zip(self.outputs, packets, strict=True):
             assert round((times[output, "last"] - times[output, "first"]) / CLOCK_NS) == len(packet.samples) - 1
         first, second = (times[output, "first"] for output in self.outputs)
-        assert 0 <= second - first <= 20 * CLOCK_NS
+        assert 0 <= second - first <= 24 * CLOCK_NS
         await self.expect(*packets)
 
     async def expect_with_stops(self, packet, *results) -> None:

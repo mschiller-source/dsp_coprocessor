@@ -61,6 +61,7 @@ architecture rtl of pkt_nco_1_0 is
   signal first_phase    : t_phase;
 
   signal start          : std_logic;
+  signal start_late     : std_logic := '0';  -- next to the adders: it comes long before the first sample
   signal valid          : std_logic;
   signal last           : std_logic;
   signal valid_delay    : std_logic_vector(1 to c_latency) := (others => '0');
@@ -124,7 +125,8 @@ begin
       end loop;
       first_phase <= unsigned(settings(2)(c_phase_width-1 downto 0)) - dither_half;
 
-      if start = '1' then
+      start_late <= start;
+      if start_late = '1' then
         phase      <= first_phase;
         phase_step <= unsigned(settings(1)(c_phase_width-1 downto 0));
         random     <= f_random_first(settings(4)(63 downto 32));

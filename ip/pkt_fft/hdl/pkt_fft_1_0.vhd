@@ -101,7 +101,7 @@ begin
                  and outputs_end <= shift_left(to_unsigned(1, 17), to_integer(fft_settings.size_log2)) else '0';
 
   input_fifo : entity dsp_coproc.fifo_sync_1_0
-    generic map (g_width => t_word'length + c_tuser_width + 1, g_depth_log2 => c_waiting_log2)
+    generic map (g_width => t_word'length + c_tuser_width + 1, g_depth_log2 => c_waiting_log2, g_slow_ram => true)
     port map (
       i_clk   => i_clk,
       i_reset => i_reset,

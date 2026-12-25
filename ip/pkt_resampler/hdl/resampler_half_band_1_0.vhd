@@ -38,6 +38,12 @@ architecture rtl of resampler_half_band_1_0 is
   type t_samples is array (0 to 2*c_half_band_pairs-1) of signed(c_sample_width-1 downto 0);
   signal line           : t_samples;  -- the newest sample in place 0
 
+  -- One bit moves the whole line, so there are several copies of it
+  signal valid          : std_logic := '0';
+  signal data           : signed(c_sample_width-1 downto 0);
+  attribute max_fanout  : integer;
+  attribute max_fanout of valid : signal is 200;
+
   type t_sums is array (0 to 1, 0 to c_rows-1) of signed(47 downto 0);
   signal sum            : t_sums;
   signal total          : signed(47 downto 0);
@@ -48,8 +54,10 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      if i_valid = '1' then
-        line <= i_data & line(0 to line'high-1);
+      valid <= i_valid;
+      data  <= i_data;
+      if valid = '1' then
+        line <= data & line(0 to line'high-1);
       end if;
       total <= sum(0, c_rows-1) + sum(1, c_rows-1);
     end if;
@@ -82,7 +90,7 @@ begin
   end generate;
 
   delay_even : entity dsp_coproc.resampler_delay_1_0
-    generic map (g_width => c_sample_width, g_clocks => c_half_band_latency - 1)
+    generic map (g_width => c_sample_width, g_clocks => c_half_band_latency - 2)
     port map (i_clk => i_clk, i_data => line(c_half_band_pairs), o_data => even);
 
   o_even <= resize(even, c_inner_width);

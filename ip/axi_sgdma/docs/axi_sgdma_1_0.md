@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 - **Beats of 128 bits cross, not samples.** So a stream has a sample in every clock of `i_clk_flow` as long as the memory keeps up. 128 bits at
-  300 MHz are 4.8 GB/s in each direction, for all channels together. A flow of 350 MSPS needs 1.4 GB/s with samples of 16+16 bits, and 2.8 GB/s with 32+32.
+  300 MHz are 4.8 GB/s in each direction, for all channels together. A flow of 400 MSPS needs 1.6 GB/s with samples of 16+16 bits, and 3.2 GB/s with 32+32.
 - **Stopping** goes back and forth: a channel is stopped only when `i_clk_flow` has answered that it has thrown away all beats and ended the open packet, and it
   starts only when the end of the stop has arrived there too. So no beat of an old packet comes out behind a new one.
 - **`busy` and the count of dropped packets** fit together: `busy` is 0 only when all beats have left, the router is done with them, and what it dropped has been counted.
@@ -137,7 +137,7 @@ The status is written only when all data is in memory. So software that sees "do
 - **No channel holds up another.** A burst is requested only when its channel has room for all of it, or has all of
   its data.
 - **Without buffers** a packet to software waits. Nothing is lost, but the blocks on its route stay occupied.
-- **Rate:** once a packet runs it has one sample in every clock of `i_clk_flow`, in all formats, with 300 and 350 MHz and a memory latency of 280 ns in the
+- **Rate:** once a packet runs it has one sample in every clock of `i_clk_flow`, in all formats, with 300 and 400 MHz and a memory latency of 280 ns in the
   simulation. Two flows at once with samples of 16+16 bits do too.
 
 ## When software gets a buffer

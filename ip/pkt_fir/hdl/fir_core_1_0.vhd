@@ -111,9 +111,9 @@ architecture rtl of fir_core_1_0 is
   type t_control_array is array (natural range <>) of t_control;
   constant c_control_idle : t_control := (phase => "0000", reverse => "0000", others => '0');
 
-  constant c_levels       : natural  := f_log2(c_columns) - 1;            -- of adders, before the accumulator
+  constant c_levels       : positive := f_log2(c_columns);                -- of adders, before the accumulator
   constant c_add          : positive := c_rows - 1 + 7 + c_levels;        -- a sum goes to the accumulator
-  constant c_done         : positive := c_add + 1 + 4;                    -- a result has been rounded
+  constant c_done         : positive := c_add + 2 + 4;                    -- a result has been rounded
   signal control          : t_control_array(0 to c_done);
   signal control_now      : t_control;
   signal control_delay    : t_control_array(1 to c_done) := (others => c_control_idle);
@@ -132,6 +132,8 @@ architecture rtl of fir_core_1_0 is
 
   type t_coefficients is array (0 to g_num_dsps-1) of signed(17 downto 0);
   signal coefficient      : t_coefficients;
+  signal write_address    : unsigned(6 downto 0);
+  signal write_data       : signed(17 downto 0);
   -- Without this Vivado takes the output register of the block RAM into the DSPs, and the way from the
   -- block RAM gets slow
   attribute keep          : string;
@@ -141,7 +143,7 @@ architecture rtl of fir_core_1_0 is
   attribute keep of backward_dsp : signal is "true";
 
   constant c_sum_width    : positive := 45 + f_log2(16*g_num_dsps);
-  type t_nodes is array (0 to c_levels, 0 to 2**(c_levels+1)-1) of signed(c_sum_width-1 downto 0);
+  type t_nodes is array (0 to c_levels, 0 to 2**c_levels-1) of signed(c_sum_width-1 downto 0);
 
   -- The lowest bits of a sum are only needed to know whether it is in the middle between two results
   constant c_low_bits     : positive := 16;
@@ -280,9 +282,18 @@ begin
 
   ------------------------------------------------------------------------------
   -- Coefficients. They come two clocks after the address, together with the sum of the two samples that they are for.
+  -- What software writes takes one clock more to the memories, because these are spread over the whole filter.
   ------------------------------------------------------------------------------
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      write_address <= i_write_set & i_write_phase;
+      write_data    <= i_write_data;
+    end if;
+  end process;
+
   gen_coefficients : for row in 0 to c_rows-1 generate
-    signal write       : std_logic_vector(0 to c_columns-1);
+    signal write       : std_logic_vector(0 to c_columns-1) := (others => '0');
     signal data        : std_logic_vector(18*c_columns-1 downto 0);
   begin
 
@@ -291,8 +302,8 @@ begin
       port map (
         i_clk           => i_clk,
         i_write         => write,
-        i_write_address => i_write_set & i_write_phase,
-        i_write_data    => i_write_data,
+        i_write_address => write_address,
+        i_write_data    => write_data,
         i_read_address  => i_set & control(row+1).phase,
         o_data          => data
       );
@@ -301,7 +312,12 @@ begin
       constant c_tap : integer := g_num_dsps - 1 - (c_rows - 1 - row)*c_columns - column;
     begin
       gen_tap : if c_tap >= 0 generate
-        write(column)      <= '1' when i_write = '1' and i_write_tap = c_tap else '0';
+        process (i_clk)
+        begin
+          if rising_edge(i_clk) then
+            write(column) <= '1' when i_write = '1' and i_write_tap = c_tap else '0';
+          end if;
+        end process;
         coefficient(c_tap) <= signed(data(18*column+17 downto 18*column));
       else generate
         write(column)      <= '0';
@@ -316,9 +332,14 @@ begin
     type t_sums is array (0 to g_num_dsps-1) of signed(47 downto 0);
     signal sum          : t_sums;
     signal node         : t_nodes := (others => (others => (others => '0')));
-    signal accumulator  : signed(c_sum_width-1 downto 0) := (others => '0');
-    signal before       : signed(c_sum_width-1 downto 0);
-    attribute keep of before : signal is "true";  -- saves LUTs: an adder of three numbers for each bit
+    -- In two halves, the upper one a clock later: all bits at once take too long for 400 MHz
+    constant c_low      : positive := c_sum_width/2;
+    constant c_high     : positive := c_sum_width - c_low;
+    signal low          : unsigned(c_low downto 0) := (others => '0');     -- on top what it takes from the upper half
+    signal low_late     : unsigned(c_low-1 downto 0) := (others => '0');   -- in the clock of the upper half
+    signal high         : signed(c_high-1 downto 0) := (others => '0');
+    signal node_high    : signed(c_high-1 downto 0) := (others => '0');
+    signal accumulator  : signed(c_sum_width-1 downto 0);
     signal to_round     : signed(c_sum_width-c_low_bits downto 0);
   begin
 
@@ -353,7 +374,7 @@ begin
     end generate;
 
     gen_levels : for level in 1 to c_levels generate
-      gen_nodes : for k in 0 to 2**(c_levels+1-level)-1 generate
+      gen_nodes : for k in 0 to 2**(c_levels-level)-1 generate
         process (i_clk)
         begin
           if rising_edge(i_clk) then
@@ -364,15 +385,28 @@ begin
     end generate;
 
     -- The taps have made negative sums
-    before <= (others => '0') when control(c_add).first = '1' else accumulator;
     process (i_clk)
+      variable before_low  : unsigned(c_low-1 downto 0);
+      variable before_high : signed(c_high-1 downto 0);
+      variable difference  : signed(c_high downto 0);
     begin
       if rising_edge(i_clk) then
+        before_low := (others => '0') when control(c_add).first = '1' else low(c_low-1 downto 0);
         if control(c_add).valid = '1' then
-          accumulator <= before - node(c_levels, 0) - node(c_levels, 1);
+          low <= ('0' & before_low) - ('0' & unsigned(node(c_levels, 0)(c_low-1 downto 0)));
+        end if;
+        low_late  <= low(c_low-1 downto 0);
+        node_high <= node(c_levels, 0)(c_sum_width-1 downto c_low);
+
+        -- One bit more at the lower end takes away what the lower half needs, without another adder
+        before_high := (others => '0') when control(c_add+1).first = '1' else high;
+        difference  := (before_high & '0') - (node_high & low(c_low));
+        if control(c_add+1).valid = '1' then
+          high <= difference(c_high downto 1);
         end if;
       end if;
     end process;
+    accumulator <= high & signed(low_late);
 
     to_round <= accumulator(c_sum_width-1 downto c_low_bits) & (or accumulator(c_low_bits-1 downto 0));
 

@@ -53,7 +53,7 @@ architecture rtl of pkt_fir_1_0 is
 
   constant c_max_decimation : positive := 16;
   constant c_first_width    : positive := 26;  -- the sum of two samples has 27 bits
-  constant c_core_latency   : positive := 31;  -- with 256 DSPs. With 32 it is 28.
+  constant c_core_latency   : positive := 33;  -- with 256 DSPs. With 32 it is 30.
 
   -- What this block writes into word 2 of its settings
   constant c_decimation_low  : natural := 16;

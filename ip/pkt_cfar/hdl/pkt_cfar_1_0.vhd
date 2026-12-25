@@ -49,6 +49,8 @@ architecture rtl of pkt_cfar_1_0 is
 
   signal settings        : t_word_array(0 to 3);
   signal settings_ok     : std_logic;
+  signal cells           : unsigned(9 downto 0);
+  signal cells_ok        : std_logic;
   signal cells_before    : unsigned(8 downto 0);
   signal cells_after     : unsigned(8 downto 0);
   signal guard_before    : unsigned(3 downto 0);
@@ -74,12 +76,20 @@ begin
   guard_after  <= unsigned(settings(1)(43 downto 40));
   fewest       <= unsigned(settings(1)(57 downto 48));
 
-  settings_ok <= '1' when unsigned(settings(1)(15 downto 0)) <= c_max_cells
-                      and unsigned(settings(1)(31 downto 16)) <= c_max_cells
-                      and unsigned(settings(1)(39 downto 32)) <= c_max_guard
-                      and unsigned(settings(1)(47 downto 40)) <= c_max_guard
-                      and unsigned(settings(1)(63 downto 48)) >= 1
-                      and unsigned(settings(1)(63 downto 48)) <= resize(cells_before, 10) + cells_after
+  -- In two steps. The answer is there together with the last word of the settings, two words later.
+  process (i_clk)
+  begin
+    if rising_edge(i_clk) then
+      cells    <= resize(cells_before, 10) + cells_after;
+      cells_ok <= '0';
+      if unsigned(settings(1)(15 downto 0)) <= c_max_cells and unsigned(settings(1)(31 downto 16)) <= c_max_cells
+        and unsigned(settings(1)(39 downto 32)) <= c_max_guard and unsigned(settings(1)(47 downto 40)) <= c_max_guard
+        and unsigned(settings(1)(63 downto 48)) >= 1 and unsigned(settings(1)(63 downto 48)) <= cells then
+        cells_ok <= '1';
+      end if;
+    end if;
+  end process;
+  settings_ok <= '1' when cells_ok = '1'
                       and unsigned(settings(2)(63 downto 32)) = 0
                       and unsigned(settings(3)(63 downto 33)) = 0 else '0';
 

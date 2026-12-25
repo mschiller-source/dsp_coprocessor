@@ -65,7 +65,7 @@ architecture rtl of pkt_coeff_memory_1_0 is
     return 31;
   end function;
   constant c_address_log2 : positive := f_log2(c_words);
-  constant c_latency      : positive := 5;
+  constant c_latency      : positive := 7;
 
   type t_ram is array (0 to 2**c_address_log2-1) of std_logic_vector(2*c_half_width-1 downto 0);
   attribute ram_style     : string;
@@ -93,10 +93,16 @@ architecture rtl of pkt_coeff_memory_1_0 is
   signal valid            : std_logic;
   signal last             : std_logic;
   signal index            : unsigned(15 downto 0);
+  signal last_index       : unsigned(15 downto 0);  -- of the block. The settings are there long before the first sample.
   signal read_word        : unsigned(c_address_log2-1 downto 0) := (others => '0');
-  type t_read_pipe is array (2 to 4) of std_logic_vector(2*c_half_width-1 downto 0);
+  type t_read_pipe is array (2 to 5) of std_logic_vector(2*c_half_width-1 downto 0);
   signal read_data        : t_read_pipe;
-  signal upper_half       : std_logic_vector(1 to 4);
+  -- Several UltraRAMs in a row pass a word on, and that takes most of a clock. So Vivado needs all of read_data for
+  -- the registers in them, and this one must stay outside.
+  signal read_data_5      : std_logic_vector(2*c_half_width-1 downto 0);
+  attribute dont_touch    : string;
+  attribute dont_touch of read_data_5 : signal is "true";
+  signal upper_half       : std_logic_vector(1 to 6);
   signal coefficient      : std_logic_vector(c_half_width-1 downto 0);
   signal valid_delay      : std_logic_vector(1 to c_latency) := (others => '0');
   signal last_delay       : std_logic_vector(1 to c_latency);
@@ -183,6 +189,7 @@ begin
       read_data(2) <= ram(to_integer(read_word));
       read_data(3) <= read_data(2);
       read_data(4) <= read_data(3);
+      read_data(5) <= read_data(4);
       for k in write_enable'range loop
         if write_enable(k) = '1' then
           ram(to_integer(write_word))((k + 1)*c_byte_width-1 downto k*c_byte_width) :=
@@ -237,18 +244,20 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
+      last_index <= block_length - 1;
       if start = '1' then
         index <= (others => '0');
       elsif valid = '1' then
-        index <= (others => '0') when index = block_length - 1 else index + 1;
+        index <= (others => '0') when index = last_index else index + 1;
       end if;
 
       if valid = '1' then
         read_word <= resize(set & index(g_set_size_log2-1 downto 1), c_address_log2);
       end if;
-      upper_half  <= index(0) & upper_half(1 to 3);
-      coefficient <= read_data(4)(2*c_half_width-1 downto c_half_width) when upper_half(4) = '1'
-                     else read_data(4)(c_half_width-1 downto 0);
+      upper_half  <= index(0) & upper_half(1 to 5);
+      read_data_5 <= read_data(5);
+      coefficient <= read_data_5(2*c_half_width-1 downto c_half_width) when upper_half(6) = '1'
+                     else read_data_5(c_half_width-1 downto 0);
       valid_delay <= valid & valid_delay(1 to c_latency-1);
       last_delay  <= last & last_delay(1 to c_latency-1);
 

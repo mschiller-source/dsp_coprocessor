@@ -62,11 +62,12 @@ architecture rtl of axi_sgdma_pack_1_0 is
   signal taken_format   : t_memory_format;
   signal taken_no_start : std_logic;  -- a packet that does not start with a header
 
-  -- The same, and whether its values must be rounded up
+  -- The same, and whether its values must be rounded up, or would have to be but are the largest one already
   signal word           : t_stream := c_stream_idle;
   signal word_wide      : std_logic;  -- 64 bits in memory
   signal word_no_start  : std_logic;
   signal round_up       : std_logic_vector(0 to 1);
+  signal too_large      : std_logic_vector(0 to 1);
 
   -- As it goes to memory. Sizes and positions count units of 4 bits, because 18+18 bits are 9 of them.
   signal packed         : t_word;     -- 0 above its size
@@ -102,6 +103,13 @@ architecture rtl of axi_sgdma_pack_1_0 is
     return value(dropped-1) and (value(dropped) or (or value(dropped-2 downto 0)));
   end function;
 
+  -- The largest value that these bits can have. It has a 1 in its lowest bit, so all that is dropped decides
+  -- by its highest bit.
+  function f_too_large(value : std_logic_vector(31 downto 0); dropped : natural) return std_logic is
+  begin
+    return not value(31) and (and value(30 downto dropped-1));
+  end function;
+
 begin
 
   ready          <= not gap and i_room when i_stop = '0' else not gap and (in_packet or i_discard);
@@ -113,6 +121,8 @@ begin
 
   process (i_clk)
     variable new_format   : t_memory_format;
+    variable value        : std_logic_vector(31 downto 0);
+    variable v_large      : std_logic;
     variable sum          : unsigned(23 downto 0);
     variable v_sat        : std_logic;
     variable v_error      : std_logic;
@@ -128,17 +138,8 @@ begin
 
     -- One value in the upper bits of 24, rounded to the bits of the format. The others are 0.
     procedure p_round(value : in std_logic_vector(31 downto 0); up : in std_logic; bits : in positive) is
-      variable rounded : unsigned(bits-1 downto 0);
     begin
-      rounded := unsigned(value(31 downto 32 - bits));
-      if up = '1' then
-        if rounded(bits-1) = '0' and (and rounded(bits-2 downto 0)) = '1' then
-          v_sat   := '1';
-        else
-          rounded := rounded + 1;
-        end if;
-      end if;
-      sum(23 downto 24 - bits) := rounded;
+      sum(23 downto 24 - bits) := unsigned(value(31 downto 32 - bits)) + ("" & up);
     end procedure;
   begin
     if rising_edge(i_clk) then
@@ -166,11 +167,13 @@ begin
       word_no_start <= taken_no_start;
       word_wide     <= taken.user(c_tuser_header);
       for k in 0 to 1 loop
+        value := taken.data(32*k + 31 downto 32*k);
         case taken_format is
-          when c_memory_sc18 => round_up(k) <= f_round_up(taken.data(32*k + 31 downto 32*k), 14);
-          when c_memory_sc24 => round_up(k) <= f_round_up(taken.data(32*k + 31 downto 32*k), 8);
-          when others        => round_up(k) <= f_round_up(taken.data(32*k + 31 downto 32*k), 16);
+          when c_memory_sc18 => v_large := f_too_large(value, 14); round_up(k) <= f_round_up(value, 14) and not v_large;
+          when c_memory_sc24 => v_large := f_too_large(value, 8);  round_up(k) <= f_round_up(value, 8) and not v_large;
+          when others        => v_large := f_too_large(value, 16); round_up(k) <= f_round_up(value, 16) and not v_large;
         end case;
+        too_large(k) <= v_large;
       end loop;
 
       --------------------------------------------------------------------------
@@ -182,6 +185,7 @@ begin
       if word_wide = '0' and memory_format /= c_memory_sc32 then
         packed      <= (others => '0');
         packed_size <= to_unsigned(f_memory_size(memory_format), 5);
+        v_sat       := or too_large;
         for k in 0 to 1 loop
           sum := (others => '0');
           case memory_format is

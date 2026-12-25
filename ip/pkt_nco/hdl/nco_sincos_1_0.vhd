@@ -107,6 +107,8 @@ architecture rtl of nco_sincos_1_0 is
   signal cosine_product    : signed(c_table_width+c_d_width downto 0);
   signal sine_sum          : t_sum;
   signal cosine_sum        : t_sum;
+  signal sine_out          : signed(c_coefficient_width-1 downto 0);
+  signal cosine_out        : signed(c_coefficient_width-1 downto 0);
 
 begin
 
@@ -117,8 +119,6 @@ begin
   d    <= resize(shift_right(d_sum, c_d_shift), c_d_width);
 
   process (i_clk)
-    variable cosine_out : signed(c_coefficient_width-1 downto 0);
-    variable sine_out   : signed(c_coefficient_width-1 downto 0);
   begin
     if rising_edge(i_clk) then
       phase    <= i_phase;
@@ -151,9 +151,10 @@ begin
       sine_sum        <= sine_base_2 + cosine_product;
       cosine_sum      <= cosine_base_2 - sine_product;
 
-      -- 8: all four quadrants from the first one
-      sine_out   := resize(shift_right(sine_sum, c_d_fraction + 1), c_coefficient_width);
-      cosine_out := resize(shift_right(cosine_sum, c_d_fraction + 1), c_coefficient_width);
+      -- 8 and 9: all four quadrants from the first one. A DSP comes before this and another one behind it, so the
+      -- sign needs a clock of its own.
+      sine_out   <= resize(shift_right(sine_sum, c_d_fraction + 1), c_coefficient_width);
+      cosine_out <= resize(shift_right(cosine_sum, c_d_fraction + 1), c_coefficient_width);
       case quadrant(quadrant'high) is
         when "00"   => o_i <= cosine_out;  o_q <= sine_out;
         when "01"   => o_i <= -sine_out;   o_q <= cosine_out;

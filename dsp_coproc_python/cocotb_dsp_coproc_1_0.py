@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """dsp_coproc: packets from software through the processing blocks and back, bit for bit as in model_1_0
 
-The clocks are those of the real design, 300 and 350 MHz, but for the tests that end with _any_clocks.
+The clocks are those of the real design, 300 and 400 MHz, but for the tests that end with _any_clocks.
 """
 from itertools import pairwise
 

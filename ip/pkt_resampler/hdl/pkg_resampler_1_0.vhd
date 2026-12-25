@@ -49,7 +49,7 @@ package pkg_resampler_1_0 is
 
   -- Clocks from the input of an entity to its output
   constant c_tap_latency       : positive := 4;
-  constant c_half_band_latency : positive := 1 + c_tap_latency + c_half_band_pairs/2 - 1 + 1;
+  constant c_half_band_latency : positive := 2 + c_tap_latency + c_half_band_pairs/2 - 1 + 1;
   constant c_window_latency    : positive := 2;
   constant c_horner_latency    : positive := 3;
   constant c_farrow_latency    : positive := c_window_latency + c_tap_latency + c_farrow_pairs - 1

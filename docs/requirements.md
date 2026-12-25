@@ -14,7 +14,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | # | Topic | Decision |
 | --- | --- | --- |
 | D1 | First application | Correlator: DMA → FFT → coefficient memory → complex multiplier → IFFT → DMA |
-| D2 | Rate | One complex sample per clock, with 350 MHz for the router and the processing blocks. The DMA has a clock of its own, 300 MHz: the ports of the processor take no more than 333 MHz |
+| D2 | Rate | One complex sample per clock, with 400 MHz for the router and the processing blocks. The DMA has a clock of its own, 300 MHz: the ports of the processor take no more than 333 MHz |
 | D3 | Control | Data moves in packets. A header carries capture time, capture frequency, antenna element or beam number, the list of blocks to go through, and the settings of each block. Stored coefficients are the exception and are loaded separately |
 | D4 | Route length | Up to 16 blocks in a row before the data returns to software |
 | D5 | Sample width | 32-bit I and 32-bit Q through the router. Blocks may use fewer bits inside, with gain control to match |
@@ -77,7 +77,7 @@ All in one:      the down converter up to the resampler ─► the detector, wit
   up to 8 and 8.
 - The blocks of section 8 and the DMA channels come to 13 router inputs and 12 router outputs, counting two
   FFTs, two multipliers with two inputs each, and two outputs each on the NCO and the coefficient memory.
-- The DMA works with 300 MHz, and the router and the processing blocks with 350 MHz. Samples cross between the two clocks inside
+- The DMA works with 300 MHz, and the router and the processing blocks with 400 MHz. Samples cross between the two clocks inside
   the DMA, as beats of 128 bits, so a flow has a sample in every clock of the faster one. See [Two clocks](../ip/dsp_coproc/docs/dsp_coproc_1_0.md#two-clocks).
 - A 16 x 16 crossbar with 64-bit data was built as a trial for this device: 6,455 LUTs (5.5 %),
   meeting 300 MHz after routing, on its own. A full crossbar is affordable.
@@ -220,12 +220,12 @@ times. With no ADC, stalling loses nothing.
 Between blocks a sample always has 32+32 bits. Only in memory there are four formats, one for the
 samples from software and one for those to software, in the header of each packet:
 
-| Format | Bytes per sample | At 350 MSPS | |
+| Format | Bytes per sample | At 400 MSPS | |
 | --- | --- | --- | --- |
-| 16+16 bits | 4 | 1.4 GB/s | The usual one for samples from an ADC |
-| 18+18 bits, packed | 4.5 | 1.575 GB/s | A little more memory for 12 dB less rounding noise |
-| 24+24 bits, packed | 6 | 2.1 GB/s | Results as accurate as with 32+32 bits |
-| 32+32 bits | 8 | 2.8 GB/s | Nothing to convert for software |
+| 16+16 bits | 4 | 1.6 GB/s | The usual one for samples from an ADC |
+| 18+18 bits, packed | 4.5 | 1.8 GB/s | A little more memory for 12 dB less rounding noise |
+| 24+24 bits, packed | 6 | 2.4 GB/s | Results as accurate as with 32+32 bits |
+| 32+32 bits | 8 | 3.2 GB/s | Nothing to convert for software |
 
 Packed means that there are no unused bits between samples. The end of the packet is filled up to 4
 bytes with 0. In every format full scale is full scale of the stream. The DMA rounds on the way to
@@ -309,11 +309,11 @@ registers, stay where they are when a DMA channel or a block is added:
 
 With an 8K FFT and a reference of L samples, each FFT frame yields 8192 - L + 1 new samples:
 
-| Reference length | Input rate at 350 MHz |
+| Reference length | Input rate at 400 MHz |
 | --- | --- |
-| 1024 | 306 MSPS |
-| 2048 | 263 MSPS |
-| 4096 | 175 MSPS |
+| 1024 | 350 MSPS |
+| 2048 | 300 MSPS |
+| 4096 | 200 MSPS |
 
 The simulation of the complete design, from memory to memory, with an LFM pulse of 4096 samples over
 100 MHz at 125 MSPS:
@@ -327,7 +327,7 @@ The simulation of the complete design, from memory to memory, with an LFM pulse 
 | Echoes of -10, -15 and -20 dB to the noise come out at (Hamming window) | 25.2, 20.4 and 13.8 dB | 24.8, 19.8 and 14.8 dB |
 | Largest error next to double precision, 32 bit samples | -100 dB | |
 | The same with 16 bit samples in memory | -83 dB | |
-| Highest input rate, at 350 MHz | 175.1 MSPS | 175.0 MSPS |
+| Highest input rate, at 400 MHz | 200.1 MSPS | 200.0 MSPS |
 
 The echoes differ from the theory because of the noise at the peak itself. All FFT stages shift by one, so
 nothing can overflow, and the gain at the end makes up for it. `run.py` draws this plot after the
@@ -339,39 +339,41 @@ five echoes, 3 to 20 dB below the noise, give five detections at the right sampl
 
 ![Echoes found by the simulated design](detections.png)
 
-What exists has been routed for the KR260 part, without the processor, with 300 MHz for the DMA and 350 MHz for everything else
+What exists has been routed for the KR260 part, without the processor, with 300 MHz for the DMA and 400 MHz for everything else
 ([how](../README.md#building-with-vivado)):
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 34,135 (29 %) | 37 | 24 | 225 | 0.09 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 34,288 (29 %) | 37 | 24 | 225 | 0.05 ns |
 | DMA and router alone, 2 + 1 channels, all with 350 MHz | 4,574 (3.9 %) | 6 | | | 0.15 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be, all with 350 MHz | 25,281 (22 %) | 32 | | | 0.02 ns |
 
 Vivado stops improving a design once it meets the timing, so the slack goes up and down by some tenths
-of a nanosecond from one version to the next. The tightest paths are in the FIR, from the delay lines to the DSPs and to the next delay line.
-The same design also meets its timing with 320 and 375 MHz, which shows a reserve of some 7 %.
+of a nanosecond from one version to the next. The tightest path is in the FIR, from a delay line to a DSP.
+The builds count with the jitter of a real clock generator, which takes 0.02 ns. The chip itself allows 500 MHz: that is the limit of
+its UltraRAMs in this speed grade.
 
 The blocks of the complete coprocessor:
 
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
-| DMA | 3,735 | 6 | | |
-| Router, with all blocks connected | 5,088 | | | |
-| Coefficient memory | 895 | | 4 | 2 |
-| Complex multiplier, each of the two | 1,244 | | | 6 |
-| FFT of up to 8192 points, each of the two | 6,213 | 9 | 10 | 26 |
-| NCO | 1,223 | 0.5 | | 5 |
-| FIR, 32 DSPs each for I and Q | 3,367 | 8 | | 66 |
-| CFAR detector | 2,647 | 4.5 | | 4 |
-| Resampler | 2,083 | | | 84 |
+| DMA | 3,705 | 6 | | |
+| Router, with all blocks connected | 5,098 | | | |
+| Coefficient memory | 901 | | 4 | 2 |
+| Complex multiplier, each of the two | 1,243 | | | 6 |
+| FFT of up to 8192 points, each of the two | 6,265 | 9 | 10 | 26 |
+| NCO | 1,224 | 0.5 | | 5 |
+| FIR, 32 DSPs each for I and Q | 3,430 | 8 | | 66 |
+| CFAR detector | 2,643 | 4.5 | | 4 |
+| Resampler | 2,084 | | | 84 |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.
 
-Memory bandwidth: a stream is 1.4 GB/s with 16+16 bit samples and 2.8 GB/s with 32+32, see section 5. One
+Memory bandwidth: a stream is 1.6 GB/s with 16+16 bit samples and 3.2 GB/s with 32+32, see section 5. One
 128-bit port carries at most 4.8 GB/s in each direction at 300 MHz, and the DDR peaks at 19.2 GB/s. Two inputs
-of 32+32 bits need 5.6 GB/s, more than one port has. With packed 24+24 bits they need 4.2 GB/s.
+at full rate need 6.4 GB/s with 32+32 bits, more than one port has, and with packed 24+24 bits all of the 4.8 GB/s. Packed 18+18 bits
+(3.6 GB/s) and 16+16 bits (3.2 GB/s) leave room for the headers and for pauses of the memory.
 
 ## 10. The down converter
 
