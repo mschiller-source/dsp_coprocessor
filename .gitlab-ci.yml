@@ -20,6 +20,7 @@
 
 variables:
   TEST_PATTERN: ""
+  PYTHONUNBUFFERED: "1"  # each line of run.py is in the log at once
 
 stages:
   - lint
