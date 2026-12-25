@@ -102,7 +102,7 @@ Things to know:
 
 - `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"`, `resampler.png` after `"*tone_error*"`, `detections.png` after `"*detected_echoes*"` and `gps.png` after `--long`. In CI they are among the artifacts of the job.
 - Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too. With `DSP_COPROC_LOG_BUSES=1` in the environment the output also has every transfer on the AXI buses.
-- GHDL is much slower than NVC and Questa: up to 25 minutes for one test at the full size.
+- GHDL is much slower than NVC and Questa: up to 45 minutes for one test at the full size, and more on a slower machine.
 - A test counts as long if it takes more than 45 minutes on its own. Such tests only run with `--long`. There is one: `gps_one_second` sends one second of a GPS recording through all blocks, which takes about five hours with NVC.
 - The tests `gps_*` need the recording in [test_data](test_data/README.md). `git lfs pull` gets it. `--without-attributes .recording` leaves them out.
 - Tests with the attribute `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
@@ -156,7 +156,7 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | `nvc_long` | the tests that take more than 45 minutes each, which the other jobs leave out, with NVC | started by hand |
 | `vivado_ooc` | the build of the coprocessor with Vivado, see above. Its artifacts are the reports and the routed design | after `nvc_sim` when a push changes the design or the build, otherwise started by hand |
 
-All jobs have the `fpga` tag and run on the runner that has the tool installs and the license.
+All jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free.
 
 On GitHub, `.github/workflows/ci.yml` runs the same `lint` and `nvc_sim` for every push to `main` and every pull request. GHDL runs there when the workflow is started by hand with "Also run GHDL". GitHub's runners have no Questa and no Vivado, so those jobs are only on GitLab.
 

@@ -80,6 +80,7 @@ ghdl_sim:
   extends: .sim
   when: manual
   allow_failure: true
+  timeout: 3h  # more than an hour on the slower runner
   variables:
     VUNIT_SIMULATOR: ghdl
 
@@ -87,6 +88,7 @@ questa_sim:
   extends: .sim
   when: manual
   allow_failure: true
+  timeout: 3h  # more than an hour on the slower runner
   variables:
     VUNIT_SIMULATOR: modelsim
     RUN_ARGS: "--unique-sim"  # a simulator per test, see dsp_coproc_python/questa_1_0.py
