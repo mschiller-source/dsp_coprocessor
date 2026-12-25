@@ -1,20 +1,31 @@
 <!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
 # Test data
 
-Recordings that tests of the complete design use. They are in Git LFS: run `git lfs pull` if a file has only a few lines of text.
+Recordings of GPS L1 C/A signals, at 15.36 MSPS and centred on 1575.42 MHz. Each sample is I and Q, 16 bits each, signed, little endian.
 
-## GPS-L1-2022-03-27_15M36_1s.sc16
+| File | Length | Size | |
+| --- | --- | --- | --- |
+| `GPS-L1-2022-03-27_15M36_1s.sc16` | 1 second, 15,360,000 samples | 61 MB | The tests of the complete design use it |
+| `GPS-L1-2022-03-27_15M36.sc16` | 15 seconds, 230,400,000 samples | 922 MB | The other file is its first second. No test uses this one |
 
-One second of GPS L1 C/A signals: 15,360,000 complex samples at 15.36 MSPS, centred on 1575.42 MHz. Each sample is I and Q, 16 bits
-each, signed, little endian.
+They are in Git LFS: run `git lfs pull` if the first file has only a few lines of text. The long one is not part of that,
+because of its size. This gets it:
 
-It is made from [Recording of GPS L1 signals](https://doi.org/10.5281/zenodo.6394603) by Daniel Estévez, 2022, and licensed under
+```
+git lfs pull --include "test_data/GPS-L1-2022-03-27_15M36.sc16" --exclude ""
+```
+
+## Source
+
+Both are made from [Recording of GPS L1 signals](https://doi.org/10.5281/zenodo.6394603) by Daniel Estévez, 2022, and licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as the original is. The BSD licence of this repository does not
-apply to it.
+apply to them.
 
-Changes to the original: resampled from 4 to 15.36 MSPS, noise added, and cut to the first second.
+Changes to the original: resampled from 4 to 15.36 MSPS, and noise added. The short file is the start of the long one.
 
-What is in it, with the frequency next to the centre and the strength in 1 ms. The tests use PRN 12, 32, 11 and 31, and expect that
+## Satellites
+
+What is in the first second, with the frequency next to the centre and the strength in 1 ms. The tests use PRN 12, 32, 11 and 31, and expect that
 PRN 3 is not there:
 
 | Satellite | Carrier | Signal to noise ratio |

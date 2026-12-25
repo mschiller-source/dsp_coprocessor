@@ -41,7 +41,7 @@ defaults:
     shell: bash
 
 # Git LFS has pictures for the documents, and a recording that some tests use, 62 MB in all. Only the simulations get them,
-# because GitHub limits the LFS traffic of each month.
+# because GitHub limits the LFS traffic of each month. They do not get the long recording of 922 MB, see .lfsconfig.
 jobs:
   lint:
     runs-on: ubuntu-latest

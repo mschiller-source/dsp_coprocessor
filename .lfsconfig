@@ -1,0 +1,6 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# 922 MB that no test needs, so a clone and the CI jobs do not get them. test_data/README.md has the command that does.
+[lfs]
+	fetchexclude = test_data/GPS-L1-2022-03-27_15M36.sc16
