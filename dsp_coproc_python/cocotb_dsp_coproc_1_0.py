@@ -469,9 +469,15 @@ async def throughput(dut, memory_format):
     watcher = cocotb.start_soon(watch())
     await bridge(run)()
     watcher.cancel()
-    clocks = (times[-1] - times[0]) / bench.flow_clock_ns
-    dut._log.info(f"{count} samples in {clocks:.0f} clocks")
-    assert count / clocks > 0.995
+    # A beat cannot be written before its samples are there. Some wait longer, while the DMA gets its next descriptor, but
+    # after that it catches up. So the shortest delay, compared with a stream that never stops, only grows if the stream has
+    # stopped. The beginning does not count: the first samples wait for the memory, which takes a random time.
+    samples_per_beat = 16 / memory_format.data_bytes(1000) * 1000
+    delays = [time / bench.flow_clock_ns - number * samples_per_beat for number, time in enumerate(times)]
+    third = len(delays) // 3
+    stopped = min(delays[-third:]) - min(delays[third // 10:third])
+    dut._log.info(f"{count} samples, and the stream stopped for {stopped:.0f} clocks")
+    assert abs(stopped) < 0.002 * count
 
 
 async def real_sizes(dut):
