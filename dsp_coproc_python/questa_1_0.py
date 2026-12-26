@@ -1,6 +1,7 @@
 # Adapted from the run.py of SiriusHDL:
 #   Copyright (C) 2024 Associated Universities, Inc. Washington DC, USA.
-#   SPDX-License-Identifier: BSD-3-Clause, see licenses/siriushdl-BSD-3-Clause.txt
+#   SPDX-License-Identifier: BSD-3-Clause
+#   The text of the licence is in licenses/siriushdl-BSD-3-Clause.txt
 """Ends Questa simulations that have finished their test but do not return"""
 import os
 import signal

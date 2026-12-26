@@ -1,3 +1,6 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
@@ -7,7 +10,8 @@ name = "dsp_coproc_python"
 version = "0.1.0"
 description = "Testbenches, models and driver code of the DSP coprocessor"
 requires-python = ">=3.10"
-license = "BSD-2-Clause"
+license = "BSD-2-Clause AND BSD-3-Clause"  # the second one for what comes from SiriusHDL
+license-files = ["LICENSE", "licenses/*.txt"]
 
 [tool.setuptools]
-packages = ["dsp_coproc_python"]
+packages = ["dsp_coproc_python", "dsp_coproc_python.registers"]

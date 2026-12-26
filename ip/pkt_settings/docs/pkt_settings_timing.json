@@ -1,4 +1,5 @@
-{"head": {"text": "A header with two blocks. This block is the second one and has 3 settings"},
+{"notice": "Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause",
+ "head": {"text": "A header with two blocks. This block is the second one and has 3 settings"},
  "clocks": [0, 1, 2, 3, null, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
  "signal": [
   {"name": "i_clk", "wave": "p...|..........."},

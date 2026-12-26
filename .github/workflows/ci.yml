@@ -5,7 +5,7 @@
 # Vivado, so those jobs are only on GitLab.
 #
 # lint          Python checks, no file left out of run.py, vhdl_ls.toml and register maps up to date, documents of all
-#               blocks complete, all VHDL analyzed by NVC and GHDL
+#               blocks complete, a licence in every file, all VHDL analyzed by NVC and GHDL
 # sim (nvc)     every testbench with NVC, after lint
 # sim (ghdl)    the same with GHDL, only when asked for: Actions > CI > Run workflow, with "Also run GHDL"
 #
@@ -48,8 +48,9 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
-      image: ghcr.io/mschiller-source/fpga_docker:latest
+      image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
       options: --user root  # the checkout belongs to another user than the one of the image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -62,19 +63,22 @@ jobs:
       - run: python scripts/generate_vhdl_ls.py --check
       - run: python scripts/generate_registers.py --check
       - run: python scripts/check_docs.py
+      - run: python scripts/check_licences.py
       - run: python scripts/generate_timing.py --check
+      - run: python scripts/ci_image.py
       - run: VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
       - run: VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl
 
   sim:
     needs: lint
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.simulator == 'ghdl' && 360 || 90 }}  # NVC takes about 45. 360 are the most that GitHub allows.
     strategy:
       fail-fast: false
       matrix:
         simulator: ${{ fromJSON(inputs.ghdl && '["nvc", "ghdl"]' || '["nvc"]') }}
     container:
-      image: ghcr.io/mschiller-source/fpga_docker:latest
+      image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
       options: --user root
     env:
       VUNIT_SIMULATOR: ${{ matrix.simulator }}
@@ -86,7 +90,9 @@ jobs:
           lfs: true
       - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
       - name: Run the testbenches
-        run: python run.py --xunit-xml sim.xml --num-threads "$(nproc)" ${TEST_PATTERN:+"$TEST_PATTERN"}
+        run: |
+          python run.py --xunit-xml sim.xml --num-threads "$(nproc)" ${TEST_PATTERN:+"$TEST_PATTERN"}
+          grep -q "<testcase" sim.xml  # run.py is also content if no test matches the pattern
       # GitHub does not read test reports: this puts the result on the page of the run
       - name: Show the results
         if: always()

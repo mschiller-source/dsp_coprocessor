@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
 # Run once when the dev container is created (postCreateCommand in devcontainer.json).
 # Installs what the testbenches need on top of the image. Safe to run again by hand, e.g. after
 # pulling new submodule commits or a change to requirements_ci.txt.

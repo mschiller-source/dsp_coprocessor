@@ -1,4 +1,5 @@
-{"head": {"text": "Two packets for the same block. The second one waits until the first one has left"},
+{"notice": "Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause",
+ "head": {"text": "Two packets for the same block. The second one waits until the first one has left"},
  "clocks": [0, 1, 2, 3, 4, null, 9, 10, 11, 12, 13, null, 22, 23, 24, 25, 26, 27, 28, 29, 30, null, 34, 35, 36, 37, 38, 39, 40, 41, 42, null, 47, 48, 49, 50, 51, 52, 53, 54],
  "signal": [
   {"name": "i_clk", "wave": "p....|.....|.........|.........|........"},

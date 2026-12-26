@@ -18,6 +18,8 @@ from cocotb.triggers import FallingEdge
 
 UPDATE = os.environ.get("DSP_COPROC_UPDATE_TIMING") == "1"
 IP = Path(__file__).resolve().parent.parent / "ip"
+# JSON has no comments. This is a key that nothing looks for, see scripts/check_licences.py.
+NOTICE = "Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause"
 
 
 def bit(handle, index=None, when=None):
@@ -101,5 +103,5 @@ class Timing:
                 before = value
             signals.append({"name": name, "wave": wave, **({"data": texts} if texts else {})})
         lines = ",\n".join("  " + json.dumps(signal) for signal in signals)
-        return (f'{{"head": {json.dumps({"text": title})},\n "clocks": {json.dumps(numbers)},\n'
+        return (f'{{"notice": {json.dumps(NOTICE)},\n "head": {json.dumps({"text": title})},\n "clocks": {json.dumps(numbers)},\n'
                 f' "signal": [\n{lines}\n ]}}\n')

@@ -1,3 +1,6 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
 # For a virtual environment outside the fpga_docker image (scripts/create_venv.sh): the packages of
 # requirements_ci.txt, and what the image has besides them.
 -r requirements_ci.txt

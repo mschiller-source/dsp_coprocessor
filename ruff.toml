@@ -1,3 +1,6 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
 # Only the rules that find real mistakes: syntax errors, and what pyflakes finds
 line-length = 110
 extend-exclude = ["external_ip", "vunit_out"]

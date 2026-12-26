@@ -1,4 +1,5 @@
-{"head": {"text": "3 samples give 2 results: 42 samples give 5"},
+{"notice": "Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause",
+ "head": {"text": "3 samples give 2 results: 42 samples give 5"},
  "clocks": [0, 1, 2, null, 11, 12, 13, 14, 15, 16, null, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, null, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114],
  "signal": [
   {"name": "i_clk", "wave": "p..|......|...............|............."},

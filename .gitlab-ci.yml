@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: BSD-2-Clause
 #
 # lint          Python checks, no file left out of run.py, vhdl_ls.toml and register maps up to date, documents of all
-#               blocks complete, all VHDL analyzed by NVC and GHDL
+#               blocks complete, a licence in every file, all VHDL analyzed by NVC and GHDL
 # nvc_sim       every testbench with NVC, after lint
 # ghdl_sim      the same with GHDL, started by hand
 # questa_sim    the same with Questa, started by hand
 # nvc_long      the tests that take more than 45 minutes each, which the other jobs leave out, with NVC, started by hand
-# vivado_ooc    synthesis, place and route of the coprocessor at 327 and 450 MHz, out of context. Runs by itself
-#               when a push changes the design or the build, otherwise started by hand
-# vivado_board  the bitstream for the KR260, and the archive with all that the board needs, started by hand
+# vivado_board  the bitstream for the KR260, and the archive with all that the board needs. Runs by itself for a tag, and
+#               when a push to main changes something in the folders that it is made from, otherwise started by hand
+# vivado_ooc    synthesis, place and route of the coprocessor alone, out of context, started by hand
 #
 # .github/workflows/ci.yml has lint, nvc_sim and ghdl_sim for GitHub: keep the two in step.
 #
@@ -18,6 +18,11 @@
 #
 # Questa and Vivado are not in the image: the runner mounts them on /tools, with their licenses. Job
 # shells are not login shells, so these jobs read the script that puts the tools on the PATH.
+
+# A push does not cancel the pipeline of the one before it, or the bitstream of those changes would never be built
+workflow:
+  auto_cancel:
+    on_new_commit: none
 
 variables:
   TEST_PATTERN: ""
@@ -29,7 +34,8 @@ stages:
   - build
 
 default:
-  image: ghcr.io/mschiller-source/fpga_docker:latest
+  # By digest, so that a simulator only changes with a commit here: python scripts/ci_image.py --update
+  image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
   tags:
     - fpga
   before_script:
@@ -44,7 +50,9 @@ lint:
     - python scripts/generate_vhdl_ls.py --check
     - python scripts/generate_registers.py --check
     - python scripts/check_docs.py
+    - python scripts/check_licences.py
     - python scripts/generate_timing.py --check
+    - python scripts/ci_image.py
     - VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
     - VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl
 
@@ -54,6 +62,7 @@ lint:
     RUN_ARGS: ""
   script:
     - python run.py --xunit-xml "$CI_JOB_NAME.xml" --num-threads "$(nproc)" $RUN_ARGS ${TEST_PATTERN:+"$TEST_PATTERN"}
+    - grep -q "<testcase" "$CI_JOB_NAME.xml"  # run.py is also content if no test matches the pattern
   artifacts:
     when: always
     paths:
@@ -100,20 +109,59 @@ questa_sim:
     - vsim -version
     - !reference [.sim, script]
 
-vivado_ooc:
+# Both builds only wait for nvc_sim, not for simulations that somebody has started by hand. They take no files from it: GitLab
+# deletes those after a week, and then does not start a job that wants them.
+.vivado:
   stage: build
+  needs:
+    - job: nvc_sim
+      artifacts: false
+
+vivado_board:
+  extends: .vivado
+  variables:
+    GIT_DEPTH: "0"  # with all tags: the bitstream says which one was the last
   rules:
     # Like the other jobs, which have no rules: not once more for a merge request
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: never
-    # Without the "if", "changes" is true for every pipeline that is not a push
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+    # "changes" only sees the last push, and without the "if" it is true for every pipeline that is not a push. These are whole
+    # folders, with the tests: when nvc_sim fails after a change of the design, the push that repairs a test has to build it.
+    # The same for the two lists that lint wants every VHDL file in. After any other repair start it by hand.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes:
-        - ip/**/hdl/*.vhd
-        - ip/**/hdl/*.xdc
+        - LICENSE
+        - board/**/*
+        - dsp_coproc_python/**/*
+        - ip/**/*
+        - run.py
+        - scripts/build_*.py
+        - vhdl_ls.toml
         - vivado/*
-        - scripts/build_ooc.py
-        - dsp_coproc_python/compile_dsp_coproc.py
+    - when: manual
+      allow_failure: true
+  script:
+    - . /etc/profile.d/fpga-tools.sh
+    - vivado -version
+    - python scripts/build_board.py --output-path build/board
+  artifacts:
+    name: $CI_JOB_NAME-$CI_COMMIT_SHORT_SHA
+    when: always
+    paths:
+      - build/board/summary.md
+      - build/board/*.rpt
+      - build/board/vivado.log
+      - build/board/*.tar.gz  # all that the board needs, with the bitstream
+    expire_in: never  # it may be on a board for years, and has only 2 MB
+    reports:
+      junit: build/board/junit.xml
+
+vivado_ooc:
+  extends: .vivado
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
     - when: manual
       allow_failure: true
   script:
@@ -130,25 +178,3 @@ vivado_ooc:
     expire_in: 1 week
     reports:
       junit: build/ooc/junit.xml
-
-vivado_board:
-  stage: build
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      when: never
-    - when: manual
-      allow_failure: true
-  script:
-    - . /etc/profile.d/fpga-tools.sh
-    - vivado -version
-    - python scripts/build_board.py --output-path build/board
-  artifacts:
-    when: always
-    paths:
-      - build/board/summary.md
-      - build/board/*.rpt
-      - build/board/vivado.log
-      - build/board/*.tar.gz  # all that the board needs, with the bitstream
-    expire_in: 4 weeks
-    reports:
-      junit: build/board/junit.xml

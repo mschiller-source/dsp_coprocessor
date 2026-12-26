@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
-"""Check that every block has its document, and that the document fits the VHDL
+"""Check that every block has its document, that the document fits the VHDL, and that links in all documents lead somewhere
 
 ip/<block>/hdl/<block>_1_0.vhd needs ip/<block>/docs/<block>_1_0.md, with the sections of SECTIONS. For an entity
 the tables in "Generics" and "Inputs and outputs" must have every generic and port, with its type and direction:
@@ -16,14 +16,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SECTIONS = ("Block diagram", "Inputs and outputs", "Known issues")
+FOLDERS = ("", "docs/", "ip/*/docs/", "test_data/", "board/**/")
 CODE = re.compile(r"`([^`]*)`")
-LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
+LINK = re.compile(r"\]\(([^)#\s]*)(?:#([^)\s]*))?(?: +\"[^\"]*\")?\)")
 
 
 def interface(vhdl: str, entity: str) -> tuple:
     """({generic: (type, default)}, {port: (direction, type)}) of an entity, or None if there is none"""
     vhdl = re.sub(r"--.*", "", vhdl)
-    found = re.search(rf"\bentity\s+{entity}\s+is\b(.*?)\bend\s+entity\b", vhdl, re.DOTALL | re.IGNORECASE)
+    found = re.search(rf"\bentity\s+{entity}\s+is\b(.*?)\bend\s*(?:;|entity\b|{entity}\b)", vhdl, re.DOTALL | re.IGNORECASE)
     if not found:
         return None
     result = []
@@ -65,6 +66,35 @@ def rows(text: str) -> list:
     return [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines]
 
 
+def anchors(document: Path) -> set:
+    """What GitHub and GitLab call the headings of a document in a link"""
+    text = re.sub(r"^```.*?^```", "", document.read_text(encoding="utf-8"), flags=re.MULTILINE | re.DOTALL)
+    names = set()
+    for heading in re.findall(r"^#+ +(.+?) *$", text, flags=re.MULTILINE):
+        name = base = re.sub(r"[^\w\- ]", "", re.sub(r"\]\([^)]*\)", "", heading).lower()).replace(" ", "-")
+        number = 0
+        while name in names:  # the second one with the same name
+            number += 1
+            name = f"{base}-{number}"
+        names.add(name)
+    return names
+
+
+def links(document: Path) -> list:
+    """The links in a document that lead nowhere. Those to other places are not looked at."""
+    errors = []
+    text = re.sub(r"^ *```.*?^ *```|`[^`\n]*`", "", document.read_text(encoding="utf-8"), flags=re.MULTILINE | re.DOTALL)  # not in code
+    for link, anchor in LINK.findall(text):
+        target = document.parent / link if link else document
+        if "://" in link or link.startswith("mailto:"):
+            continue
+        if not target.exists():
+            errors.append(f"has a link to {link}, which does not exist")
+        elif anchor and target.suffix == ".md" and anchor not in anchors(target):
+            errors.append(f"has a link to {link}#{anchor}, but no heading there has this name")
+    return errors
+
+
 def compare(found: dict, text: str, what: str) -> list:
     """The differences between the generics or ports in the VHDL and a section of the document"""
     errors = []
@@ -99,8 +129,6 @@ def check(source: Path) -> list:
     errors = [f'has no section "{name}"' for name in SECTIONS if not parts.get(name, "").strip()]
     if "```mermaid" not in parts.get("Block diagram", "") and "](" not in parts.get("Block diagram", ""):
         errors.append("has no block diagram")
-    errors += [f"has a link to {link}, which does not exist" for link in LINK.findall(text)
-               if "://" not in link and not (document.parent / link).exists()]
     found = interface(source.read_text(encoding="utf-8"), source.stem)
     if found:
         errors += compare(found[0], parts.get("Generics", ""), "generic")
@@ -112,12 +140,20 @@ def main() -> int:
     sources = [path for block in sorted((ROOT / "ip").iterdir()) for path in sorted(block.glob("hdl/*.vhd"))
                if re.fullmatch(rf"{block.name}_\d+_\d+", path.stem)]
     failed = False
+    for name in sorted({path.parent.parent.name for path in ROOT.glob("ip/*/hdl/*.vhd")} - {path.parent.parent.name for path in sources}):
+        print(f"ERROR: ip/{name}/hdl has no {name}_<major>_<minor>.vhd")
+        failed = True
     for source in sources:
         for error in check(source):
             print(f"ERROR: {source.parent.parent.relative_to(ROOT).as_posix()}/docs/{source.stem}.md {error}")
             failed = True
+    documents = [path for folder in FOLDERS for path in sorted(ROOT.glob(f"{folder}*.md"))]
+    for document in documents:
+        for error in links(document):
+            print(f"ERROR: {document.relative_to(ROOT).as_posix()} {error}")
+            failed = True
     if not failed:
-        print(f"the documents of all {len(sources)} blocks fit the VHDL")
+        print(f"the documents of all {len(sources)} blocks fit the VHDL, and all links in {len(documents)} documents work")
     return 1 if failed else 0
 
 

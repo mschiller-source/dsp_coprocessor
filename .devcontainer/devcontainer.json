@@ -1,8 +1,10 @@
+// Copyright (c) 2026, Matthew Schiller
+// SPDX-License-Identifier: BSD-2-Clause
 {
     "name": "DSP Coprocessor",
     // Public image built from https://github.com/mschiller-source/fpga_docker; no login needed.
-    // This file follows .devcontainer/devcontainer.json of that project, and is the same as the one
-    // in siriushdl apart from the name; keep them in step.
+    // This file follows .devcontainer/devcontainer.json of that project, and is like the one in
+    // siriushdl; keep them in step.
     "image": "ghcr.io/mschiller-source/fpga_docker:latest",
     // Run on the host before the container is created or started.
     "initializeCommand": {
@@ -47,8 +49,9 @@
     "containerEnv": {
         // Keeps all Claude Code state, including .claude.json, inside the mounted directory.
         "CLAUDE_CONFIG_DIR": "/home/ubuntu/.claude",
-        // RDP login is "ubuntu" with this password. Set RDP_PASSWORD on the host to change it.
-        "RDP_PASSWORD": "${localEnv:RDP_PASSWORD:ubuntu}",
+        // RDP login is "ubuntu" with the RDP_PASSWORD of the host. If the host has none, nobody knows the
+        // password: set one in the container with "sudo passwd ubuntu". It is gone after a rebuild.
+        "RDP_PASSWORD": "${localEnv:RDP_PASSWORD}",
         // Token for gh (GitHub Actions runs and logs), set on the host; never stored in the repo.
         "GH_TOKEN": "${localEnv:GH_TOKEN}"
     },
@@ -62,7 +65,8 @@
         }
     },
     // A lock left by the previous container would make Chrome refuse the profile.
-    "postStartCommand": "rm -f /home/ubuntu/.config/google-chrome/Singleton*; start-xrdp",
+    // start-xrdp has a password that everybody knows for an empty RDP_PASSWORD, so it gets a random one.
+    "postStartCommand": "rm -f /home/ubuntu/.config/google-chrome/Singleton*; [ -n \"$RDP_PASSWORD\" ] || export RDP_PASSWORD=$(openssl rand -hex 16); start-xrdp",
     // Submodules, the project's Python packages and the claude command, see the script.
     "postCreateCommand": "bash .devcontainer/post-create.sh",
     "customizations": {

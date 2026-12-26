@@ -129,9 +129,12 @@ def check(output: Path, wanted: dict) -> dict:
         result["routing"].append(f"{counts['nets with routing errors']} nets with routing errors")
 
     for name, report in (("design rules", "drc.rpt"), ("methodology", "methodology.rpt")):
-        result[name] = [f"{report}: {row[1].lower()} {row[0]}, {row[2]}, {row[3]} times"
-                        for row in table_rows((output / report).read_text())
-                        if len(row) == 4 and row[1] in ("Error", "Critical Warning")]
+        text = (output / report).read_text()
+        rules = [row for row in table_rows(text) if len(row) == 4 and row[3].isdigit()]
+        result[name] = [f"{report}: {severity.lower()} {rule}, {description}, {count} times"
+                        for rule, severity, description, count in rules if severity in ("Error", "Critical Warning")]
+        if re.findall(r"^ *Checks found: (\d+)$", text, re.MULTILINE) != [str(sum(int(count) for *_, count in rules))]:
+            result[name].append(f"{report} is not complete")
     result["clock crossings"] = check_crossings(output, len(timing["clocks"]))
     if (output / "ports.txt").exists():
         result["clock crossings"] += check_ports(output, timing["clocks"])
@@ -139,6 +142,8 @@ def check(output: Path, wanted: dict) -> dict:
         result["synchronizers"] = check_synchronizers((output / "synchronizer_mtbf.rpt").read_text())
     log = (output / "vivado.log").read_text(errors="replace")
     result["messages"] = re.findall(r"^(?:ERROR|CRITICAL WARNING): .*", log, re.MULTILINE)
+    if "Exiting Vivado" not in log:
+        result["messages"].append("vivado.log is not complete")
     latches = used(output)["Register as Latch"][0]
     result["latches"] = [f"{latches:g} latches"] if latches else []
     return result
@@ -148,7 +153,7 @@ def check_crossings(output: Path, clocks: int) -> list:
     """What is wrong between the clocks: no synchronizer, no constraint, or bits too far apart"""
     problems = []
     text = (output / "cdc.rpt").read_text()
-    header = re.search(r"^Severity +Source Clock .*\n([- ]+)\n((?:.+\n)*)", text, re.MULTILINE)
+    header = re.search(r"^Severity +Source Clock .*\n([- ]+)\n((?:.+\n)*)\n", text, re.MULTILINE)
     rows = []
     if header:
         columns = [match.span() for match in re.finditer(r"-+", header[1])]
@@ -162,12 +167,15 @@ def check_crossings(output: Path, clocks: int) -> list:
             problems.append(f"{way}: paths without a constraint for the crossing ({row['Exceptions']})")
         if int(row["No ASYNC_REG"]):
             problems.append(f"{way}: {row['No ASYNC_REG']} synchronizers without the attribute ASYNC_REG")
-    skews = re.findall(r"^ +(?:Slow|Fast) +([\d.]+) +(-?[\d.]+) +(-?[\d.]+)$",
+    skews = re.findall(r"^ +(?:Slow|Fast) +([\d.]+) +(-?[\d.]+) +(-?[\d.]+)\n",
                        (output / "bus_skew.rpt").read_text(), re.MULTILINE)
     problems += [f"bus_skew.rpt: slack {slack} ns" for _, _, slack in skews if float(slack) < 0]
     if clocks > 1 and not (rows and skews):
         problems.append("the reports have no crossings")
-    groups = re.search(r"^CDC-6 +\w+ +(\d+) ", (output / "cdc_details.rpt").read_text(), re.MULTILINE)
+    details = (output / "cdc_details.rpt").read_text()
+    if clocks > 1 and not re.search(r"^ID +Severity +Count +Description *\n[- ]+\n(?:.+\n)+\n", details, re.MULTILINE):
+        problems.append("cdc_details.rpt has no list of the kinds of crossings")
+    groups = re.search(r"^CDC-6 +\w+ +(\d+) ", details, re.MULTILINE)
     if groups and len(skews) < int(groups[1]):
         problems.append(f"bus_skew.rpt: only {len(skews)} of the {groups[1]} groups of bits that cross have a constraint")
     return problems
