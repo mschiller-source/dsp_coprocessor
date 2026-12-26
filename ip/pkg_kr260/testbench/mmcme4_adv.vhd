@@ -45,7 +45,12 @@ end entity;
 architecture model of MMCME4_ADV is
 
   constant c_lock_time : time := 2 us;  -- of the real one: 100 us at the most
-  constant c_vco       : time := CLKIN1_PERIOD * real(DIVCLK_DIVIDE) / CLKFBOUT_MULT_F * 1 ns;
+  constant c_vco       : real := CLKIN1_PERIOD * real(DIVCLK_DIVIDE) / CLKFBOUT_MULT_F;  -- period in ns
+
+  -- Only the whole period is rounded to the resolution of the simulator, which can be as coarse as 1 ps. A rounded period of the VCO
+  -- would add up over the clocks of the VCO in it.
+  constant c_period_0  : time := c_vco * CLKOUT0_DIVIDE_F * 1 ns;
+  constant c_period_1  : time := c_vco * real(CLKOUT1_DIVIDE) * 1 ns;
 
   signal clocks        : std_logic_vector(0 to 1) := "00";
   signal locked_i      : std_logic := '0';
@@ -57,7 +62,7 @@ begin
   CLKOUT1  <= clocks(1);
   LOCKED   <= locked_i;
 
-  assert c_vco >= 0.625 ns and c_vco <= 1.25 ns
+  assert c_vco >= 0.625 and c_vco <= 1.25
     report "the VCO has to run at 800 to 1600 MHz" severity failure;
 
   -- It locks when its input has run for some time after a reset. When the input stops it loses the lock, and as the real one it only gets
@@ -83,8 +88,8 @@ begin
   begin
     wait until RST = '0' and rising_edge(CLKIN1);
     while RST = '0' and CLKIN1'last_event < 2.0 * CLKIN1_PERIOD * 1 ns loop
-      clocks(0) <= '1', '0' after c_vco * CLKOUT0_DIVIDE_F / 2.0;
-      wait for c_vco * CLKOUT0_DIVIDE_F;
+      clocks(0) <= '1', '0' after c_period_0 / 2;
+      wait for c_period_0;
     end loop;
   end process;
 
@@ -92,8 +97,8 @@ begin
   begin
     wait until RST = '0' and rising_edge(CLKIN1);
     while RST = '0' and CLKIN1'last_event < 2.0 * CLKIN1_PERIOD * 1 ns loop
-      clocks(1) <= '1', '0' after c_vco * CLKOUT1_DIVIDE / 2;
-      wait for c_vco * CLKOUT1_DIVIDE;
+      clocks(1) <= '1', '0' after c_period_1 / 2;
+      wait for c_period_1;
     end loop;
   end process;
 
