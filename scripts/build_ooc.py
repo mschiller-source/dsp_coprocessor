@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from dsp_coproc_python.compile_dsp_coproc import SOURCES  # noqa: E402
+from dsp_coproc_python.fpga_version_1_0 import FpgaVersion  # noqa: E402
 
 PART = "xck26-sfvc784-2LV-c"  # the one on the KR260
 # MHz. In the design with both clocks i_clk is that of the memory, and i_clk_flow that of the router and the blocks.
@@ -33,7 +34,7 @@ DMA_CLOCK, FLOW_CLOCK = 327.27, 450.0
 # What a clock manager adds, in ns. With this Vivado takes away 0.058 ns of each clock period. With one that makes
 # both clocks from 100 MHz it is less, 0.055 and 0.053 ns. A clock that comes from a port would have none.
 CLOCK_JITTER = 0.092
-RESULTS = ("*.rpt", "*.dcp", "*.bit", "*.bin", "*.tar.gz", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
+RESULTS = ("*.rpt", "*.dcp", "*.bit", "*.bin", "*.tar.gz", "version.mem", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
 STEPS = ("synth_design", "opt_design", "place_design", "phys_opt_design", "route_design")
 REPAIR = "phys_opt_after_route"  # only when the timing is not met after them
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
@@ -222,7 +223,9 @@ def summary(title: str, output: Path) -> str:
     cells = used(output)
     total = [f"{count:,g} ({100 * count / available:.1f} %)" for count, available in
              (cells[name] for name in ("CLB LUTs", "CLB Registers", "Block RAM Tile", "URAM", "DSPs"))]
+    version = output / "version.mem"  # only of a bitstream
     lines = [f"# {title}", "",
+             *(["```", FpgaVersion.from_file(version).text, "```", ""] if version.exists() else []),
              f"Part {PART}, " + ", ".join(f"clock {name} at {mhz:g} MHz" for name, mhz in timing["clocks"].items()), "",
              "| Slack | ns |", "| --- | --- |",
              *(f"| {name} | {slack} |" for name, slack in timing["slack"].items()), "",

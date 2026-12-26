@@ -21,6 +21,7 @@ flowchart LR
   router <--> mult1["16: pkt_complex_mult"]
   axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
   decoder --> dma
+  decoder --> version["axil_fpga_version"]
   decoder --> async["axil_async<br/>axil_decoder"]
   async --> coeff
   async --> fir
@@ -64,7 +65,7 @@ flowchart LR
 
 | Clock | MHz | What works with it |
 | --- | --- | --- |
-| `i_clk` | 327.27 | Both AXI ports, the DMA with its registers and the interrupt |
+| `i_clk` | 327.27 | Both AXI ports, the DMA with its registers and the interrupt, and `axil_fpga_version` |
 | `i_clk_flow` | 450 | The router and all processing blocks: one sample per clock on each route |
 
 The two can have any ratio and phase, and can also be the same clock. Data crosses in the DMA, as [beats of 128 bits](../../axi_sgdma/docs/axi_sgdma_1_0.md#two-clocks).
@@ -103,6 +104,7 @@ Both stay the same when a DMA channel or a block is added.
 | 14 | [CFAR detector](../../pkt_cfar/docs/pkt_cfar_1_0.md) | none |
 | 15 | [Resampler](../../pkt_resampler/docs/pkt_resampler_1_0.md) | none |
 | 16 | A second [complex multiplier](../../pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | none |
+| | [Which bitstream this is](../../axil_fpga_version/docs/axil_fpga_version_1_0.md) | from 0xF000 |
 
 ## Adding a block
 
@@ -122,6 +124,7 @@ Both stay the same when a DMA channel or a block is added.
 | `g_coeff_set_log2` | `positive` | `13` | A set has 2\*\*g_coeff_set_log2 coefficients |
 | `g_fft_max_log2` | `positive` | `13` | The largest FFT has 2\*\*g_fft_max_log2 points |
 | `g_fir_num_dsps` | `positive` | `32` | DSPs of the FIR for I, and as many for Q. It has 2 \* g_fir_num_dsps taps for each step of decimation |
+| `g_version_file` | `string` | `""` | The file that says [which bitstream this is](../../axil_fpga_version/docs/axil_fpga_version_1_0.md). Without one the registers from 0xF000 on are 0 |
 
 ## Inputs and outputs
 

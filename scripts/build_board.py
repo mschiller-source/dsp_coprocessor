@@ -9,6 +9,8 @@
 The bitstream, the reports, the log and the checkpoints go to build/board/<top>/, with summary.md and junit.xml as from
 build_ooc.py. The result is 1 if the build fails, misses its timing, or has another problem that build_ooc.py looks for.
 If it has none, there also is an archive with all that the board needs, see board/kr260/install.sh.
+
+The commit is in summary.md and in the bitstream: "dsp-coproc version" shows it on the board.
 """
 import argparse
 import os
@@ -33,7 +35,8 @@ def write_archive(top: str, board: str, output: Path) -> Path:
     image = output / f"{NAME}.bit.bin"
     (output / "bitstream.bif").write_text(f"all:\n{{\n    [destination_device = pl] {top}.bit\n}}\n")
     subprocess.run(["bootgen", "-image", "bitstream.bif", "-arch", "zynqmp", "-o", image.name, "-w"], cwd=output, check=True)
-    files = {path.name: path for path in (image, output / "summary.md", ROOT / "LICENSE", *sorted((ROOT / "board" / board).iterdir()))}
+    files = {path.name: path for path in (image, output / "summary.md", output / "version.mem", ROOT / "LICENSE",
+                                          *sorted((ROOT / "board" / board).iterdir()))}
     python = ROOT / "dsp_coproc_python"
     files |= {str(path.relative_to(ROOT)): path for path in (*sorted(python.glob("*.py")), *sorted((python / "registers").glob("*.py")))
               if not path.name.startswith(NOT_ON_THE_BOARD)}
@@ -41,13 +44,15 @@ def write_archive(top: str, board: str, output: Path) -> Path:
     archive = output / f"{folder}.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         for name, path in files.items():
-            tar.add(path, f"{folder}/{name}", filter=no_owner)
+            tar.add(path, f"{folder}/{name}", filter=for_everyone)
     return archive
 
 
-def no_owner(entry: tarfile.TarInfo) -> tarfile.TarInfo:
+def for_everyone(entry: tarfile.TarInfo) -> tarfile.TarInfo:
+    """The owner and the rights, whoever builds it. In a job of GitLab anybody may write to all files."""
     entry.uid = entry.gid = 0
     entry.uname = entry.gname = "root"
+    entry.mode = 0o755 if entry.mode & 0o100 else 0o644
     return entry
 
 

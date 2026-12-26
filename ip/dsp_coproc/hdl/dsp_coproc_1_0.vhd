@@ -22,6 +22,7 @@
 --   0x0000  DMA, see axi_sgdma
 --   0x1000  coefficient memory, see pkt_coeff_memory_regs
 --   0x2000  FIR filter, see pkt_fir_regs
+--   0xF000  which bitstream this is, see axil_fpga_version_regs. It is the last window, and stays there for good
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
 -- SPDX-License-Identifier: BSD-2-Clause
@@ -43,7 +44,8 @@ entity dsp_coproc_1_0 is
     g_coeff_sets        : positive := 4;
     g_coeff_set_log2    : positive := 13;
     g_fft_max_log2      : positive := 13;
-    g_fir_num_dsps      : positive := 32  -- for I, and as many for Q
+    g_fir_num_dsps      : positive := 32;  -- for I, and as many for Q
+    g_version_file      : string := ""     -- which vivado/fpga_version.tcl has written, or "" if nobody has to know
   );
   port (
     i_clk          : in  std_logic;
@@ -183,8 +185,8 @@ architecture rtl of dsp_coproc_1_0 is
 
   signal axil_in             : t_axil_to_slave;
   signal axil_out            : t_axil_from_slave;
-  signal axil_to_parts       : t_axil_to_slave_array(0 to 1);    -- the DMA, and all blocks together
-  signal axil_from_parts     : t_axil_from_slave_array(0 to 1);
+  signal axil_to_parts       : t_axil_to_slave_array(0 to 2);    -- the DMA, the version, and all blocks together
+  signal axil_from_parts     : t_axil_from_slave_array(0 to 2);
 
   -- From here on all signals are with i_clk_flow
   signal axil_to_flow        : t_axil_to_slave;
@@ -252,7 +254,7 @@ begin
   m_axi_arprot   <= "000";
 
   decoder : entity dsp_coproc.axil_decoder_1_0
-    generic map (g_windows => (0, c_axil_others), g_window_log2 => 12)
+    generic map (g_windows => (0, 15, c_axil_others), g_window_log2 => 12)
     port map (
       i_clk    => i_clk,
       i_reset  => reset,
@@ -262,12 +264,21 @@ begin
       i_slaves => axil_from_parts
     );
 
+  version : entity dsp_coproc.axil_fpga_version_1_0
+    generic map (g_file => g_version_file)
+    port map (
+      i_clk   => i_clk,
+      i_reset => reset,
+      i_axil  => axil_to_parts(1),
+      o_axil  => axil_from_parts(1)
+    );
+
   axil_crossing : entity dsp_coproc.axil_async_1_0
     port map (
       i_clk_master   => i_clk,
       i_reset_master => reset,
-      i_master       => axil_to_parts(1),
-      o_master       => axil_from_parts(1),
+      i_master       => axil_to_parts(2),
+      o_master       => axil_from_parts(2),
       i_clk_slave    => i_clk_flow,
       i_reset_slave  => reset_flow,
       o_slave        => axil_to_flow,

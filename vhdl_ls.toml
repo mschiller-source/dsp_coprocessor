@@ -40,6 +40,8 @@ dsp_coproc.files = [
   "ip/axil_async/testbench/axil_async_cocotb_1_0.vhd",
   "ip/axil_decoder/hdl/axil_decoder_1_0.vhd",
   "ip/axil_decoder/hdl/pkg_axil_1_0.vhd",
+  "ip/axil_fpga_version/hdl/axil_fpga_version_1_0.vhd",
+  "ip/axil_fpga_version/testbench/axil_fpga_version_cocotb_1_0.vhd",
   "ip/axis_skidbuffer/hdl/axis_skidbuffer_1_0.vhd",
   "ip/dsp_coproc/hdl/dsp_coproc_1_0.vhd",
   "ip/dsp_coproc_loopback/hdl/dsp_coproc_loopback_1_0.vhd",

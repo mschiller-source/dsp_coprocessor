@@ -8,6 +8,7 @@ import contextlib
 import io
 import os
 import random
+import re
 import struct
 import tempfile
 import threading
@@ -16,10 +17,13 @@ from pathlib import Path
 from unittest import mock
 
 from dsp_coproc_python import kr260_1_0 as kr260
+from dsp_coproc_python.fpga_version_1_0 import WINDOW
 from dsp_coproc_python.sgdma_1_0 import DmaError
+from dsp_coproc_python.tb_kr260_1_0 import TEXT, VERSION
 
 ADDRESSES = {kr260.RINGS: 0x1010_0000, kr260.DATA: 0x2000_1000}
 SIZES = {kr260.RINGS: 0x1_0000, kr260.DATA: 0x10_0000}
+NO_BLOCK = [0xFFFFFFFF] * len(VERSION)  # how a bitstream without the block axil_fpga_version answers
 
 
 class Uio:
@@ -111,7 +115,9 @@ class Files(unittest.TestCase):
         self.clock = True
         firmware = Path(folder.name) / "firmware-name"
         firmware.write_bytes(b"dsp-coproc.bit.bin\0")
-        for name, value in (("SYSTEM", self.system), ("DEVICES", self.devices), ("Sgdma", self.sgdma), ("FIRMWARE_NAME", firmware),
+        memory_info = Path(folder.name) / "meminfo"
+        memory_info.write_text("MemTotal:        4015864 kB\nCmaTotal:         819200 kB\nCmaFree:          810112 kB\n")
+        for name, value in (("MEMORY_INFO", memory_info), ("SYSTEM", self.system), ("DEVICES", self.devices), ("Sgdma", self.sgdma), ("FIRMWARE_NAME", firmware),
                             ("OVERLAYS", Path(folder.name) / "overlays"),
                             ("clocks_run", lambda: self.clock)):
             self.replace(kr260, name, value)
@@ -310,6 +316,14 @@ class LoadTest(Files):
             stream.__enter__()
             self.addCleanup(stream.__exit__, None, None, None)
         self.sgdma.return_value.num_from_software, self.sgdma.return_value.num_to_software = 2, 1
+        self.replace(kr260, "VERSION_FILE", self.devices.with_name("version.mem"))
+        self.bitstream(installed=VERSION, in_the_fpga=VERSION)
+
+    def bitstream(self, installed, in_the_fpga):
+        kr260.VERSION_FILE.write_text("".join(f"{word:08X}\n" for word in installed))
+        with open(self.devices / "uio1", "r+b") as registers:
+            registers.seek(WINDOW)
+            registers.write(struct.pack(f"<{len(in_the_fpga)}I", *in_the_fpga))
 
     def run_command(self, command, check):
         self.commands.append(" ".join(command))
@@ -339,13 +353,53 @@ class LoadTest(Files):
         self.start_without()
         self.assertRaisesRegex(kr260.BoardError, "not loaded", kr260.unload)
         kr260.load()
-        self.assertEqual(self.commands, ["modprobe -a uio_pdrv_genirq u-dma-buf", "xmutil unloadapp", "xmutil loadapp dsp-coproc",
-                                         "udevadm settle"])
+        self.assertEqual(self.commands, ["modprobe uio_pdrv_genirq of_id=generic-uio", "modprobe u-dma-buf", "xmutil unloadapp",
+                                         "xmutil loadapp dsp-coproc", "udevadm settle"])
         self.assertEqual(self.rights, [("uio1", "dsp-coproc")])
         self.assertEqual((self.devices / "uio1").stat().st_mode & 0o777, 0o660)
         self.assertRaisesRegex(kr260.BoardError, "loaded already", kr260.load)
         kr260.unload()
         self.assertFalse(kr260.is_loaded())
+
+    def test_other_bitstream(self):
+        """The FPGA has not taken the one that is installed. Then only root can use it, and unload it."""
+        other = list(VERSION)
+        other[1] += 1  # a second later
+        for words, text in ((other, "v1.2.3-4-g89abcdef, made 2026-12-31 23:59 UTC"), (NO_BLOCK, "a bitstream that does not say what it is")):
+            with self.subTest(text):
+                self.start_without()
+                self.bitstream(installed=VERSION, in_the_fpga=words)
+                self.assertRaisesRegex(kr260.BoardError, f"another bitstream .*: {text}", kr260.load)
+                self.assertEqual(self.rights, [])
+                kr260.unload()
+                self.assertFalse(kr260.is_loaded())
+
+    def test_no_version_file(self):
+        """Or a damaged one. Nothing changes then."""
+        self.start_without()
+        contents = kr260.VERSION_FILE.read_text()
+        for damaged in ("", contents[:len(contents) // 2], contents.replace("0", "x", 1)):
+            kr260.VERSION_FILE.write_text(damaged)
+            self.assertRaisesRegex(kr260.BoardError, "installation is damaged", kr260.load)
+        kr260.VERSION_FILE.unlink()
+        self.assertRaises(FileNotFoundError, kr260.load)
+        self.assertEqual(self.commands, [])
+
+    def test_version(self):
+        unknown = "This bitstream does not say what it is"
+        for words, text in ((VERSION, TEXT), ([0] * len(VERSION), unknown), (NO_BLOCK, unknown)):
+            self.bitstream(installed=VERSION, in_the_fpga=words)
+            output = io.StringIO()
+            with mock.patch.object(kr260.sys, "argv", ["dsp-coproc", "version"]), contextlib.redirect_stdout(output):
+                self.assertEqual(kr260.main(), 0)
+            self.assertEqual(output.getvalue(), text + "\n")
+        self.clock = False  # only root can see that
+        with mock.patch.object(kr260.os, "geteuid", return_value=0):
+            self.assertRaisesRegex(kr260.BoardError, "no clock", kr260.version)
+        self.clock = True
+        with kr260.Kr260Hardware():
+            self.assertRaisesRegex(kr260.BoardError, "another program", kr260.version)
+        self.assertEqual(self.sgdma.return_value.stop_all.call_count, 2)  # by the lines above, not by version()
 
     def test_no_clock(self):
         """No register is used then, and nothing stays that others could use"""
@@ -367,16 +421,45 @@ class LoadTest(Files):
 
     def test_devices_missing(self):
         """An overlay of which only a part works is taken away again, by both commands"""
-        for name in (kr260.RINGS, kr260.DATA, "uio1"):
+        for name, shown in ((kr260.RINGS, kr260.RINGS), (kr260.DATA, kr260.DATA), ("uio1", r"dsp-coproc \(the registers\)")):
             with self.subTest(name):
                 self.missing = None
                 self.start_without()
                 self.missing = name
-                self.assertRaisesRegex(kr260.BoardError, "do not appear", kr260.load)
+                self.assertRaisesRegex(kr260.BoardError, rf"these devices do not appear: {shown}\. See", kr260.load)
                 self.assertFalse(kr260.is_loaded())
                 self.run_command(["xmutil", "loadapp"], False)
                 kr260.unload()
                 self.assertFalse(kr260.is_loaded())
+
+    def test_no_memory_driver(self):
+        """After an update of Linux. Ubuntu's application stays loaded then."""
+        self.start_without()
+
+        def run(command, check):
+            self.commands.append(" ".join(command))
+            if command == ["modprobe", "u-dma-buf"]:
+                raise kr260.subprocess.CalledProcessError(1, command)
+        with mock.patch.object(kr260.subprocess, "run", run):
+            self.assertRaisesRegex(kr260.BoardError, r"u-dma-buf for Linux \S+\. To build it, run install.sh", kr260.load)
+        self.assertEqual(self.commands, ["modprobe uio_pdrv_genirq of_id=generic-uio", "modprobe u-dma-buf"])
+
+    def test_little_contiguous_memory(self):
+        self.start_without()
+        for text, megabytes in (("CmaTotal:          32768 kB\n", 32), ("MemTotal: 4015864 kB\n", 0), ("CmaTotal:         262144 kB\n", 256)):
+            with self.subTest(text):
+                kr260.MEMORY_INFO.write_text(text)
+                self.assertRaisesRegex(kr260.BoardError, f"has {megabytes} MB of contiguous memory", kr260.load)
+        self.assertEqual(self.commands, [])
+
+    def test_overlay(self):
+        """It has the names that the driver looks for, and no more memory than load() asks for"""
+        overlay = (Path(__file__).parents[1] / "board" / "kr260" / "dsp-coproc.dtso").read_text()
+        self.assertEqual(re.findall(r'(?:device|firmware|uio)-name = "([^"]+)"', overlay),
+                         [f"{kr260.NAME}.bit.bin", kr260.NAME, kr260.RINGS, kr260.DATA])
+        sizes = [int(size, 16) for size in re.findall(r"\bsize = <(0x[0-9a-fA-F]+)>", overlay)]
+        self.assertEqual(len(sizes), 2)
+        self.assertLessEqual(sum(sizes) + (8 << 20), kr260.CONTIGUOUS_MB << 20)  # and a bitstream of 6.6 MB
 
     def test_other_logic(self):
         """What has no DMA of ours can be unloaded"""
@@ -414,6 +497,36 @@ class LoadTest(Files):
                     kr260.unload()
                 self.assertEqual(removed, ["dsp-coproc_image_0"])
                 self.assertFalse(kr260.is_loaded())
+
+    def test_service_has_forgotten_the_other_application(self):
+        """xmutil does not take away what Ubuntu has loaded then, and Linux would refuse ours"""
+        for removable in (True, False):
+            with self.subTest(removable):
+                self.start_without()
+                self.commands.clear()
+                for name in ("k26-starter-kits_image_1", "camera"):  # the second one has no bitstream, and nothing to do with this
+                    (kr260.OVERLAYS / name).mkdir(parents=True, exist_ok=True)
+
+                def run(command, check):
+                    if command == ["xmutil", "loadapp", kr260.NAME]:
+                        self.assertFalse(kr260.FIRMWARE_NAME.exists(), "Linux refuses a second bitstream")
+                    if command == ["xmutil", "unloadapp"]:
+                        self.commands.append("xmutil unloadapp")
+                    else:
+                        self.run_command(command, check)
+
+                def remove(folder):
+                    self.assertEqual(folder.name, "k26-starter-kits_image_1")
+                    self.assertIn("xmutil unloadapp", self.commands)  # the service first, which may still know it
+                    if removable:
+                        kr260.FIRMWARE_NAME.unlink()
+                with mock.patch.object(kr260.subprocess, "run", run), mock.patch.object(Path, "rmdir", remove):
+                    if removable:
+                        kr260.load()
+                        self.assertTrue(kr260.is_loaded())
+                    else:
+                        self.assertRaisesRegex(kr260.BoardError, "restart the board", kr260.load)
+                        self.assertNotIn("xmutil loadapp dsp-coproc", self.commands)
 
     def test_error_message(self):
         for error, message in ((TimeoutError(), "ERROR: TimeoutError\n"), (kr260.BoardError("no board"), "ERROR: no board\n")):

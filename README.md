@@ -121,7 +121,7 @@ python scripts/build_ooc.py pkt_fir_1_0 -g g_block_id=13      # one block, with 
 python scripts/build_ooc.py -c i_clk=250 -c i_clk_flow=250    # with other clocks, in MHz
 ```
 
-`build_board.py` makes the bitstream, and an archive with all that the board needs. [This is how to use it](ip/kr260/docs/kr260_1_0.md#on-the-board). It needs no Xilinx IP. It makes the same checks as `build_ooc.py`, but for the one of the clocks at the ports.
+`build_board.py` makes the bitstream, and an archive with all that the board needs. [This is how to use it](ip/kr260/docs/kr260_1_0.md#on-the-board). The bitstream says [which commit it was made from](ip/kr260/docs/kr260_1_0.md#which-bitstream-is-it). It needs no Xilinx IP. It makes the same checks as `build_ooc.py`, but for the one of the clocks at the ports.
 
 `build_ooc.py` synthesizes, places and routes the design for the KR260 part, out of context: on its own, without pins and without the processor. The DMA gets 327.27 MHz (`i_clk`) and everything else 450 MHz (`i_clk_flow`), both with the jitter of a real clock generator. If a path is still too long after routing, Vivado gets one more pass over the routed design to repair it. The build fails if the timing is not met, if a net is not routed, if something crosses from one clock to the other without a synchronizer or a constraint, if a port is used with the wrong clock, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc), for the board in [vivado/kr260.xdc](vivado/kr260.xdc), and those between the two clocks next to the VHDL of what crosses there, for example [sync_bits_1_0.xdc](ip/sync_bits/hdl/sync_bits_1_0.xdc).
 
@@ -175,13 +175,14 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 
 | Block | What it is | Tests |
 | --- | --- | --- |
-| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 136, and those of `dsp_coproc_loopback` |
+| [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 137, and those of `dsp_coproc_loopback` |
 | [axi_to_axil](ip/axi_to_axil/docs/axi_to_axil_1_0.md) | Connects an AXI4 port of a processor to registers with AXI4-Lite | 18 |
 | [axil_async](ip/axil_async/docs/axil_async_1_0.md) | Takes AXI4-Lite accesses from one clock to another one | 6 |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
+| [axil_fpga_version](ip/axil_fpga_version/docs/axil_fpga_version_1_0.md) | Tells software which bitstream is in the FPGA: the commit, when and how it was made. [Registers](ip/axil_fpga_version/docs/axil_fpga_version_regs_1_0.md) | 6 |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
 | [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 52, and a long one |
-| [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 43 |
+| [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 44 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 16 |
 | [kr260](ip/kr260/docs/kr260_1_0.md) | The top level for the KRIA KR260: the coprocessor with the processor system, its clocks, and how to use it on the board | 3 |

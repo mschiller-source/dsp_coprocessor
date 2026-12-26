@@ -1,6 +1,7 @@
 # parameterize_test and output_file_path are adapted from SiriusHDL:
 #   Copyright (C) 2024 Associated Universities, Inc. Washington DC, USA.
-#   SPDX-License-Identifier: BSD-3-Clause, see licenses/siriushdl-BSD-3-Clause.txt
+#   SPDX-License-Identifier: BSD-3-Clause
+#   The text of the licence is in licenses/siriushdl-BSD-3-Clause.txt
 # The rest:
 #   Copyright (c) 2026, Matthew Schiller
 #   SPDX-License-Identifier: BSD-2-Clause
@@ -14,13 +15,14 @@ import sys
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer
+from cocotbext.axi.stream import StreamSink
 
 from dsp_coproc_python.packet_1_0 import MAX_HOPS, Destination, Hop, MemoryFormat, PacketHeader, Tsf, Tsi
 
 CLOCK_NS = 4  # of everything that is tested with one clock
 DMA_CLOCK_PS, FLOW_CLOCK_PS = 3056, 2222  # 327 and 450 MHz, the two clocks the complete design is for
 # Simulated time after which a test fails. Without it a design that never stops, or never answers,
-# would keep the test running for ever. The longest test takes 1.8 ms, but for the long one, which sets its own limit.
+# would keep the test running for ever. The longest test takes 1.4 ms, but for those that set a limit of their own.
 LIMIT_MS = 6
 LOG_BUSES = os.environ.get("DSP_COPROC_LOG_BUSES") == "1"
 BUSES = ("s_axil", "s_axi", "s_axis", "m_axis", *(f"{side}{number}_axis" for side in "sm" for number in range(16)))
@@ -120,6 +122,25 @@ def random_pauses(probability: float, rng: random.Random):
     """A pause generator for the AXI stream models of cocotbext-axi"""
     while True:
         yield rng.random() < probability
+
+
+def pause_channels(probability: float, rng: random.Random, *channels) -> None:
+    """Random pauses at this end of AXI channels
+
+    Where it gives ready, it waits for half of the beats until it sees valid. AXI allows that, so the design must not wait for ready
+    before it shows valid. For the others ready can come before valid, and go again. With a probability of 0 there are no pauses, and
+    this end is always ready.
+    """
+    def until_valid(valid, pauses):
+        wait = True
+        for pause in pauses:
+            if valid.value == 1:
+                wait = rng.random() < 0.5  # for the next beat
+            yield pause or (wait and valid.value != 1)  # before a reset it can also be undefined
+
+    for channel in channels if probability else ():
+        pauses = random_pauses(probability, rng)
+        channel.set_pause_generator(until_valid(channel.valid, pauses) if isinstance(channel, StreamSink) else pauses)
 
 
 def random_header(rng: random.Random, max_settings: int = 6, **fields) -> PacketHeader:

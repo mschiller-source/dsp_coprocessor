@@ -7,17 +7,20 @@
 It is for the board and for the simulation of its top level, so it does not import cocotb. It resets the blocks and uses the
 first DMA channel in each direction, and writes over coefficient sets. So nothing else may use the coprocessor meanwhile.
 """
+import contextlib
+
 import numpy as np
 
 from dsp_coproc_python.blocks_1_0 import Cfar, CoeffMemory, FirFilter, cfar_hop, complex_mult_hop, route, to_software_hop
 from dsp_coproc_python.correlator_1_0 import Correlator
 from dsp_coproc_python.detections_1_0 import Detections
 from dsp_coproc_python.down_converter_1_0 import DownConverter
+from dsp_coproc_python.fpga_version_1_0 import FpgaVersion
 from dsp_coproc_python.model_1_0 import Stream, cfar
 from dsp_coproc_python.packet_1_0 import Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
 from dsp_coproc_python.samples_1_0 import to_memory
-from dsp_coproc_python.sgdma_1_0 import EVENT_DONE, DropReason, Hardware, Sgdma
+from dsp_coproc_python.sgdma_1_0 import EVENT_DONE, DmaError, DropReason, Hardware, Sgdma
 
 SAMPLE_RATE = 125e6
 
@@ -35,6 +38,7 @@ class SelfTest:
         self.samples = samples
         self.report = report
         self.hardware = hardware
+        report(f"FPGA: {FpgaVersion.read(hardware)}")
         self.dma = Sgdma(hardware)
         report(f"DMA: {self.dma.num_from_software} channels from software, {self.dma.num_to_software} to software")
         self.dma.stop_all()  # nobody knows what the program before this one has left
@@ -50,16 +54,32 @@ class SelfTest:
         try:
             for number in range(rounds):
                 for check in (self.interrupt, self.straight_back, self.unknown_block, self.down_converter, self.correlator, self.detector):
-                    start = self.hardware.now()
-                    try:
-                        check()
-                    except Exception as error:  # what stops the channels below may fail too, and hide this one
-                        self.report(f"{check.__name__}: {type(error).__name__}, {error}")
-                        raise
-                    self.report(f"{check.__name__}: good, {self.hardware.now() - start:.3g} s")
-        finally:
-            for channel in (self.from_software, self.to_software):
-                channel.stop()
+                    self._run(check)
+        except BaseException:
+            for channel in channels:
+                with contextlib.suppress(DmaError, TimeoutError):  # if nothing moves it cannot stop either. The first error says more.
+                    channel.stop()
+            raise
+        for channel in channels:
+            channel.stop()
+
+    def _run(self, check) -> None:
+        start, dropped = self.hardware.now(), self.from_software.dropped
+        try:
+            check()
+        except Exception as error:
+            self.report(f"{check.__name__}: {type(error).__name__}, {error}")
+            self.report(self.state(dropped))  # before stop() clears it
+            raise
+        self.report(f"{check.__name__}: good, {self.hardware.now() - start:.3g} s")
+
+    def state(self, dropped_before: int) -> str:
+        """Where both channels are, to find out why nothing has come back. See "If the test fails" in kr260_1_0.md."""
+        sent, received = self.from_software, self.to_software
+        dropped = (sent.dropped - dropped_before) & 0xFFFF
+        return (f"from software: head {sent.head}, tail {sent.next}, error {sent.error.name}, {dropped} packets dropped"
+                f"{', the last one because of ' + sent.drop_reason.name if dropped else ''}. "
+                f"To software: head {received.head}, next {received.next}, error {received.error.name}")
 
     def noise(self, count: int, level: float = 0.1) -> np.ndarray:
         """Complex noise, 1 is full scale"""

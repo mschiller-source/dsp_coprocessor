@@ -7,6 +7,8 @@
     ip/<block>/docs/<map>.md                 documentation
     dsp_coproc_python/registers/<map>.py     addresses and bits for software
 
+A block that has all its registers in a RAM needs no VHDL for them, see IN_A_RAM.
+
 The results are in the repository, so that simulation and synthesis do not need cheby.
 With --check nothing is written; the result is 1 if a file is not what cheby generates now.
 """
@@ -17,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+IN_A_RAM = ("axil_fpga_version_regs_1_0",)
 NOTICE = ["Copyright (c) 2026, Matthew Schiller", "SPDX-License-Identifier: BSD-2-Clause"]
 
 
@@ -44,14 +47,15 @@ def body(text: str, comment: str) -> str:
 def generate(source: Path) -> dict:
     block = source.parent.parent
     name = source.stem
-    vhdl = body(cheby(source, "--hdl", "vhdl", "--gen-hdl", None), "--")
     python = body(cheby(source, "--consts-style", "python", "--gen-consts", None), "#")
     # The names of cheby repeat the name of the map, which is the name of the module here
     python = python.replace(f"{name.upper()}_", "")
     markdown = cheby(source, "--doc", "md", "--gen-doc", None)
-    return {block / "hdl" / f"{name}.vhd": notice("--", source) + vhdl,
-            ROOT / "dsp_coproc_python" / "registers" / f"{name}.py": notice("#", source) + python,
-            block / "docs" / f"{name}.md": "<!--\n" + notice(" ", source) + "-->\n" + markdown.rstrip() + "\n"}
+    result = {ROOT / "dsp_coproc_python" / "registers" / f"{name}.py": notice("#", source) + python,
+              block / "docs" / f"{name}.md": "<!--\n" + notice(" ", source) + "-->\n" + markdown.rstrip() + "\n"}
+    if name not in IN_A_RAM:
+        result[block / "hdl" / f"{name}.vhd"] = notice("--", source) + body(cheby(source, "--hdl", "vhdl", "--gen-hdl", None), "--")
+    return result
 
 
 def main() -> int:

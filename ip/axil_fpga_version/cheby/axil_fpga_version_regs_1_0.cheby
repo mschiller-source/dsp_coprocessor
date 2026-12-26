@@ -1,0 +1,99 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# After changing this file run scripts/generate_registers.py, and change vivado/fpga_version.tcl, which writes the values.
+# The first five registers and the text are where aximm_fpga_version of siriushdl has them, so software can read both.
+memory-map:
+  name: axil_fpga_version_regs_1_0
+  bus: axi4-lite-32
+  description: Which bitstream is in the FPGA
+  comment: |
+    All values come from vivado/fpga_version.tcl, which runs when the bitstream is made. If it did not run, all are 0.
+  children:
+  - reg:
+      name: date
+      description: When the bitstream was made, in UTC
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: month
+          description: From 1 to 12
+          range: 3-0
+      - field:
+          name: day
+          range: 12-8
+      - field:
+          name: year
+          range: 31-16
+  - reg:
+      name: time
+      description: When and how the bitstream was made
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: second
+          range: 5-0
+      - field:
+          name: minute
+          range: 13-8
+      - field:
+          name: hour
+          range: 20-16
+      - field:
+          name: automatic
+          description: GitLab has made it, and nobody by hand
+          range: 24
+      - field:
+          name: release
+          description: GitLab has made it from a tag
+          range: 25
+      - field:
+          name: branch
+          description: GitLab has made it from a branch that is not the main one
+          range: 26
+      - field:
+          name: main
+          description: GitLab has made it from the main branch
+          range: 27
+      - field:
+          name: changed
+          description: Some files were not as in the commit
+          range: 28
+  - reg:
+      name: release
+      description: The last tag with a name such as v1.2.3, on this commit or before it. 0 if there is none
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: patch
+          range: 7-0
+      - field:
+          name: minor
+          range: 15-8
+      - field:
+          name: major
+          range: 23-16
+  - reg:
+      name: options
+      description: 0. Here siriushdl has which of its blocks are there
+      width: 32
+      access: ro
+  - reg:
+      name: commit
+      description: The first 8 digits of the git commit, as GitLab shows them
+      width: 32
+      access: ro
+  - memory:
+      name: text
+      description: "The same for people, and more: what git describe says, the whole commit, and the tools"
+      memsize: 1024
+      address: 0x400
+      children:
+      - reg:
+          name: characters
+          description: Four ASCII characters of the text, the first one in bits 7:0. Zeros follow the last one.
+          width: 32
+          access: ro

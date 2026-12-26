@@ -17,6 +17,7 @@ SOURCES = [
     "ip/axil_decoder/hdl/*.vhd",
     "ip/axil_async/hdl/*.vhd",
     "ip/axi_to_axil/hdl/*.vhd",
+    "ip/axil_fpga_version/hdl/*.vhd",
     "ip/axi_sgdma/hdl/*.vhd",
     "ip/dsp_coproc_loopback/hdl/*.vhd",
     "ip/pkt_complex_mult/hdl/*.vhd",

@@ -304,6 +304,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 14 | CFAR | none |
 | 15 | Resampler | none |
 | 16 | Second complex multiplier | none |
+| none | [Which bitstream this is](../ip/axil_fpga_version/docs/axil_fpga_version_1_0.md) | [0xF000](../ip/axil_fpga_version/docs/axil_fpga_version_regs_1_0.md) |
 
 ## 9. The correlator
 
@@ -431,8 +432,8 @@ apart. In 50 ms of the recording it also finds every whole period of PRN 32, 11 
 
 - **Ubuntu 24.04** for the KR260. The repository holds what we add to it, not the system itself: the
   [device tree overlay, and an install script](../board/kr260) that also builds the `u-dma-buf` kernel module (BSD 2-Clause). The
-  module compiles for the kernel 6.8.0-1047-xilinx, and the overlay fits its device tree of the KR260. To confirm on the board: the boot firmware that
-  goes with this version, and that all of it works.
+  module compiles for the kernel 6.8.0-1047-xilinx, and the overlay fits its device tree of the KR260, and that of the kernel
+  6.8.0-1015 in Ubuntu's image. The boot firmware has to be 01.02 or later. To confirm on the board: that all of it works.
 - **Python first**, through UIO for registers and interrupts and `u-dma-buf` for contiguous buffers.
 - **A kernel driver later**, on the same hardware, under "Dual BSD/GPL": the kernel needs a licence
   compatible with the GPL.
@@ -466,6 +467,8 @@ apart. In 50 ms of the recording it also finds every whole period of PRN 32, 11 
   the AXI width adapter (MIT).
 - Its FFT is not usable as a whole: the size is fixed when it is built, the input cannot be stalled, and
   it expects a header of its own.
+- The layout of the registers of `axil_fpga_version` is that of `aximm_fpga_version` in SiriusHDL, so that the
+  same software can read both. The code is new.
 - Test tools that are installed and not copied here are not affected: VUnit (MPL 2.0), VCST and
   `cocotbext-axi` (MIT), cocotb (BSD), and cheby, whose GPL does not extend to the code it generates.
 

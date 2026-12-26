@@ -23,7 +23,8 @@ entity kr260_1_0 is
     g_coeff_sets        : positive := 4;
     g_coeff_set_log2    : positive := 13;
     g_fft_max_log2      : positive := 13;
-    g_fir_num_dsps      : positive := 32
+    g_fir_num_dsps      : positive := 32;
+    g_version_file      : string := ""  -- as in dsp_coproc. vivado/build_board.tcl writes it, and sets this
   );
   port (
     o_fan_n : out std_logic;  -- fan of the board
@@ -251,7 +252,8 @@ begin
       g_coeff_sets        => g_coeff_sets,
       g_coeff_set_log2    => g_coeff_set_log2,
       g_fft_max_log2      => g_fft_max_log2,
-      g_fir_num_dsps      => g_fir_num_dsps
+      g_fir_num_dsps      => g_fir_num_dsps,
+      g_version_file      => g_version_file
     )
     port map (
       i_clk          => clk,

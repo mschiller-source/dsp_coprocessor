@@ -9,6 +9,7 @@ Registers and interrupt come from the driver uio_pdrv_genirq of Linux, and memor
 has the nodes for both. As a command, see ip/kr260/docs/kr260_1_0.md:
 
     dsp-coproc load      loads the bitstream and the overlay, as root
+    dsp-coproc version   which bitstream is in the FPGA: from which commit, when and how it was made
     dsp-coproc test      checks every block, bit for bit
     dsp-coproc unload    stops the DMA and removes the overlay, as root
 """
@@ -17,6 +18,7 @@ import fcntl
 import math
 import mmap
 import os
+import re
 import select
 import shutil
 import struct
@@ -26,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 
+from dsp_coproc_python.fpga_version_1_0 import FpgaVersion
 from dsp_coproc_python.sgdma_1_0 import DmaError, Sgdma
 
 NAME = "dsp-coproc"  # of the UIO device, and of the application for dfx-mgr
@@ -35,6 +38,9 @@ CACHE_LINE = 64
 SYSTEM, DEVICES = Path("/sys/class"), Path("/dev")
 FIRMWARE_NAME = Path("/sys/firmware/devicetree/base/fpga-region/firmware-name")  # what the overlay has loaded
 OVERLAYS = Path("/sys/kernel/config/device-tree/overlays")
+VERSION_FILE = Path(__file__).resolve().parent.parent / "version.mem"  # of the bitstream that is installed
+MEMORY_INFO = Path("/proc/meminfo")
+CONTIGUOUS_MB = 270  # 4 and 256 for the devices of the overlay, and the bitstream, which stays there while it is loaded
 
 # Of u-dma-buf: _IOW('U', 5 and 6, uint64_t), and which way the data goes
 SYNC_FOR_CPU, SYNC_FOR_DEVICE = 0x40085505, 0x40085506
@@ -154,6 +160,11 @@ class Registers:
         self.register_map.close()
         os.close(self.uio)
 
+    def check_clock(self) -> None:
+        # Members of the group cannot see the clock. They get the right to the registers from load(), which has looked.
+        if os.geteuid() == 0 and not clocks_run():
+            raise BoardError(NO_CLOCK)
+
     def read_register(self, offset: int) -> int:
         return self.registers[offset // 4]
 
@@ -184,9 +195,7 @@ class Kr260Hardware(Registers):
         super().__init__()
         self.regions = []
         try:
-            # Members of the group cannot see the clock. They get the right to the registers from load(), which has looked.
-            if os.geteuid() == 0 and not clocks_run():
-                raise BoardError(NO_CLOCK)
+            self.check_clock()
             # What the program before this one has left must not write to memory that this one uses
             Sgdma(self).stop_all()
             self.rings = Region(RINGS, os.O_SYNC)
@@ -263,12 +272,38 @@ def clocks_run() -> bool:
     raise BoardError(f"there is no GPIO chip {GPIO_CHIP}")
 
 
-def wait_until(condition, seconds: float, problem: str) -> None:
+def wait_until(condition, seconds: float, problem) -> None:
+    """problem: the text of the error, or a function that returns it then"""
     end = time.monotonic() + seconds
     while not condition():
         if time.monotonic() > end:
-            raise BoardError(problem)
+            raise BoardError(problem() if callable(problem) else problem)
         time.sleep(0.05)
+
+
+def check_contiguous_memory() -> None:
+    """Without enough of it, the devices for the memory would not appear"""
+    found = re.search(r"^CmaTotal: *(\d+) kB", MEMORY_INFO.read_text(), re.MULTILINE)
+    megabytes = int(found[1]) >> 10 if found else 0
+    if megabytes < CONTIGUOUS_MB:
+        raise BoardError(f"Linux has {megabytes} MB of contiguous memory, and the coprocessor needs {CONTIGUOUS_MB}. Put "
+                         'LINUX_KERNEL_CMDLINE="cma=800M" into /etc/default/flash-kernel, then sudo flash-kernel, and restart')
+
+
+def load_drivers() -> None:
+    # This one ignores all devices that of_id does not name, and says nothing. Ubuntu names ours on the kernel command line.
+    # Here it is for a board that starts in another way.
+    subprocess.run(["modprobe", "uio_pdrv_genirq", "of_id=generic-uio"], check=True)
+    try:
+        subprocess.run(["modprobe", "u-dma-buf"], check=True)
+    except subprocess.CalledProcessError:
+        raise BoardError(f"there is no memory driver u-dma-buf for Linux {os.uname().release}. "
+                         "To build it, run install.sh again") from None
+
+
+def missing_devices() -> list:
+    memory = [name for name in (RINGS, DATA) if not (SYSTEM / "u-dma-buf" / name).exists()]
+    return memory if find_uio() else [f"{NAME} (the registers)", *memory]
 
 
 def our_overlays() -> list:
@@ -280,13 +315,24 @@ def load() -> None:
     """Loads bitstream and overlay, and looks whether the coprocessor answers. Only then others than root may use it."""
     if is_loaded():
         raise BoardError(f"the coprocessor is loaded already. To load it again: sudo {NAME} unload")
-    subprocess.run(["modprobe", "-a", "uio_pdrv_genirq", "u-dma-buf"], check=True)
+    try:
+        installed = FpgaVersion.from_file(VERSION_FILE)
+    except ValueError as error:
+        raise BoardError(f"the installation is damaged, run install.sh again: {error}") from None
+    check_contiguous_memory()
+    load_drivers()
     # Only one application can be loaded. Ubuntu has loaded one of its own, which only controls the fan, as ours does too.
     subprocess.run(["xmutil", "unloadapp"], check=False)
+    # The service behind xmutil forgets what it has loaded when it starts again, for example after an update of its package dfx-mgr.
+    # Then this has removed nothing, and Linux would refuse a second bitstream.
+    if FIRMWARE_NAME.exists():
+        for folder in OVERLAYS.glob("*_image_*"):  # libdfx, which the service uses, gives such a name to each overlay with a bitstream
+            folder.rmdir()
+    wait_until(lambda: not FIRMWARE_NAME.exists(), 2, "another application is loaded, and nothing takes it away: restart the board")
     subprocess.run(["xmutil", "loadapp", NAME], check=False)  # its result says little, so look for what it should have done
     try:
-        wait_until(lambda: find_uio() is not None and all((SYSTEM / "u-dma-buf" / name).exists() for name in (RINGS, DATA)), 10,
-                   "the devices do not appear: see sudo dmesg, and journalctl -u dfx-mgr")
+        wait_until(lambda: not missing_devices(), 10, lambda: f"these devices do not appear: {', '.join(missing_devices())}. "
+                   "See sudo dmesg, and journalctl -u dfx-mgr")
         wait_until(clocks_run, 2, NO_CLOCK)
     except BaseException:
         if is_loaded():
@@ -294,9 +340,13 @@ def load() -> None:
         raise
     with Kr260Hardware() as hardware:
         dma = Sgdma(hardware)
+        version = FpgaVersion.read(hardware)
+        if version != installed:
+            raise BoardError(f"the FPGA has another bitstream than the one that is installed: {version}. "
+                             f"Try it again: sudo {NAME} unload, and then load")
         print(f"The coprocessor is ready: {dma.num_from_software} channels from software, {dma.num_to_software} to software, "
-              f"{hardware.data.size >> 20} MB for samples at {hardware.data.address:#x}")
-    subprocess.run(["udevadm", "settle"], check=False)  # it would take the rights away again
+              f"{hardware.data.size >> 20} MB for samples at {hardware.data.address:#x}. Its bitstream is {version}")
+    subprocess.run(["udevadm", "settle"], check=False)  # until udev has done all that it does with a new device
     device = DEVICES / find_uio()
     shutil.chown(device, group=NAME)
     device.chmod(0o660)
@@ -341,6 +391,15 @@ def remove_overlay() -> None:
     wait_until(lambda: not is_loaded() and find_uio() is None, 10, "the overlay is still there: restart the board. See also sudo dmesg")
 
 
+def version() -> None:
+    registers = Registers()
+    try:
+        registers.check_clock()
+        print(FpgaVersion.read(registers).text or "This bitstream does not say what it is")
+    finally:
+        registers.close()
+
+
 def test(rounds: int, seed: int) -> None:
     """The self test. In the first round it checks what the simulation of the top level has checked."""
     from dsp_coproc_python.self_test_1_0 import SelfTest, SelfTestError
@@ -353,17 +412,17 @@ def test(rounds: int, seed: int) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog=NAME, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("load", "test", "unload"))
+    parser.add_argument("command", choices=("load", "version", "test", "unload"))
     parser.add_argument("--rounds", type=int, default=1, help="how often the test runs, each time with other data")
     parser.add_argument("--seed", type=int, default=1, help="for the data of the test")
     args = parser.parse_args()
-    if args.command != "test" and os.geteuid() != 0:
+    if args.command in ("load", "unload") and os.geteuid() != 0:
         parser.error(f"{args.command} needs root: sudo {NAME} {args.command}")
     try:
         if args.command == "test":
             test(args.rounds, args.seed)
         else:
-            {"load": load, "unload": unload}[args.command]()
+            {"load": load, "version": version, "unload": unload}[args.command]()
     except (BoardError, DmaError, OSError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {str(error) or type(error).__name__}", file=sys.stderr)
         return 1

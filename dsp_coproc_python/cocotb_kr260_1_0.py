@@ -19,10 +19,12 @@ from vcst.utils import set_top_level
 from dsp_coproc_python.coco_axi_memory_1_0 import AxiMemory
 from dsp_coproc_python.coco_hardware_1_0 import SimHardware
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
+from dsp_coproc_python.fpga_version_1_0 import WINDOW, FpgaVersion
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as channel_regs
 from dsp_coproc_python.self_test_1_0 import SelfTest
 from dsp_coproc_python.sgdma_1_0 import ChannelError, DmaError, Sgdma
+from dsp_coproc_python.tb_kr260_1_0 import TEXT, VERSION
 
 set_top_level("kr260_1_0", "entity", "dsp_coproc")
 
@@ -95,12 +97,17 @@ async def software(dut):
     def run():
         bus_errors(board.hardware, board.memory)
         leave_in_the_middle(board.hardware)
+        version = FpgaVersion.read(board.hardware)
+        assert (version.commit, version.release, version.text) == ("89abcdef", (1, 2, 3), TEXT)
         SelfTest(board.hardware, seed=cocotb.RANDOM_SEED, fft_log2=int(dut.g_fft_max_log2.value), samples=400,
                  descriptors=4, buffer_bytes=2048, report=dut._log.info).run()
 
-    for offset in (0x0C0, 0x3000, 0xF000):  # no block has these windows
+    for offset in (0x0C0, 0x3000, 0xE000):  # no block has these windows
         await board.registers.write_dword(offset, 0xFFFFFFFF)
         assert await board.registers.read_dword(offset) == 0xFFFFFFFF
+    for number, word in enumerate(VERSION):  # as in the file, and nobody can change it
+        await board.registers.write_dword(WINDOW + 4 * number, ~word & 0xFFFFFFFF)
+        assert await board.registers.read_dword(WINDOW + 4 * number) == word, number
     await bridge(run)()
     assert led == {0, 1}
 
