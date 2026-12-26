@@ -2,7 +2,7 @@
 # pkt_router
 
 Sends each packet from software through the blocks that its header lists. Packets that have no block in common run at the
-same time. The [requirements](../../../docs/requirements.md#6-routes-proposed) say what a route can be.
+same time. The [requirements](../../../docs/requirements.md#6-routes) say what a route can be.
 
 ## Block diagram
 
@@ -127,4 +127,6 @@ without them, or that was read from a header, counts as a block without a wait. 
 
 ## Test
 
-`python run.py "*pkt_router*"`: random routes against a Python model, bad routes, stalls, cancelling and fairness.
+- `python run.py "*pkt_router*"`: random routes against a Python model, bad routes, stalls, cancelling and fairness.
+- `python run.py "*axis_crossbar*"`: the crossbar alone. Every input has its next packet ready right behind `tlast`, and new connections come as early as they may,
+  which the router never does. With stalls on both sides, dropped packets and resets, and all outputs at full rate at the same time.

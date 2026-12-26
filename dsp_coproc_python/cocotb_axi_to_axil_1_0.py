@@ -15,7 +15,7 @@ from cocotbext.axi.axi_channels import (AxiARBus, AxiARSource, AxiAWBus, AxiAWSo
                                         AxiWBus, AxiWSource)
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test, random_pauses, start_clock_and_reset
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test, pause_channels, start_clock_and_reset
 
 set_top_level("axi_to_axil_cocotb_1_0", "entity", "dsp_coproc")
 
@@ -102,10 +102,6 @@ class Bench:
         self.report = str(dut.g_report_errors.value).lower() in ("1", "true")
         self.registers = Registers(self.rng)
 
-    def pauses(self, *channels) -> None:
-        for channel in channels:
-            channel.set_pause_generator(random_pauses(self.pause, self.rng))
-
     async def start(self) -> None:
         dut = self.dut
         for name in ("s_axi_awvalid", "s_axi_wvalid", "s_axi_bready", "s_axi_arvalid", "s_axi_rready",
@@ -115,8 +111,8 @@ class Bench:
         slave = AxiLiteSlave(AxiLiteBus.from_prefix(dut, "m_axil"), dut.i_clk, dut.i_reset, target=self.registers)
         for interface in (slave.write_if, slave.read_if):
             interface.log.setLevel("ERROR")  # it reports each access, and each wrong address
-        self.pauses(slave.write_if.aw_channel, slave.write_if.w_channel, slave.write_if.b_channel,
-                    slave.read_if.ar_channel, slave.read_if.r_channel)
+        pause_channels(self.pause, self.rng, slave.write_if.aw_channel, slave.write_if.w_channel, slave.write_if.b_channel,
+                       slave.read_if.ar_channel, slave.read_if.r_channel)
 
     def channels(self) -> None:
         clock = (self.dut.i_clk, self.dut.i_reset)
@@ -125,7 +121,7 @@ class Bench:
         self.b = AxiBSink(AxiBBus.from_prefix(self.dut, "s_axi"), *clock)
         self.ar = AxiARSource(AxiARBus.from_prefix(self.dut, "s_axi"), *clock)
         self.r = AxiRSink(AxiRBus.from_prefix(self.dut, "s_axi"), *clock)
-        self.pauses(self.aw, self.w, self.b, self.ar, self.r)
+        pause_channels(self.pause, self.rng, self.aw, self.w, self.b, self.ar, self.r)
 
     async def write(self, burst: Burst) -> tuple:
         """Sends a burst with random data and strobes. Returns what the registers have to see, and the answer."""
@@ -265,8 +261,8 @@ async def resets(dut):
         assert bench.registers.read_words == [0x300, 0x304], number
 
 
-parameterize_test(accesses, "as_software")
-parameterize_test(random_bursts, "bursts", pause=0.0, number=60)
-parameterize_test(random_bursts, "bursts_with_pauses", pause=0.4, number=30)
-parameterize_test(error_answers, "errors")
-parameterize_test(resets, "reset_while_busy")
+parameterize_test(accesses, "as_software", limit_ms=1)
+parameterize_test(random_bursts, "bursts", pause=0.0, number=60, limit_ms=1)
+parameterize_test(random_bursts, "bursts_with_pauses", pause=0.4, number=30, limit_ms=1)
+parameterize_test(error_answers, "errors", limit_ms=1)
+parameterize_test(resets, "reset_while_busy", limit_ms=1)

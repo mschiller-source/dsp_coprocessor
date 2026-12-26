@@ -178,7 +178,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 137, and those of `dsp_coproc_loopback` |
 | [axi_to_axil](ip/axi_to_axil/docs/axi_to_axil_1_0.md) | Connects an AXI4 port of a processor to registers with AXI4-Lite | 18 |
 | [axil_async](ip/axil_async/docs/axil_async_1_0.md) | Takes AXI4-Lite accesses from one clock to another one | 6 |
-| [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
+| [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | 12 |
 | [axil_fpga_version](ip/axil_fpga_version/docs/axil_fpga_version_1_0.md) | Tells software which bitstream is in the FPGA: the commit, when and how it was made. [Registers](ip/axil_fpga_version/docs/axil_fpga_version_regs_1_0.md) | 6 |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
 | [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 52, and a long one |
@@ -189,14 +189,14 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
 | [pkg_kr260](ip/pkg_kr260/docs/pkg_kr260_1_0.md) | The primitives of the Zynq UltraScale+ that the top level uses, and models of them | in `kr260` |
 | [pkg_sine](ip/pkg_sine/docs/pkg_sine_1_0.md) | Sine and cosine for tables, the same in every simulator and in synthesis | in `pkt_fft` and `pkt_nco` |
-| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 18 |
+| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 20 |
 | [pkt_coeff_memory](ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |
 | [pkt_complex_mult](ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | Processing block: multiplies two streams | 7 |
 | [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 28 |
 | [pkt_fir](ip/pkt_fir/docs/pkt_fir_1_0.md) | Processing block: symmetric FIR filter that decimates by 1 to 16, with 64 to 1024 taps. [Registers](ip/pkt_fir/docs/pkt_fir_regs_1_0.md) | 30 |
 | [pkt_nco](ip/pkt_nco/docs/pkt_nco_1_0.md) | Processing block: gives each sample a value of an oscillator, with a 48 bit phase and dither | 9 |
 | [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor from 1 up, with a half-band filter and a Farrow filter | 13 |
-| [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 19 |
+| [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 24 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |
 | [shift_round](ip/shift_round/docs/shift_round_1_0.md) | Shifts, rounds to even and saturates | 9 |

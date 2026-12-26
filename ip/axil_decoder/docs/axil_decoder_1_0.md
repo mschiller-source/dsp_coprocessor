@@ -57,7 +57,6 @@ The records of `pkg_axil` have all signals of one direction, for 16 bit addresse
 - One write and one read at a time, so it is slow. This matters when many registers are written, as in
   loading [coefficients](../../pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md).
 - `AWPROT` and `ARPROT` do not reach the slaves.
-- It has no testbench of its own.
 
 ## Size
 
@@ -65,6 +64,11 @@ As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size)
 60 LUTs and 111 registers with 3 slaves, one of them behind the crossing to the other clock.
 
 ## Test
+
+`python run.py "*axil_decoder*"`: random reads and writes at the same time, in the windows of three slaves and next to them, with and without pauses on all
+channels. With pauses, an end also waits now and then for valid before it gives ready. Each slave notes what it sees, and answers some accesses with an error. More tests are for a
+slave that does not answer yet, for an address and its data that come far apart, for a master that is out of reset first, and for resets at any time. All of it once
+with a slave for all other windows and once without.
 
 The tests of [dsp_coproc_loopback](../../dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) and
 [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md) reach all registers through it.
