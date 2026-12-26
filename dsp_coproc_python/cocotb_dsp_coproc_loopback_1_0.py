@@ -505,7 +505,12 @@ async def rest_of_a_sample(dut):
         else:
             raise AssertionError(f"{len(part.data)} bytes that should have waited")
         from_software.send(samples[16:64], end=False)  # 8 samples are 36 bytes
-        assert to_software.receive_part(timeout=5e-6).data == wanted[:36]
+        data = b""
+        while len(data) < 36:  # in two buffers if max_wait passes just when they come in: the 9 bytes have kept it running
+            part = to_software.receive_part(timeout=5e-6)
+            assert part.data and not part.end
+            data += part.data
+        assert data == wanted[:36]
         from_software.send(samples[64:])
         part = to_software.receive_part(timeout=5e-6)
         assert part.data == wanted[36:] and part.end
