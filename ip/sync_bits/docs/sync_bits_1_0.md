@@ -11,12 +11,15 @@ exchange data.
 flowchart LR
   in(["i_bits"]) --> source["Register<br/>i_clk_in"]
   source --> meta["Register<br/>i_clk_out"]
-  meta --> stable["Register<br/>i_clk_out"]
+  meta --> settled["Register<br/>i_clk_out"]
+  settled --> stable["Register<br/>i_clk_out"]
   stable --> out(["o_bits"])
 ```
 
-The second register can hang between 0 and 1 for a moment when its input changes at the edge of the clock. It has a whole clock to settle before
-the third one takes its value.
+The second register can hang between 0 and 1 for a moment when its input changes at the edge of the clock. The two behind it give it time to settle.
+With one of them there was too little at 450 MHz: Vivado calculated that one of all 105 bits in the design for the board would go wrong every 12 years, and
+in other builds of the same VHDL every 1,400 or 2,700. With both it was 10<sup>14</sup> years or more in all builds so far. `scripts/build_ooc.py` checks this in
+each build, and wants 10<sup>12</sup>.
 
 ## What it can be used for
 
@@ -41,7 +44,7 @@ same way.
 | `i_clk_in` | in | `std_logic` | Clock that the bits come from |
 | `i_bits` | in | `std_logic_vector(g_width-1 downto 0)` | The bits |
 | `i_clk_out` | in | `std_logic` | Clock that the bits go to |
-| `o_bits` | out | `std_logic_vector(g_width-1 downto 0)` | The bits, 1 clock of `i_clk_in` and 1 to 2 of `i_clk_out` later |
+| `o_bits` | out | `std_logic_vector(g_width-1 downto 0)` | The bits, 1 clock of `i_clk_in` and 2 to 4 of `i_clk_out` later |
 
 ## Resets
 

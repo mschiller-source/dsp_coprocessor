@@ -41,7 +41,6 @@ architecture rtl of kr260_clocks_1_0 is
   signal locked_ref     : std_logic_vector(1 downto 0) := "00";
 
   signal feedback       : std_logic;
-  signal feedback_bufg  : std_logic;
   signal clk_mmcm       : std_logic;
   signal clk_flow_mmcm  : std_logic;
   signal clk            : std_logic;
@@ -85,16 +84,13 @@ begin
     )
     port map (
       CLKIN1   => clk_ref,
-      CLKFBIN  => feedback_bufg,
+      CLKFBIN  => feedback,  -- without a buffer: nothing needs a phase relation to i_pl_clk
       CLKFBOUT => feedback,
       CLKOUT0  => clk_mmcm,
       CLKOUT1  => clk_flow_mmcm,
       LOCKED   => locked,
       RST      => reset_mmcm
     );
-
-  bufg_feedback : component BUFG
-    port map (I => feedback, O => feedback_bufg);
 
   bufg_clk : component BUFG
     port map (I => clk_mmcm, O => clk);

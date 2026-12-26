@@ -94,7 +94,8 @@ package pkg_axi_sgdma_1_0 is
   end record;
   constant c_burst_info_width : natural := 12;
   -- Beats of a channel to software that can still come when it has said that there is no more room. As many
-  -- bursts, if each of them has one beat.
+  -- bursts, if each of them has one beat. By count it is up to 28 when i_clk_flow is much faster than i_clk,
+  -- and up to 19 were seen in simulation.
   constant c_s2mm_in_flight   : natural := 32;
   function f_to_slv(info : t_burst_info) return std_logic_vector;
   function f_burst_info(bits : std_logic_vector(c_burst_info_width-1 downto 0)) return t_burst_info;

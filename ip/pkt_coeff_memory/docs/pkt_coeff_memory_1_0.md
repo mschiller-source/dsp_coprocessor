@@ -85,7 +85,7 @@ latency is 24 clocks, 17 of the shell and 7 of the memory.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-963 LUTs, 1,571 registers, 4 UltraRAMs and 2 DSPs, with 4 sets of 8,192.
+958 LUTs, 1,571 registers, 4 UltraRAMs and 2 DSPs, with 4 sets of 8,192.
 
 ## Test
 

@@ -8,7 +8,7 @@ from cocotb.triggers import ClockCycles
 from cocotbext.axi import AxiLiteBus, AxiLiteMaster, AxiLiteSlave, AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.coco_helpers_1_0 import parameterize_test, random_pauses, random_periods, start_clocks_and_resets
+from dsp_coproc_python.coco_helpers_1_0 import parameterize_test, pause_channels, random_periods, start_clocks_and_resets
 
 set_top_level("axil_async_cocotb_1_0", "entity", "dsp_coproc")
 
@@ -47,16 +47,14 @@ async def start(dut, periods, pause) -> tuple:
     slave = AxiLiteSlave(AxiLiteBus.from_prefix(dut, "m_axil"), dut.i_clk_slave, dut.i_reset_slave, target=target)
     for interface in (slave.write_if, slave.read_if):
         interface.log.setLevel("ERROR")  # it reports each access, and each wrong address
-    for channel in (slave.write_if.aw_channel, slave.write_if.w_channel, slave.write_if.b_channel,
-                    slave.read_if.ar_channel, slave.read_if.r_channel):
-        channel.set_pause_generator(random_pauses(pause, rng))
+    pause_channels(pause, rng, slave.write_if.aw_channel, slave.write_if.w_channel, slave.write_if.b_channel,
+                   slave.read_if.ar_channel, slave.read_if.r_channel)
     # The clock of the slave first, so the master is out of reset last or not: both have to work
     await start_clocks_and_resets(dut, {(dut.i_clk_master, dut.i_reset_master): periods[0],
                                         (dut.i_clk_slave, dut.i_reset_slave): periods[1]}, cycles=12)
     master = AxiLiteMaster(AxiLiteBus.from_prefix(dut, "s_axil"), dut.i_clk_master, dut.i_reset_master)
-    for channel in (master.write_if.aw_channel, master.write_if.w_channel, master.write_if.b_channel,
-                    master.read_if.ar_channel, master.read_if.r_channel):
-        channel.set_pause_generator(random_pauses(pause, rng))
+    pause_channels(pause, rng, master.write_if.aw_channel, master.write_if.w_channel, master.write_if.b_channel,
+                   master.read_if.ar_channel, master.read_if.r_channel)
     return rng, target, master
 
 
@@ -103,9 +101,9 @@ async def many_at_once(dut, pause, periods=None):
     assert target.writes == 12 * half // 4
 
 
-parameterize_test(one_after_the_other, "single_accesses")
-parameterize_test(one_after_the_other, "single_accesses_same_clock", periods=(3000, 3000))
-parameterize_test(many_at_once, "many_accesses", pause=0.0)
-parameterize_test(many_at_once, "many_accesses_with_pauses", pause=0.5)
-parameterize_test(many_at_once, "many_accesses_slave_slow", pause=0.0, periods=(2000, 6000))
-parameterize_test(many_at_once, "many_accesses_master_slow", pause=0.0, periods=(6000, 2000))
+parameterize_test(one_after_the_other, "single_accesses", limit_ms=0.2)
+parameterize_test(one_after_the_other, "single_accesses_same_clock", periods=(3000, 3000), limit_ms=0.2)
+parameterize_test(many_at_once, "many_accesses", pause=0.0, limit_ms=0.2)
+parameterize_test(many_at_once, "many_accesses_with_pauses", pause=0.5, limit_ms=0.2)
+parameterize_test(many_at_once, "many_accesses_slave_slow", pause=0.0, periods=(2000, 6000), limit_ms=0.2)
+parameterize_test(many_at_once, "many_accesses_master_slow", pause=0.0, periods=(6000, 2000), limit_ms=0.2)

@@ -115,7 +115,7 @@ output stops the input at the end of a frame, not at once.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-6,413 LUTs, 11,250 registers, 9 block RAMs, 10 UltraRAMs and 26 DSPs for up to 8192 points.
+6,418 LUTs, 11,250 registers, 9 block RAMs, 10 UltraRAMs and 26 DSPs for up to 8192 points.
 
 ## Test
 

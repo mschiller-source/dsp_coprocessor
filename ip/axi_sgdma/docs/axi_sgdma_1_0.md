@@ -275,7 +275,7 @@ The processor's AXI ports take a part of the clock, so all outputs of `m_axi_*` 
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-3,711 LUTs, 4,739 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
+3,729 LUTs, 4,831 registers and 6 block RAMs with 2 channels from software and 1 to software. Each further channel takes 2 block RAMs and,
 with its registers, some 1,000 LUTs from software or 1,500 to software.
 
 ## Test

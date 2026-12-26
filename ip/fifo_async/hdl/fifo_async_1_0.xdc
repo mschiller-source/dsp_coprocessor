@@ -7,8 +7,8 @@
 #   read_xdc -ref fifo_async_1_0 fifo_async_1_0.xdc
 #   set_property PROCESSING_ORDER LATE [get_files fifo_async_1_0.xdc]
 #
-# A word is read at the earliest two clocks of i_clk_out after it was written, because its number has to go
-# through two registers first. One clock of these is enough for the RAM.
+# A word is read at the earliest three clocks of i_clk_out after it was written, because its number has to go
+# through three registers first. One clock of these is enough for the RAM.
 #
 # An instance whose data nobody reads has no RAM left, hence -quiet. If the constraint were missing where there is
 # a RAM, build_ooc.py would find paths between two clocks without one.

@@ -9,7 +9,7 @@ from collections import deque
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 from vcst.utils import set_top_level
 
 from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test, random_periods, start_clock
@@ -47,10 +47,9 @@ class Bench:
         cocotb.start_soon(self._reader())
 
     async def end_resets(self):
-        """Both have been in reset together for long enough. They end in any order, some time apart."""
+        """Both are in reset together for as short as the document allows. They end in any order, some time apart."""
         dut = self.dut
-        await ClockCycles(dut.i_clk_in, 6)
-        await ClockCycles(dut.i_clk_out, 6)
+        await Timer(6 * max(self.periods), "ps")
         sides = [(dut.i_reset_in, dut.i_clk_in), (dut.i_reset_out, dut.i_clk_out)]
         self.rng.shuffle(sides)
         for reset, clock in sides:
@@ -148,12 +147,13 @@ async def random_resets(dut):
         for reset, clock in sides:
             await RisingEdge(clock)
             reset.value = 1
+        ending = cocotb.start_soon(bench.end_resets())
         await RisingEdge(dut.i_clk_in)
         await RisingEdge(dut.i_clk_out)
         bench.model.clear()
         bench.checking = True
         bench.write, bench.read = 1.0, 1.0  # one side can start while the other one is still in reset
-        await bench.end_resets()
+        await ending
     await bench.drain()
 
 
@@ -179,7 +179,7 @@ async def record_timing(dut):
         "o_data": label(dut.o_data, lambda value: f"D{value.to_unsigned()}", bit(dut.o_valid)),
         "i_ready": bit(dut.i_ready)})
     word, words = 0, 5
-    while wave.clocks < 22:
+    while wave.clocks < 24:
         await FallingEdge(dut.i_clk_in)
         accepted = dut.i_valid.value == 1 and dut.o_ready.value == 1
         await RisingEdge(dut.i_clk_in)

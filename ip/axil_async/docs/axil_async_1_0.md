@@ -22,7 +22,7 @@ Each FIFO is a [fifo_async](../../fifo_async/docs/fifo_async_1_0.md) for two wor
 - **The responses are those of the slave.** So a master that has the response to a write knows that the slave has the value, as without a crossing.
 - Address and data of a write go into the FIFO together, when both are there.
 - Reads and writes do not wait for each other.
-- **Time:** an access takes some 5 clocks of each side more than without the crossing.
+- **Time:** an access takes some 6 clocks of each side more than without the crossing.
 
 ## Inputs and outputs
 
@@ -48,7 +48,7 @@ The records of `pkg_axil` have all signals of one direction.
 
 ## Size
 
-As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size): 111 LUTs and 167 registers.
+As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size): 93 LUTs and 183 registers.
 
 ## Test
 

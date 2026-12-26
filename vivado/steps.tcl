@@ -44,6 +44,18 @@ proc phys_opt_after_route {} {
     phys_opt_design
 }
 
+# The mean time until one of the synchronizers fails, see sync_bits_1_0.md. For that Vivado has to know how often the bits
+# change, and it leaves out those that it takes for constant. So each gets the most that a bit of a number in gray code can
+# have, a change in every second clock.
+proc report_synchronizers {} {
+    foreach cell [get_cells -quiet -hierarchical -filter {NAME =~ */source_reg[*]}] {
+        set period [get_property -min PERIOD [get_clocks -of_objects [get_pins $cell/C]]]
+        set_switching_activity -static_probability 0.5 -signal_rate [expr {500.0 / $period}] [get_nets -of_objects [get_pins $cell/Q]]
+    }
+    report_synchronizer_mtbf -file synchronizer_mtbf.rpt
+    reset_switching_activity -all  ;# the estimate of the power has nothing to do with this
+}
+
 # Everything behind the synthesis, with the reports that build_ooc.py judges
 proc implement {} {
     step opt_design
@@ -65,4 +77,5 @@ proc implement {} {
     report_cdc -file cdc.rpt
     report_cdc -details -file cdc_details.rpt
     report_bus_skew -file bus_skew.rpt
+    report_synchronizers
 }

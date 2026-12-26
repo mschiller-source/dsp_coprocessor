@@ -345,13 +345,13 @@ What exists has been routed for the KR260 part, without the processor, with 327 
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 35,253 (30 %) | 37 | 24 | 225 | 0.01 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 35,275 (30 %) | 37.5 | 24 | 225 | 0.03 ns |
 | DMA and router alone, 2 + 1 channels, all with 350 MHz | 4,570 (3.9 %) | 6 | | | 0.37 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be, all with 350 MHz | 25,116 (21 %) | 32 | | | 0.09 ns |
 
 Vivado stops improving a design once it meets the timing, so the slack goes up and down by some hundredths
-of a nanosecond from one version to the next. What misses by that little is repaired after routing. The tightest paths are where the DMA packs samples
-for the memory, and where the FFT checks its settings.
+of a nanosecond from one version to the next. What misses by that little is repaired after routing. The tightest paths are in other
+blocks each time.
 The builds count with the jitter of a real clock generator, which takes 0.02 ns. The chip itself allows 500 MHz: that is the limit of
 its UltraRAMs in this speed grade.
 
@@ -359,15 +359,16 @@ The blocks of the complete coprocessor:
 
 | | LUT | Block RAM | UltraRAM | DSP |
 | --- | --- | --- | --- | --- |
-| DMA | 3,711 | 6 | | |
-| Router, with all blocks connected | 5,138 | | | |
-| Coefficient memory | 963 | | 4 | 2 |
+| DMA | 3,729 | 6 | | |
+| Router, with all blocks connected | 5,129 | | | |
+| Coefficient memory | 958 | | 4 | 2 |
 | Complex multiplier, each of the two | 1,308 | | | 6 |
-| FFT of up to 8192 points, each of the two | 6,413 | 9 | 10 | 26 |
-| NCO | 1,284 | 0.5 | | 5 |
-| FIR, 32 DSPs each for I and Q | 3,557 | 8 | | 66 |
-| CFAR detector | 2,752 | 4.5 | | 4 |
+| FFT of up to 8192 points, each of the two | 6,418 | 9 | 10 | 26 |
+| NCO | 1,282 | 0.5 | | 5 |
+| FIR, 32 DSPs each for I and Q | 3,553 | 8 | | 66 |
+| CFAR detector | 2,751 | 4.5 | | 4 |
 | Resampler | 2,204 | | | 84 |
+| Which bitstream this is | 4 | 0.5 | | |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
 no need for a smaller batch design.

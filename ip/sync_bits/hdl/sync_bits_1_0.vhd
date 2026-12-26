@@ -2,7 +2,7 @@
 -- DSP Coprocessor
 --
 -- Unit name:   sync_bits_1_0
--- Description: Takes bits from one clock to another: a register in the old clock, and two in the new
+-- Description: Takes bits from one clock to another: a register in the old clock, and three in the new
 --              one. The clocks can have any ratio and phase.
 --
 -- The bits do not arrive together. So use it for bits that have nothing to do with each other, or for
@@ -34,15 +34,18 @@ architecture rtl of sync_bits_1_0 is
 
   -- The register in the old clock is a part of this unit: logic between it and the other clock could
   -- give short pulses, and the constraints need to know where the crossing starts
-  signal source : std_logic_vector(g_width-1 downto 0) := (others => '0');
-  signal meta   : std_logic_vector(g_width-1 downto 0) := (others => '0');
-  signal stable : std_logic_vector(g_width-1 downto 0) := (others => '0');
+  signal source  : std_logic_vector(g_width-1 downto 0) := (others => '0');
+  signal meta    : std_logic_vector(g_width-1 downto 0) := (others => '0');
+  -- At 450 MHz one clock is not enough for it to settle: the way to the next register can take most of it
+  signal settled : std_logic_vector(g_width-1 downto 0) := (others => '0');
+  signal stable  : std_logic_vector(g_width-1 downto 0) := (others => '0');
 
   -- The constraints find it by its name, so Vivado must not merge it with another one
   attribute dont_touch : string;
   attribute dont_touch of source : signal is "true";
   attribute async_reg : string;
   attribute async_reg of meta    : signal is "true";
+  attribute async_reg of settled : signal is "true";
   attribute async_reg of stable  : signal is "true";
 
   -- synthesis translate_off
@@ -81,8 +84,9 @@ begin
     -- synthesis translate_on
   begin
     if rising_edge(i_clk_out) then
-      meta   <= source;
-      stable <= meta;
+      meta    <= source;
+      settled <= meta;
+      stable  <= settled;
       -- synthesis translate_off
       for k in source'range loop
         if now - changed(k) < limit then

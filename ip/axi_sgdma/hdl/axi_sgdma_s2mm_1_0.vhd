@@ -97,8 +97,10 @@ architecture rtl of axi_sgdma_s2mm_1_0 is
   signal room          : std_logic := '0';
   signal beat          : t_beat;
   signal beat_valid    : std_logic;
+  signal beat_ready    : std_logic;  -- always, because of room: only the assertions look
   signal burst         : std_logic_vector(c_burst_info_width-1 downto 0);
   signal burst_valid   : std_logic;
+  signal burst_ready   : std_logic;
 
   signal fifo_reset    : std_logic;
   signal fifo_data     : t_beat;
@@ -202,7 +204,7 @@ begin
       i_reset => fifo_reset,
       i_data  => beat,
       i_valid => beat_valid,
-      o_ready => open,
+      o_ready => beat_ready,
       o_data  => fifo_data,
       o_valid => fifo_valid,
       i_ready => fifo_ready,
@@ -232,12 +234,17 @@ begin
       i_reset => fifo_reset,
       i_data  => burst,
       i_valid => burst_valid,
-      o_ready => open,
+      o_ready => burst_ready,
       o_data  => info_out,
       o_valid => info_valid,
       i_ready => info_taken,
       o_count => info_count
     );
+
+  assert not (rising_edge(i_clk) and fifo_reset = '0' and beat_valid = '1' and beat_ready = '0')
+    report "a beat is lost" severity failure;
+  assert not (rising_edge(i_clk) and fifo_reset = '0' and burst_valid = '1' and burst_ready = '0')
+    report "a burst is lost" severity failure;
 
   info       <= f_burst_info(info_out);
   -- An empty one is no burst. It must not wait for a buffer: then the channel would be busy without data.

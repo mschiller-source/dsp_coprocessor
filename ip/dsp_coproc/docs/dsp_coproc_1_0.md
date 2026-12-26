@@ -156,9 +156,9 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part with 327 and 450 MHz, without the processor block, with 2 channels from software and 1 to software: 35,253 LUTs (30 %),
-59,183 registers (25 %), 37 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.01 ns to spare.
-The tightest paths are where the DMA packs samples for the memory, and where the FFT checks its settings.
+Routed for the KR260 part with 327 and 450 MHz, without the processor block, with 2 channels from software and 1 to software: 35,275 LUTs (30 %),
+59,302 registers (25 %), 37.5 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.03 ns to spare. That is between 0.01 and 0.06 ns
+from one build to the next, and the tightest paths are in other blocks each time.
 
 ## Test
 

@@ -40,6 +40,8 @@ REPAIR = "phys_opt_after_route"  # only when the timing is not met after them
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
 # What check_timing may find: these two are about ports, which ooc.xdc constrains in another way
 PORT_CHECKS = ("partial_input_delay", "partial_output_delay")
+# How long it should take on average until the first of all synchronizers fails: what Vivado asks for too
+MTBF_YEARS = 1e12
 # The ports of dsp_coproc and axi_sgdma that belong to i_clk_flow. All others belong to i_clk.
 FLOW_PORTS = re.compile(r"\w+_flow(\[\d+\])?|[io]_streams.*|o_cancel.*|i_waiting.*|i_drop.*|o_reset_blocks")
 
@@ -133,6 +135,8 @@ def check(output: Path, wanted: dict) -> dict:
     result["clock crossings"] = check_crossings(output, len(timing["clocks"]))
     if (output / "ports.txt").exists():
         result["clock crossings"] += check_ports(output, timing["clocks"])
+    if len(timing["clocks"]) > 1:
+        result["synchronizers"] = check_synchronizers((output / "synchronizer_mtbf.rpt").read_text())
     log = (output / "vivado.log").read_text(errors="replace")
     result["messages"] = re.findall(r"^(?:ERROR|CRITICAL WARNING): .*", log, re.MULTILINE)
     latches = used(output)["Register as Latch"][0]
@@ -166,6 +170,18 @@ def check_crossings(output: Path, clocks: int) -> list:
     groups = re.search(r"^CDC-6 +\w+ +(\d+) ", (output / "cdc_details.rpt").read_text(), re.MULTILINE)
     if groups and len(skews) < int(groups[1]):
         problems.append(f"bus_skew.rpt: only {len(skews)} of the {groups[1]} groups of bits that cross have a constraint")
+    return problems
+
+
+def check_synchronizers(text: str) -> list:
+    """Whether they get enough time to settle. The timing is also met with much too little of it."""
+    # The first column is a number. ASYNC is a signal without a clock: the one that says that the clocks run.
+    problems = [f"synchronizer_mtbf.rpt: nothing is known about {row[8]}" for row in table_rows(text)
+                if len(row) == 9 and row[0].isdigit() and row[1] == "UNDEFINED" and row[5] != "ASYNC"]
+    overall = re.search(r"Overall Synchronizer MTBF:[> ]*([\d.e+]+) years\n", text)
+    if not overall or float(overall[1]) < MTBF_YEARS:
+        found = f"after {overall[1]} years" if overall else "sooner, or nothing is known about it"
+        problems.append(f"synchronizer_mtbf.rpt: one of them fails {found}. It should take {MTBF_YEARS:.0e} years")
     return problems
 
 

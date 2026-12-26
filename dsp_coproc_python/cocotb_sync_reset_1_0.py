@@ -71,9 +71,10 @@ async def random_resets(dut, both):
         starts, ends = ([max(time for time, which, value in changes if which == side and value == wanted)
                          for side in range(2)] for wanted in (1, 0))
         assert ends[1] < ends[0], "a came out before b"
-        # Long enough together for all that is behind it: the pointers of a FIFO, and their copies on the other side
+        # Long enough together for all that is behind it: a pointer of a FIFO has two registers on its own side and three on
+        # the other one, and one clock is for the phase
         together = min(ends) - max(starts)
-        assert together >= 4 * max(periods), f"only {together} ps together"
+        assert together >= 4 * max(periods) + 2 * min(periods), f"only {together} ps together"
         for side, which in ((0, 1), (1, 0)):
             assert starts[side] < ends[which], "one side alone was in reset"
 

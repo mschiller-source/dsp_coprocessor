@@ -34,19 +34,20 @@ Each side counts its words. The counts go to the other side in gray code, where 
 
 ![Timing with the same clock on both sides](fifo_async_timing.svg)
 
-- **Input to output takes 1 clock of `i_clk_in` and 3 to 4 of `i_clk_out`,** counted from the edge that takes the word. With the same clock on both
-  sides, as here, a word that goes in at the end of clock 1 is on the output in clock 7.
+- **Input to output takes 1 clock of `i_clk_in` and 4 to 6 of `i_clk_out`,** counted from the edge that takes the word. With the same clock on both
+  sides, as here, a word that goes in at the end of clock 1 is on the output in clock 8.
 - **It holds 2\*\*g_depth_log2 words**, the one in the output register included.
-- **`o_count` is never too low.** It hears that a word was taken 1 clock of `i_clk_out` and 2 to 3 of `i_clk_in` later. So `o_ready` can stay
+- **`o_count` is never too low.** It hears that a word was taken 1 clock of `i_clk_out` and 3 to 5 of `i_clk_in` later. So `o_ready` can stay
   low for that long when there is room again. `o_count` = 0 means that nothing is on its way any more, not even in the output register.
 - **Full rate** needs 16 words, `g_depth_log2` = 4. Then one word passes in each clock of the slower side, without gaps. With fewer words
   it is slower, and works as well.
 
 ## Reset
 
-**Both sides have to be in reset at the same time**, for at least 4 clocks of the slower side. After that they can come out of it
+**Both sides have to be in reset at the same time**, for at least 6 clocks of the slower side. After that they can come out of it
 in any order and at any time. If only one of them is reset, its count starts again from 0 while that of the other one goes on, and old words
-come out again or new ones are lost. [sync_reset](../../sync_bits/docs/sync_bits_1_0.md#resets) makes such resets.
+come out again or new ones are lost. [sync_reset](../../sync_bits/docs/sync_bits_1_0.md#resets) makes such resets. It counts no clocks for this, but waits for an
+answer that takes the same way as the pointers of a FIFO.
 
 ## Generics
 
@@ -85,7 +86,7 @@ the bits of a count can be apart (`set_bus_skew`). They ask Vivado for the perio
 
 ## Size
 
-Routed: 112 LUTs and 193 registers for 32 words of 131 bits, at most 59 LUTs and 75 registers for 64 words of 3 bits.
+Routed: 112 LUTs and at most 216 registers for 32 words of 131 bits, at most 45 LUTs and 89 registers for 64 words of 3 bits.
 
 ## Test
 
