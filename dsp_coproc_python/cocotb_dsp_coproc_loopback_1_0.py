@@ -617,11 +617,11 @@ async def stop_from_software(dut, latency, at_least):
     bench = await Bench(dut).start(latency=latency)
     cut_short = []
 
-    def check_cut(received, sent):
-        """What arrived is the start of the packet, and one empty word that ends it"""
+    def check_cut(received, sent) -> bool:
+        """What arrived is the start of the packet, and one empty word that ends it. False if it is the whole packet."""
         if not received.error:
             check(received, sent)
-            return
+            return False
         header = PacketHeader.from_bytes(sent)
         header_bytes = len(header.to_words()) * 8
         if len(received.data) <= header_bytes:
@@ -631,16 +631,17 @@ async def stop_from_software(dut, latency, at_least):
             parts = zip(*(unpack(data[header_bytes:], header.memory_format) for data in (received.data, sent)))
             for got, whole in parts:
                 assert got.tolist() == whole[:len(got) - 1].tolist() + [0]
-        cut_short.append(len(received.data))
+        return True
 
     def run():
         to_software = bench.dma.to_software(0, descriptors=8, buffer_bytes=8192)
         from_software = bench.dma.from_software(0, descriptors=4, buffer_bytes=4096)
         to_software.start()
         for _ in range(12):
-            # Before even the first descriptor has been read
+            # Mostly before even the first descriptor has been read. But it can also be late enough for the whole packet to leave.
             from_software.start()
-            from_software.send(bench.packet(samples=1))
+            short = bench.packet(samples=1)
+            from_software.send(short)
             from_software.stop()
             bench.hardware.wait_interrupt(bench.rng.choice((0, latency * bench.clock_ns * 1e-9)))
 
@@ -655,9 +656,11 @@ async def stop_from_software(dut, latency, at_least):
             second = bench.packet()
             from_software.send(second)
             received = to_software.receive()
-            if received.data[8:12] == first[8:12]:  # the tag
-                check_cut(received, first)
-                received = to_software.receive()
+            for sent in (short, first):
+                if received.data[8:12] == sent[8:12]:  # the tag
+                    if check_cut(received, sent) and sent is first:
+                        cut_short.append(len(received.data))
+                    received = to_software.receive()
             check(received, second)
             from_software.flush()
             from_software.stop()
