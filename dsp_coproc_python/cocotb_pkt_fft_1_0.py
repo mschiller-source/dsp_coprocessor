@@ -52,6 +52,13 @@ class Bench(BlockBench):
         result = fft(samples, settings, gain)
         return packet, StreamPacket(packet.header, result, flags | (SATURATED if result.saturated else 0))
 
+    async def first_result(self) -> None:
+        """Waits for the first result of a packet"""
+        dut = self.dut
+        await FallingEdge(dut.i_clk)  # until then the bus has the last word of the packet before
+        while not (dut.m1_axis_tvalid.value == 1 and dut.m1_axis_tuser.value == 0):
+            await FallingEdge(dut.i_clk)
+
 
 async def random_packets(dut, source_pause, sink_pause):
     """Every packet has another size, direction, scaling, overlap and part of the output, or something wrong"""
@@ -140,9 +147,7 @@ async def full_rate(dut):
         frames = 4 if real else max(6, 600 >> size_log2)
         packet, result = bench.packet(settings, Gain(), random_samples_fast(bench.rng, frames << size_log2))
         bench.send(packet)
-        await FallingEdge(dut.i_clk)  # until then the bus has the last word of the packet before
-        while not (dut.m1_axis_tvalid.value == 1 and dut.m1_axis_tuser.value == 0):
-            await FallingEdge(dut.i_clk)
+        await bench.first_result()
         start = get_sim_time("ns")
         while dut.m1_axis_tlast.value == 0:
             await FallingEdge(dut.i_clk)
@@ -245,6 +250,50 @@ async def long_stall(dut):
             await bench.expect(result, name=f"{1 << size_log2} points, stall after {before}")
 
 
+async def full_memory(dut, settings, numbers):
+    """The output stops until the memory is full of the smallest frames. In the real design it holds 3072 of them. Each of the numbers
+    is how many frames more than that a packet has. One more sample makes a last frame that is mostly zeros."""
+    bench = await Bench(dut).start()
+    frames = int(dut.g_buffers.value) << bench.max_log2 - 3
+    for number in numbers:
+        samples = random_samples_fast(bench.rng, 8 * (frames + number) + 1)
+        packet, result = bench.packet(settings, Gain(), samples)
+        bench.send(packet)
+        await bench.first_result()  # a long header alone can stop the input
+        bench.pause(0, 1)
+        for _ in range(len(samples) + 200):
+            await FallingEdge(dut.i_clk)
+        left = dut.dut.core.frames_left.value.to_unsigned()
+        bench.pause(0, 0)
+        await bench.expect(result, name=f"{frames + number} frames and a sample")
+    assert left == 0, "the memory was not full"
+
+
+async def many_frames(dut):
+    """The frame counters have 16 bits. They get a value in the middle of a packet as if 65,000 frames had passed."""
+    bench = await Bench(dut).start()
+    core = dut.dut.core
+    for more in (0, 1, 10):
+        packet, result = bench.packet(Fft(3), Gain(), random_samples_fast(bench.rng, 50 * 8))
+        bench.send(packet)
+        while core.frames_started.value.to_unsigned() != 30:
+            await FallingEdge(dut.i_clk)
+        for counter in (core.frames_started, core.reorder.frames_read):
+            counter.value = counter.value.to_unsigned() + 65536 + more - 50
+        await bench.expect(result, name=f"65536 + {more} frames")
+
+
+async def late_end(dut):
+    """The last sample comes late, at each clock around the one when the frame before it leaves. That frame must not end the packet."""
+    bench = await Bench(dut).start()
+    packet, result = bench.packet(Fft(3), Gain(), random_samples_fast(bench.rng, 2 * 8 + 2))  # the last frame has 2 and 6 zeros
+    before = len(packet.frame()) - 1
+    for clocks in range(40, 160):
+        bench.sources[0].set_pause_generator(itertools.chain((False,) * before, (True,) * clocks, (False,)))
+        bench.send(packet)
+        await bench.expect(result, name=f"the last sample {clocks} clocks later")
+
+
 async def starved(dut):
     """The source stops for longer than the FFT needs for all it has, anywhere in a packet that follows another one"""
     bench = await Bench(dut).start()
@@ -295,15 +344,43 @@ async def resets(dut):
     await bench.nothing_more()
 
 
+async def restarts(dut):
+    """A reset while all stages are busy, and the next packet as early as it can come. What was on its way must not get into it."""
+    bench = await Bench(dut).start()
+    rng = bench.rng
+    for number in range(24):
+        settings = Fft(3 if number % 2 else min(bench.max_log2, 8))
+        size = settings.size
+        packet, _ = bench.packet(settings, Gain(), random_samples_fast(rng, 3 * size + 300))
+        bench.send(packet)
+        await bench.first_result()
+        for _ in range(rng.randrange(size)):
+            await FallingEdge(dut.i_clk)
+        dut.i_reset.value = 1
+        await FallingEdge(dut.i_clk)
+        for model in (*bench.sources, *bench.sinks):
+            model.clear()
+        dut.i_reset.value = 0
+        for _ in range(number // 2):
+            await FallingEdge(dut.i_clk)
+        samples = random_samples_fast(rng, 2 * size)
+        packet, result = min((bench.packet(settings, Gain(), samples) for _ in range(20)), key=lambda pair: len(pair[0].header))
+        bench.send(packet)
+        await bench.expect(result, name=f"{size} points, {number // 2} clocks after a reset")
+    await bench.nothing_more()
+
+
 async def largest_size(dut):
     """The largest size in both directions, with overlap, and a smaller size after it"""
     bench = await Bench(dut).start()
     size = 1 << bench.max_log2
     half = size // 2
+    shifts = tuple(bench.rng.choice((0, 1, 1, 1, 2, 3)) for _ in range(bench.max_log2))
     for settings, count in ((Fft(bench.max_log2, overlap=half, output_centered=True), half + 5),
                             (Fft(bench.max_log2, inverse=True, first=half - 1), size),
                             (Fft(bench.max_log2 - 1, overlap=half - 1), 2),
-                            (Fft(bench.max_log2 - 2, inverse=True, input_centered=True), half)):
+                            (Fft(bench.max_log2 - 2, inverse=True, input_centered=True), half),
+                            (Fft(bench.max_log2, shifts=shifts, first=half, count=half // 4), size)):
         packet, result = bench.packet(settings, Gain(), random_samples_fast(bench.rng, count))
         bench.send(packet)
         await bench.expect(result, name=str(settings))
@@ -320,6 +397,13 @@ parameterize_test(wrong_settings, "settings_limits")
 parameterize_test(full_rate, "one_sample_per_clock")
 parameterize_test(steady_input, "steady_input_with_overlap")
 parameterize_test(long_stall, "long_stalls")
+# Only one result of each frame is sent, so when the output goes on, a frame is read in every clock
+parameterize_test(full_memory, "memory_full_of_small_frames", Fft(3, first=5, count=1), (100,))
+# The FIFO at the output has room for 8 frames, so one of these packets ends with the first frame that waits
+parameterize_test(full_memory, "last_frame_waits_for_memory", Fft(3), range(12))
+parameterize_test(many_frames, "more_than_65536_frames")
 parameterize_test(largest_size, "largest_size_first")
+parameterize_test(late_end, "last_sample_late")
 parameterize_test(starved, "long_pauses")
 parameterize_test(resets, "short_resets")
+parameterize_test(restarts, "packet_right_after_reset")

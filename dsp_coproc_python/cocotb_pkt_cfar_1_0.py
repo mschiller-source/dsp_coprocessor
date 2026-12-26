@@ -73,6 +73,15 @@ class Bench(BlockBench):
         self.send(StreamPacket(header, samples, flags))
         return self.result(header, samples, settings, gain, flags)
 
+    async def reset(self, clocks) -> None:
+        """A reset of so many clocks. What the models of the streams still have is thrown away."""
+        self.dut.i_reset.value = 1
+        await ClockCycles(self.dut.i_clk, clocks)
+        self.dut.i_reset.value = 0
+        await ClockCycles(self.dut.i_clk, 2)
+        for model in (*self.sources, *self.sinks):
+            model.clear()
+
     async def detections(self) -> Detections:
         """What software makes of the next packet"""
         frame = await self.sinks[0].recv()
@@ -144,13 +153,20 @@ async def window_sizes(dut):
 
 
 async def largest_values(dut):
-    """Full scale in every sample: the largest sums there can be"""
+    """Full scale in every sample: the largest sums there can be. Also where all 512 cells have to be there, and with the largest threshold."""
     bench = await Bench(dut).start()
     values = np.full(1200, FULL_SCALE * (-1 - 1j))
     values[600] = 0
-    for alpha, cells in ((1, 256), (1, 1), (1.01, 256)):
-        for settings in (Cfar(alpha, cells, cells, 0, 0), Cfar(alpha, cells, cells, 8, 8)):
+    for alpha, cells in ((1, 256), (1, 1), (1.01, 256), (10 ** (0xFFFF / 2560), 256)):
+        for settings in (Cfar(alpha, cells, cells, 0, 0), Cfar(alpha, cells, cells, 8, 8), Cfar(alpha, cells, cells, 8, 8, 2 * cells)):
             await bench.expect(bench.send_one(to_stream(values), settings), name=str(settings))
+    # Full scale and zero in turn: the largest steps of the sum, as both windows get or lose such a cell at the same time. A sample like
+    # this is 40844/256 dB above zeros, the most there can be.
+    values = np.tile((0, FULL_SCALE * (-1 - 1j)), 20)
+    for threshold, crossings in ((40843, 20), (40844, 0)):
+        wanted = bench.send_one(to_stream(values), Cfar(10 ** (threshold / 2560), 1, 1, 0, 0, distance=0))
+        assert len(wanted.samples) == 2 * crossings + 2
+        await bench.expect(wanted, name=f"full scale and zero in turn, threshold {threshold}/256 dB")
 
 
 async def every_sample_a_detection(dut):
@@ -235,8 +251,9 @@ async def level_and_phase(dut):
 async def near_silence(dut):
     """Rounding noise between zeros is no detection, although it is far above the mean. The mean counts as 0 dB."""
     bench = await Bench(dut).start()
-    settings = Cfar(Cfar.alpha_for(1e-6, 32))  # 12.4 dB
-    for amplitude, count in ((1, 0), (3, 0), (5, 20)):
+    usual = Cfar(Cfar.alpha_for(1e-6, 32))  # 12.4 dB
+    lowest = Cfar(1.0, 1, 0, 0, 0)  # 0 dB and a single cell: then one step above zero is a detection, but not zero itself
+    for settings, amplitude, count in ((usual, 1, 0), (usual, 3, 0), (usual, 5, 20), (lowest, 1, 20), (lowest, 0, 0)):
         values = np.zeros(2000, np.int64)
         values[50::100] = amplitude * LSB
         samples = Stream(values, np.zeros(2000, np.int64))
@@ -274,6 +291,12 @@ async def grouping(dut):
         assert (found.samples - 301).tolist() == positions, (settings, found.samples - 301)
         assert found.num_samples == len(values)
         assert len(wanted.samples) == 2 * len(positions) + 2
+    # The power decides, not the level in the record: one step more in a later one is enough, right behind the first or with a gap
+    for second, more in ((21, 0), (21, 1), (23, 0), (23, 1)):
+        values = np.full(41, 1000 + 0j)
+        values[20], values[second] = 1_000_000, 1_000_000 + more
+        bench.send_one(to_stream(values * LSB), Cfar(10.0, 16, 16, 0, 0, distance=5))
+        assert (await bench.detections()).samples.tolist() == [second if more else 20], (second, more)
 
 
 async def long_group(dut):
@@ -308,12 +331,12 @@ async def hours_of_samples(dut):
 
 async def exact_limits(dut):
     """The threshold and the smallest magnitude to one step of 1/256 dB: a level equal to the threshold is too low, one equal
-    to the smallest is enough"""
+    to the smallest is enough. One that is 1/4096 dB lower is not, although the record has the same magnitude for it."""
     bench = await Bench(dut).start()
     rng = bench.rng
     open_settings = dict(cells_before=20, cells_after=20, guard_before=0, guard_after=0, fewest_cells=20)
     tested = 0
-    while tested < 16:
+    while tested < 24:
         values = np.full(41, complex(rng.randint(1 << 12, 1 << 20)))
         values[20] *= rng.uniform(1.5, 40)
         samples = to_stream(values * LSB)
@@ -322,7 +345,7 @@ async def exact_limits(dut):
         steps = 10 ** (1 / 2560)
         if tested < 8 and above % 16 == 0:  # exactly between two steps, else the two results would differ anyway
             cases = [(Cfar(steps ** (above // 16 + n), **open_settings), n < 0) for n in (-1, 0, 1)]
-        elif tested >= 8 and magnitude % 16 == 0:
+        elif tested >= 8 and magnitude % 16 == (0 if tested < 16 else 15):
             cases = [(Cfar(1.2, smallest=(magnitude // 16 + n) / 256 - CFAR_FULL_SCALE_DB, **open_settings), n <= 0) for n in (-1, 0, 1)]
         else:
             continue
@@ -353,14 +376,30 @@ async def reset_in_a_packet(dut):
     for _ in range(12):
         bench.send_one(bench.random_signal(500), Cfar(1.2, distance=rng.choice((0, 0xFFFF))))
         await ClockCycles(dut.i_clk, rng.randint(20, 600))
-        dut.i_reset.value = 1
-        await ClockCycles(dut.i_clk, rng.randint(1, 3))
-        dut.i_reset.value = 0
-        await ClockCycles(dut.i_clk, 2)
-        for model in (*bench.sources, *bench.sinks):
-            model.clear()
+        await bench.reset(rng.randint(1, 3))
         settings = bench.random_cfar()
         await bench.expect(bench.send_one(bench.random_signal(rng.randint(1, 400)), settings), name=str(settings))
+
+
+async def reset_at_every_clock(dut):
+    """A reset of one clock, at each clock on the way of a short packet. Nothing of it gets into the next one, which comes right after it."""
+    bench = await Bench(dut).start()
+    settings = Cfar(1.0, 0, 16, 0, 0, fewest_cells=1, distance=0)
+    header = PacketHeader(hops=[cfar_hop(settings, block_id=BLOCK_ID)]).to_words()  # the shortest one
+    # Each sample is higher than all after it, so all but the last are detections
+    cut_off = StreamPacket(header, to_stream(1e6 * LSB * 0.9 ** np.arange(12)))
+    clocks, through = 0, False
+    while not through:
+        clocks += 1
+        bench.send(cut_off)
+        await ClockCycles(dut.i_clk, clocks)
+        through = not bench.sinks[0].empty()
+        await bench.reset(1)
+        samples = bench.random_signal(20)
+        bench.send(StreamPacket(header, samples))
+        await bench.expect(bench.result(header, samples, settings), name=f"reset after {clocks} clocks")
+    await bench.nothing_more()
+    dut._log.info(f"{clocks} resets")
 
 
 async def record_timing(dut):
@@ -428,4 +467,5 @@ parameterize_test(hours_of_samples, "large_counts")
 parameterize_test(exact_limits, "limits")
 parameterize_test(false_alarms, "false_alarm_rate")
 parameterize_test(reset_in_a_packet, "reset")
+parameterize_test(reset_at_every_clock, "resets_of_one_clock", limit_ms=1)
 parameterize_test(record_timing, "timing")

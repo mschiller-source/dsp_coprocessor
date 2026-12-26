@@ -250,6 +250,33 @@ async def largest_sums_inside(dut):
                 await bench.run(resampler, samples, Gain(out_shift=2), name=f"half {half}, nu {nu}")
 
 
+async def sums_in_the_middle(dut):
+    """Sums that end exactly in the middle between two numbers: both filters round them up. Random samples hardly ever give one."""
+    bench = await Bench(dut).start()
+    rng = bench.rng
+    # Multiples of 2**24 give one in half of the sums of the half-band filter. Samples that are only 0 or -2**31 give one in 1 of 2048
+    # sums for each power of nu in the Farrow filter, where nu is -1: at a sample, and halfway between two.
+    for unit, count in ((1 << 24, 300), *[(1 << 31, 1500)] * 3):
+        samples = Stream(*(np.array([rng.randrange(-1 << 31, 1 << 31) // unit * unit for _ in range(count)], dtype=np.int64) for _ in range(2)))
+        for start in (0, ONE_SAMPLE // 2):
+            await bench.run(Resampler(ONE_SAMPLE, start), samples, Gain(out_shift=2), name=f"multiples of {unit}, start {start / ONE_SAMPLE}")
+
+
+async def results_at_samples(dut):
+    """Results exactly at a sample, and 2**-56 before one: the last bit of the step and of the start decides which samples they need.
+    The settings are the last words of the header, so the core gets them as late as it ever does."""
+    bench = await Bench(dut).start()
+    rng = bench.rng
+    corners = [Resampler(step, start) for step in (ONE_SAMPLE, ONE_SAMPLE + 1, 2 * ONE_SAMPLE - 1, 2 * ONE_SAMPLE, LARGEST)
+               for start in (0, 1, ONE_SAMPLE - 1, ONE_SAMPLE, LARGEST)]
+    for resampler in rng.sample(corners, len(corners)):  # in any order: nothing may be left of the packet before
+        enough = (resampler.start + 2 * resampler.step) // ONE_SAMPLE + resampler.OVERLAP + 1  # for 3 results
+        packet, wanted = bench.packet(resampler, random_samples(rng, enough))
+        packet.header = wanted.header = PacketHeader(hops=[resampler_hop(resampler, block_id=BLOCK_ID)]).to_words()
+        bench.send(packet)
+        await bench.expect(wanted, name=f"{resampler}")
+
+
 async def reset_in_a_packet(dut):
     """Nothing of a packet that a reset cut off is left in the next one"""
     bench = await Bench(dut).start(0.2, 0.2)
@@ -352,6 +379,8 @@ parameterize_test(split_signal, "split_in_packets")
 parameterize_test(tones, "tone_error")
 parameterize_test(largest_signals, "largest_results")
 parameterize_test(largest_sums_inside, "largest_inside")
+parameterize_test(sums_in_the_middle, "middle_values")
+parameterize_test(results_at_samples, "exact_positions")
 parameterize_test(reset_in_a_packet, "reset")
 parameterize_test(settings, "software_settings")
 parameterize_test(rates_from_numpy, "numpy_integers")

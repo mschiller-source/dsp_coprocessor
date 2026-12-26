@@ -194,13 +194,13 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
 | [pkg_kr260](ip/pkg_kr260/docs/pkg_kr260_1_0.md) | The primitives of the Zynq UltraScale+ that the top level uses, and models of them | in `kr260` |
 | [pkg_sine](ip/pkg_sine/docs/pkg_sine_1_0.md) | Sine and cosine for tables, the same in every simulator and in synthesis | in `pkt_fft` and `pkt_nco` |
-| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 20 |
+| [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 21 |
 | [pkt_coeff_memory](ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |
 | [pkt_complex_mult](ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | Processing block: multiplies two streams | 7 |
-| [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 28 |
+| [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 44 |
 | [pkt_fir](ip/pkt_fir/docs/pkt_fir_1_0.md) | Processing block: symmetric FIR filter that decimates by 1 to 16, with 64 to 1024 taps. [Registers](ip/pkt_fir/docs/pkt_fir_regs_1_0.md) | 30 |
 | [pkt_nco](ip/pkt_nco/docs/pkt_nco_1_0.md) | Processing block: gives each sample a value of an oscillator, with a 48 bit phase and dither | 9 |
-| [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor from 1 up, with a half-band filter and a Farrow filter | 13 |
+| [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor from 1 up, with a half-band filter and a Farrow filter | 15 |
 | [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 24 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |
