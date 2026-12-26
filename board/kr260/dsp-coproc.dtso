@@ -1,0 +1,62 @@
+// Copyright (c) 2026, Matthew Schiller
+// SPDX-License-Identifier: BSD-2-Clause
+//
+// Device tree overlay for the KRIA KR260 with Ubuntu 24.04: tells Linux what is in the bitstream of ip/kr260.
+// Linux loads the bitstream first, and then starts the drivers for these nodes.
+
+/dts-v1/;
+/plugin/;
+
+&fpga_full {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	firmware-name = "dsp-coproc.bit.bin";
+};
+
+&amba {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	// Keeps pl_clk0 running, at 100 MHz. Without a node that uses it, Linux may stop it.
+	// It comes first, so that the memory port has its clock when it is reset.
+	dsp-coproc-clock {
+		compatible = "xlnx,fclk";
+		clocks = <&zynqmp_clk 71>;
+		assigned-clocks = <&zynqmp_clk 71>;
+		assigned-clock-rates = <100000000>;
+	};
+
+	// 128 bits for S_AXI_HP0_FPD, to read (4) and to write (5), and for both master ports (14). That is what they have
+	// after a reset, but the overlay of another application may have changed it. Then Linux resets S_AXI_HP0_FPD
+	// (ZYNQMP_RESET_AFI_FM2): it may still wait for the rest of a burst, if the clock has stopped while the DMA was writing.
+	dsp-coproc-ports {
+		compatible = "xlnx,afi-fpga";
+		config-afi = <4 0>, <5 0>, <14 0xa00>;
+		resets = <&zynqmp_reset 8>;
+	};
+
+	// The registers, and PLPSIRQ0(0), active high
+	dsp-coproc@a0000000 {
+		compatible = "generic-uio";
+		linux,uio-name = "dsp-coproc";
+		reg = <0x0 0xa0000000 0x0 0x10000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 89 4>;
+	};
+
+	// Memory for the descriptors. Software and the DMA use neighbouring words, so it is never in a cache.
+	dsp-coproc-rings {
+		compatible = "ikwzm,u-dma-buf";
+		device-name = "dsp-coproc-rings";
+		size = <0x400000>;
+		sync-mode = <2>;
+		sync-always;
+	};
+
+	// Memory for the samples. Software reads and writes it through the cache.
+	dsp-coproc-data {
+		compatible = "ikwzm,u-dma-buf";
+		device-name = "dsp-coproc-data";
+		size = <0x10000000>;
+	};
+};

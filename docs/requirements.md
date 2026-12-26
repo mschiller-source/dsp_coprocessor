@@ -430,16 +430,15 @@ apart. In 50 ms of the recording it also finds every whole period of PRN 32, 11 
 ## 11. Software and operating system
 
 - **Ubuntu 24.04** for the KR260. The repository holds what we add to it, not the system itself: the
-  device tree overlay, the build of the `u-dma-buf` kernel module (BSD 2-Clause), the Python package
-  and an install script. To confirm on the board: the boot firmware that
-  goes with this version, the
-  overlay for the AXI port and interrupt, and that the kernel headers allow building the module.
+  [device tree overlay, and an install script](../board/kr260) that also builds the `u-dma-buf` kernel module (BSD 2-Clause). The
+  module compiles for the kernel 6.8.0-1047-xilinx, and the overlay fits its device tree of the KR260. To confirm on the board: the boot firmware that
+  goes with this version, and that all of it works.
 - **Python first**, through UIO for registers and interrupts and `u-dma-buf` for contiguous buffers.
 - **A kernel driver later**, on the same hardware, under "Dual BSD/GPL": the kernel needs a licence
   compatible with the GPL.
 - The same Python drives the simulation and the board. Code meant for both uses a small interface with
   read, write, allocate and wait for interrupt, and never cocotb or `cocotbext-axi` directly. There is
-  one implementation for simulation and one for the board.
+  one implementation for simulation, `coco_hardware_1_0.py`, and one for the board, `kr260_1_0.py`.
 
 ## 12. Verification
 
@@ -478,7 +477,8 @@ apart. In 50 ms of the recording it also finds every whole period of PRN 32, 11 
 4. **FFT**, forward and inverse, 8K. *Done in simulation.*
 5. **Correlator** from end to end against a numpy model. *Done in simulation, with
    a reference of 4096 samples and frames of 8192.*
-6. **Board**: top level with the processor block, Ubuntu overlay, the same Python tests on the KR260.
+6. **Board**: [top level](../ip/kr260/docs/kr260_1_0.md) with the processor block, Ubuntu overlay, the same Python tests on the KR260. *The bitstream meets its
+   timing, and the self test passes in the simulation of the top level. Not yet on a board.*
 7. **Down converter**: NCO and decimating FIR. *Done in simulation.*
 8. **CFAR detector**. *Done in simulation.*
 9. **Arbitrary resampler**. *Done in simulation.*

@@ -53,7 +53,7 @@ class SimHardware:
         self.write_register = resume(write_register)
         self.wait_interrupt = resume(wait_interrupt)
 
-    def allocate(self, size: int, alignment: int, device_writes: bool) -> SimBuffer:
+    def allocate(self, size: int, alignment: int, device_writes: bool, shared: bool = False) -> SimBuffer:
         return SimBuffer(self.memory, size, alignment, device_writes)
 
     def now(self) -> float:

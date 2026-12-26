@@ -9,6 +9,7 @@
 
 ```
 ruff check .
+python -m unittest discover -s dsp_coproc_python -t . -p "test_*.py"
 python scripts/check_testbenches.py
 python scripts/check_docs.py
 python scripts/generate_timing.py --check

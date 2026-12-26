@@ -1,0 +1,68 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# What build_ooc.tcl and build_board.tcl have in common
+
+# Runs a step of the build, and notes in steps.txt that it ended and how many seconds it took
+proc step {name args} {
+    set start [clock seconds]
+    $name {*}$args
+    set handle [open steps.txt a]
+    puts $handle "$name [expr {[clock seconds] - $start}]"
+    close $handle
+}
+
+proc start_project {part threads} {
+    set_param general.maxThreads $threads
+    create_project -in_memory -part $part
+    # A generic that the block does not have, which is only a warning otherwise. Such rules belong to the project.
+    set_msg_config -id {Synth 8-3819} -new_severity ERROR
+    # A block with one clock has none of the entities that the constraints for crossings are for. If one of them were
+    # missing where there are two clocks, build_ooc.py would find the paths without a constraint.
+    set_msg_config -id {Designutils 20-1281} -new_severity INFO
+}
+
+proc read_sources {source_list} {
+    set handle [open $source_list]
+    set sources [split [string trim [read $handle]] \n]
+    close $handle
+    read_vhdl -vhdl2008 -library dsp_coproc [lsearch -all -inline $sources *.vhd]
+    return $sources
+}
+
+# The constraints for every instance of one entity, behind all others
+proc read_entity_constraints {sources} {
+    foreach source [lsearch -all -inline $sources *.xdc] {
+        read_xdc -ref [file rootname [file tail $source]] $source
+        # They ask for the periods of the clocks
+        set_property PROCESSING_ORDER LATE [get_files $source]
+    }
+}
+
+# Moves cells of the paths that are still too long, and routes them again
+proc phys_opt_after_route {} {
+    phys_opt_design
+}
+
+# Everything behind the synthesis, with the reports that build_ooc.py judges
+proc implement {} {
+    step opt_design
+    step place_design
+    step phys_opt_design
+    step route_design
+    # From one version to the next the slack goes up and down a little. What misses by that little can be repaired here.
+    if {[get_property SLACK [get_timing_paths -setup]] < 0} {
+        step phys_opt_after_route
+    }
+    write_checkpoint -force post_route.dcp
+
+    report_utilization -file utilization.rpt
+    report_utilization -hierarchical -hierarchical_depth 3 -file utilization_by_block.rpt
+    report_timing_summary -check_timing_verbose -max_paths 10 -unique_pins -file timing_summary.rpt
+    report_route_status -file route_status.rpt
+    report_drc -file drc.rpt
+    report_methodology -file methodology.rpt
+    report_cdc -file cdc.rpt
+    report_cdc -details -file cdc_details.rpt
+    report_bus_skew -file bus_skew.rpt
+}

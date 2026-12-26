@@ -32,7 +32,7 @@ flowchart LR
 
 ## Status
 
-The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 327 MHz for the DMA and 450 MHz for everything else, and takes about a third of the LUTs. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
+The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 327 MHz for the DMA and 450 MHz for everything else, and takes about a third of the LUTs. There is a [top level with a bitstream for the KR260](ip/kr260/docs/kr260_1_0.md), and what Ubuntu needs for it. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
 
 - [Correlator](docs/requirements.md#9-the-correlator), with a reference of up to 4096 samples, and with the [detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) behind it
 - [Down converter](docs/requirements.md#10-the-down-converter), to any lower sample rate
@@ -53,8 +53,9 @@ docs/              requirements and design documents
 dsp_coproc_python/ Python package: testbench configurations (tb_*.py), cocotb tests (cocotb_*.py),
                    fixed point models, register map constants, code that can be run in either simulation or for hardware testing.
 test_data/         recordings that tests use, with their sources and licences, in Git LFS
-scripts/           helper scripts: virtual environment, checks used by CI, Vivado build
-vivado/            Vivado build script and constraints
+board/             what a board needs apart from the bitstream: device tree overlay, install script
+scripts/           helper scripts: virtual environment, checks used by CI, Vivado builds
+vivado/            Vivado build scripts and constraints
 run.py             runs the testbenches, see below
 vhdl_ls.toml       project file of the VHDL LS extension for VS Code
 requirements_*.txt pinned Python packages
@@ -114,12 +115,15 @@ Things to know:
 ## Building with Vivado
 
 ```
+python scripts/build_board.py                                 # the bitstream for the KR260, about 15 minutes
 python scripts/build_ooc.py                                   # the complete coprocessor, about 15 minutes
 python scripts/build_ooc.py pkt_fir_1_0 -g g_block_id=13      # one block, with a generic it needs
 python scripts/build_ooc.py -c i_clk=250 -c i_clk_flow=250    # with other clocks, in MHz
 ```
 
-This synthesizes, places and routes the design for the KR260 part, out of context: on its own, without pins and without the processor. The DMA gets 327.27 MHz (`i_clk`) and everything else 450 MHz (`i_clk_flow`), both with the jitter of a real clock generator. If a path is still too long after routing, Vivado gets one more pass over the routed design to repair it. The build fails if the timing is not met, if a net is not routed, if something crosses from one clock to the other without a synchronizer or a constraint, if a port is used with the wrong clock, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc), and those between the two clocks next to the VHDL of what crosses there, for example [sync_bits_1_0.xdc](ip/sync_bits/hdl/sync_bits_1_0.xdc).
+`build_board.py` makes the bitstream, and an archive with all that the board needs. [This is how to use it](ip/kr260/docs/kr260_1_0.md#on-the-board). It needs no Xilinx IP. It makes the same checks as `build_ooc.py`, but for the one of the clocks at the ports.
+
+`build_ooc.py` synthesizes, places and routes the design for the KR260 part, out of context: on its own, without pins and without the processor. The DMA gets 327.27 MHz (`i_clk`) and everything else 450 MHz (`i_clk_flow`), both with the jitter of a real clock generator. If a path is still too long after routing, Vivado gets one more pass over the routed design to repair it. The build fails if the timing is not met, if a net is not routed, if something crosses from one clock to the other without a synchronizer or a constraint, if a port is used with the wrong clock, or if Vivado reports an error or a critical warning. The reports, the routed design and a summary with the size of each block (`summary.md`) are in `build/ooc/<block>/`. In CI the steps and checks of the build are on the Tests tab of the pipeline, next to the tests of the simulations. The constraints are in [vivado/ooc.xdc](vivado/ooc.xdc), for the board in [vivado/kr260.xdc](vivado/kr260.xdc), and those between the two clocks next to the VHDL of what crosses there, for example [sync_bits_1_0.xdc](ip/sync_bits/hdl/sync_bits_1_0.xdc).
 
 ## Adding a testbench
 
@@ -129,6 +133,8 @@ This synthesizes, places and routes the design for the KR260 part, out of contex
 4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish, and fails a test that has not ended after 6 ms of simulated time), and write files to `output_file_path(...)` from the same module.
 
 `python scripts/check_testbenches.py` checks that no testbench file is left out of `run.py`.
+
+Python that no simulation can check, such as the access to the devices of Linux on the board, has unit tests: `python -m unittest discover -s dsp_coproc_python -t . -p "test_*.py"`.
 
 After adding, renaming or removing a VHDL file run `python scripts/generate_vhdl_ls.py`. It lists every file in `vhdl_ls.toml`, the project file of the VHDL LS extension for VS Code, which reads the project again when that file changes.
 
@@ -151,12 +157,13 @@ python scripts/generate_timing.py             # draws the .svg files from them
 
 | Job | What it does | When |
 | --- | --- | --- |
-| `lint` | `ruff` on the Python sources, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, analysis of all VHDL with NVC and GHDL | always |
+| `lint` | `ruff` on the Python sources, the unit tests, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, analysis of all VHDL with NVC and GHDL | always |
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
 | `ghdl_sim` | the same with GHDL | started by hand |
 | `questa_sim` | all testbenches with Questa | started by hand |
 | `nvc_long` | the tests that take more than 45 minutes each, which the other jobs leave out, with NVC | started by hand |
 | `vivado_ooc` | the build of the coprocessor with Vivado, see above. Its artifacts are the reports and the routed design | after `nvc_sim` when a push changes the design or the build, otherwise started by hand |
+| `vivado_board` | the bitstream for the KR260. Its artifacts are the reports, and the archive for the board | started by hand |
 
 All jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free.
 
@@ -177,7 +184,9 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 38 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 16 |
+| [kr260](ip/kr260/docs/kr260_1_0.md) | The top level for the KRIA KR260: the coprocessor with the processor system, its clocks, and how to use it on the board | 3 |
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
+| [pkg_kr260](ip/pkg_kr260/docs/pkg_kr260_1_0.md) | The primitives of the Zynq UltraScale+ that the top level uses, and models of them | in `kr260` |
 | [pkg_sine](ip/pkg_sine/docs/pkg_sine_1_0.md) | Sine and cosine for tables, the same in every simulator and in synthesis | in `pkt_fft` and `pkt_nco` |
 | [pkt_cfar](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | Processing block: CFAR detector with up to 512 averaging cells. Sends sample number, magnitude, noise and phase of each detection | 18 |
 | [pkt_coeff_memory](ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | Processing block: gives each sample a coefficient from one of several sets in UltraRAM. [Registers](ip/pkt_coeff_memory/docs/pkt_coeff_memory_regs_1_0.md) | 21 |

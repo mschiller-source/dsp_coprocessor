@@ -9,6 +9,7 @@
 # nvc_long      the tests that take more than 45 minutes each, which the other jobs leave out, with NVC, started by hand
 # vivado_ooc    synthesis, place and route of the coprocessor at 327 and 450 MHz, out of context. Runs by itself
 #               when a push changes the design or the build, otherwise started by hand
+# vivado_board  the bitstream for the KR260, and the archive with all that the board needs, started by hand
 #
 # .github/workflows/ci.yml has lint, nvc_sim and ghdl_sim for GitHub: keep the two in step.
 #
@@ -38,6 +39,7 @@ lint:
   stage: lint
   script:
     - ruff check .
+    - python -m unittest discover -s dsp_coproc_python -t . -p "test_*.py"
     - python scripts/check_testbenches.py
     - python scripts/generate_vhdl_ls.py --check
     - python scripts/generate_registers.py --check
@@ -128,3 +130,25 @@ vivado_ooc:
     expire_in: 1 week
     reports:
       junit: build/ooc/junit.xml
+
+vivado_board:
+  stage: build
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: manual
+      allow_failure: true
+  script:
+    - . /etc/profile.d/fpga-tools.sh
+    - vivado -version
+    - python scripts/build_board.py --output-path build/board
+  artifacts:
+    when: always
+    paths:
+      - build/board/summary.md
+      - build/board/*.rpt
+      - build/board/vivado.log
+      - build/board/*.tar.gz  # all that the board needs, with the bitstream
+    expire_in: 4 weeks
+    reports:
+      junit: build/board/junit.xml

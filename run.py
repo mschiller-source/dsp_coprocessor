@@ -16,7 +16,7 @@ from vunit import VUnitCLI  # noqa: E402
 
 from dsp_coproc_python import (tb_axi_sgdma_two_clocks_1_0, tb_axi_to_axil_1_0, tb_dsp_coproc_1_0,  # noqa: E402
                                tb_dsp_coproc_loopback_1_0,
-                               tb_fifo_async_1_0, tb_fifo_sync_1_0,
+                               tb_fifo_async_1_0, tb_fifo_sync_1_0, tb_kr260_1_0,
                                tb_pkt_cfar_1_0, tb_pkt_coeff_memory_1_0, tb_pkt_complex_mult_1_0, tb_pkt_fft_1_0,
                                tb_pkt_fir_1_0, tb_pkt_nco_1_0, tb_pkt_resampler_1_0, tb_pkt_settings_1_0,
                                tb_shift_round_1_0)
@@ -58,6 +58,7 @@ def add_cocotb(module: str) -> None:
 
 
 add_tb("ip/pkg_dsp_coproc/testbench/*.vhd")
+add_tb("ip/pkg_kr260/testbench/*.vhd")  # models of what the FPGA has
 add_tb("ip/pkt_router/testbench/*.vhd")
 add_tb("ip/axil_async/testbench/*.vhd")
 add_tb("ip/axi_to_axil/testbench/*.vhd")
@@ -107,6 +108,8 @@ add_cocotb("cocotb_pkt_resampler_1_0")
 tb_pkt_resampler_1_0.setup(lib)
 add_cocotb("cocotb_dsp_coproc_1_0")
 tb_dsp_coproc_1_0.setup(lib)
+add_cocotb("cocotb_kr260_1_0")
+tb_kr260_1_0.setup(lib)
 
 lib.set_sim_option("disable_ieee_warnings", True)
 # Questa optimizes each design once, before its tests. Without this each test does it again, and tests

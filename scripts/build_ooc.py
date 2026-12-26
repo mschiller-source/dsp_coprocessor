@@ -33,7 +33,7 @@ DMA_CLOCK, FLOW_CLOCK = 327.27, 450.0
 # What a clock manager adds, in ns. With this Vivado takes away 0.058 ns of each clock period. With one that makes
 # both clocks from 100 MHz it is less, 0.055 and 0.053 ns. A clock that comes from a port would have none.
 CLOCK_JITTER = 0.092
-RESULTS = ("*.rpt", "*.dcp", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
+RESULTS = ("*.rpt", "*.dcp", "*.bit", "*.bin", "*.tar.gz", "ports.txt", "finished.txt", "steps.txt", "summary.md", "junit.xml", "vivado.log")
 STEPS = ("synth_design", "opt_design", "place_design", "phys_opt_design", "route_design")
 REPAIR = "phys_opt_after_route"  # only when the timing is not met after them
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
@@ -57,17 +57,22 @@ def clocks_of(top: str, wanted: dict) -> dict:
     return clocks
 
 
-def run_vivado(top: str, clocks: dict, generics: list, threads: int, output: Path) -> bool:
+def write_clocks(clocks: dict, output: Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "clocks.xdc").write_text("".join(f"create_clock -name {name} -period {1000 / mhz:.3f} [get_ports {name}]\n"
+                                               f"set_input_jitter {name} {CLOCK_JITTER}\n" for name, mhz in clocks.items()))
+
+
+def run_vivado(script: str, top: str, arguments: list, threads: int, output: Path) -> bool:
+    """Runs a script of the folder vivado. arguments are the ones behind the list of sources."""
     output.mkdir(parents=True, exist_ok=True)
     for old in (path for pattern in RESULTS for path in output.glob(pattern)):
         old.unlink()  # so that no result of an earlier build can pass for one of this build
     sources = [str(path) for pattern in SOURCES for path in sorted(ROOT.glob(pattern))]
     sources += [str(path) for pattern in SOURCES for path in sorted(ROOT.glob(pattern.replace(".vhd", ".xdc")))]
     (output / "sources.txt").write_text("\n".join(sources) + "\n")
-    (output / "clocks.xdc").write_text("".join(f"create_clock -name {name} -period {1000 / mhz:.3f} [get_ports {name}]\n"
-                                               f"set_input_jitter {name} {CLOCK_JITTER}\n" for name, mhz in clocks.items()))
     command = ["vivado", "-mode", "batch", "-nojournal", "-log", "vivado.log", "-source",
-               str(ROOT / "vivado" / "build_ooc.tcl"), "-tclargs", PART, top, str(threads), "sources.txt", *generics]
+               str(ROOT / "vivado" / script), "-tclargs", PART, top, str(threads), "sources.txt", *arguments]
     with subprocess.Popen(command, cwd=output, stdout=subprocess.PIPE, text=True, errors="replace") as vivado:
         for line in vivado.stdout:
             if PROGRESS.match(line):
@@ -88,12 +93,19 @@ def read_timing(text: str) -> dict:
     slack = {name: None if values[k] == "NA" else float(values[k])
              for name, k in (("Setup", 0), ("Hold", 4), ("Pulse width", 8))}
     checks = {name: int(count) for name, count in re.findall(r"^\d+\. checking (\w+) \((\d+)\)", text, re.MULTILINE)}
-    clocks = re.findall(r"^(\w+)\s+\{[\d. ]+\}\s+([\d.]+)\s+([\d.]+)\s*$", text, re.MULTILINE)
+    # A port with a false path is one that needs no time, on purpose
+    for count, way in re.findall(r"^ There are (\d+) ports with no (input|output) delay but user has a false path", text, re.MULTILINE):
+        checks[f"no_{way}_delay"] -= int(count)
+    # Vivado indents a clock that is made from another one
+    clocks = re.findall(r"^ *(\w+) +\{[\d. ]+\} +([\d.]+) +([\d.]+) *$", text, re.MULTILINE)
     return {"slack": slack, "checks": checks, "clocks": {name: float(mhz) for name, _, mhz in clocks}}
 
 
-def check(output: Path) -> dict:
-    """The checks of a build that came to its end, each with a list of what is wrong"""
+def check(output: Path, wanted: dict) -> dict:
+    """The checks of a build that came to its end, each with a list of what is wrong. The ports only out of context.
+
+    wanted: the clocks that the design must have, in MHz
+    """
     result = {}
     timing = read_timing((output / "timing_summary.rpt").read_text())
     for name, slack in timing["slack"].items():
@@ -102,6 +114,8 @@ def check(output: Path) -> dict:
                              if count and name not in PORT_CHECKS]
     if not timing["clocks"] or not timing["checks"]:
         result["constraints"].append("the timing report has no clock or no checks")
+    result["constraints"] += [f"clock {name}: {timing['clocks'].get(name)} MHz, not {mhz:g}" for name, mhz in wanted.items()
+                              if abs(timing["clocks"].get(name, 0) - mhz) > mhz / 1000]  # Vivado rounds the periods to 1 ps
 
     route = (output / "route_status.rpt").read_text()
     counts = {name.strip(): int(count) for name, count in re.findall(r"# of ([\w ]+?)\.* *: +(\d+) :", route)}
@@ -115,7 +129,9 @@ def check(output: Path) -> dict:
         result[name] = [f"{report}: {row[1].lower()} {row[0]}, {row[2]}, {row[3]} times"
                         for row in table_rows((output / report).read_text())
                         if len(row) == 4 and row[1] in ("Error", "Critical Warning")]
-    result["clock crossings"] = check_crossings(output, len(timing["clocks"])) + check_ports(output, timing["clocks"])
+    result["clock crossings"] = check_crossings(output, len(timing["clocks"]))
+    if (output / "ports.txt").exists():
+        result["clock crossings"] += check_ports(output, timing["clocks"])
     log = (output / "vivado.log").read_text(errors="replace")
     result["messages"] = re.findall(r"^(?:ERROR|CRITICAL WARNING): .*", log, re.MULTILINE)
     latches = used(output)["Register as Latch"][0]
@@ -166,15 +182,15 @@ def check_ports(output: Path, clocks: dict) -> list:
     return problems
 
 
-def write_junit(top: str, output: Path, checks: dict) -> None:
+def write_junit(top: str, output: Path, checks: dict, last_steps: tuple = ()) -> None:
     """A test case for each step and check. checks is empty if Vivado did not come to its end."""
     log, steps = ((output / name).read_text(errors="replace") if (output / name).exists() else ""
                   for name in ("vivado.log", "steps.txt"))
     times = {step: int(seconds) for step, seconds in (line.split() for line in steps.splitlines())}
     suite = ElementTree.Element("testsuite", name=f"vivado {top}")
     # Without checks the first step that did not end is the one that failed, or else the reports after them
-    failed = None if checks else next((step for step in STEPS if step not in times), "reports")
-    for step in (*STEPS, *([REPAIR] if REPAIR in times else []), "reports"):
+    failed = None if checks else next((step for step in (*STEPS, *last_steps) if step not in times), "reports")
+    for step in (*STEPS, *([REPAIR] if REPAIR in times else []), *last_steps, "reports"):
         case = ElementTree.SubElement(suite, "testcase", classname=f"{top}.build", name=step,
                                       time=str(times.get(step, 0)))
         if step == failed:
@@ -201,12 +217,12 @@ def used(output: Path) -> dict:
             if len(row) == 6 and re.fullmatch(r"[\d.]+", row[1]) and re.fullmatch(r"\d+", row[4])}
 
 
-def summary(top: str, generics: list, output: Path) -> str:
+def summary(title: str, output: Path) -> str:
     timing = read_timing((output / "timing_summary.rpt").read_text())
     cells = used(output)
     total = [f"{count:,g} ({100 * count / available:.1f} %)" for count, available in
              (cells[name] for name in ("CLB LUTs", "CLB Registers", "Block RAM Tile", "URAM", "DSPs"))]
-    lines = [f"# {' '.join([top, *generics])}, out of context", "",
+    lines = [f"# {title}", "",
              f"Part {PART}, " + ", ".join(f"clock {name} at {mhz:g} MHz" for name, mhz in timing["clocks"].items()), "",
              "| Slack | ns |", "| --- | --- |",
              *(f"| {name} | {slack} |" for name, slack in timing["slack"].items()), "",
@@ -224,6 +240,24 @@ def summary(top: str, generics: list, output: Path) -> str:
             luts, registers, ram36, ram18, uram, dsp = (int(row[k]) for k in columns)
             lines.append(f"| {row[0]} | {luts:,} | {registers:,} | {ram36 + ram18 / 2:g} | {uram} | {dsp} |")
     return "\n".join(lines) + "\n"
+
+
+def judge(top: str, title: str, output: Path, finished: bool, clocks: dict, last_steps: tuple = ()) -> int:
+    """Writes and prints the result of a build. clocks: what the design must have, in MHz. last_steps: those behind STEPS"""
+    if not finished:
+        write_junit(top, output, {}, last_steps)
+        print(f"ERROR: Vivado did not finish, see {output / 'vivado.log'}")
+        return 1
+    checks = check(output, clocks)
+    write_junit(top, output, checks, last_steps)
+    problems = [f"{name}: {problem}" for name, found in checks.items() for problem in found]
+    result = summary(title, output)
+    if problems:
+        result += "\n" + "".join(f"PROBLEM: {problem}\n" for problem in problems)
+    (output / "summary.md").write_text(result)
+    print("\n" + result)
+    print(f"ERROR: {len(problems)} problems" if problems else "Timing is met and no check found a problem")
+    return 1 if problems else 0
 
 
 def main() -> int:
@@ -244,20 +278,9 @@ def main() -> int:
 
     output = (args.output_path or ROOT / "build" / "ooc" / args.top).resolve()
     print(f"Building {args.top} in {output}, " + ", ".join(f"{name} at {mhz:g} MHz" for name, mhz in clocks.items()), flush=True)
-    if not run_vivado(args.top, clocks, args.generic, args.threads, output):
-        write_junit(args.top, output, {})
-        print(f"ERROR: Vivado did not finish, see {output / 'vivado.log'}")
-        return 1
-    checks = check(output)
-    write_junit(args.top, output, checks)
-    problems = [f"{name}: {problem}" for name, found in checks.items() for problem in found]
-    result = summary(args.top, args.generic, output)
-    if problems:
-        result += "\n" + "".join(f"PROBLEM: {problem}\n" for problem in problems)
-    (output / "summary.md").write_text(result)
-    print("\n" + result)
-    print(f"ERROR: {len(problems)} problems" if problems else "Timing is met and no check found a problem")
-    return 1 if problems else 0
+    write_clocks(clocks, output)
+    finished = run_vivado("build_ooc.tcl", args.top, args.generic, args.threads, output)
+    return judge(args.top, f"{' '.join([args.top, *args.generic])}, out of context", output, finished, clocks)
 
 
 if __name__ == "__main__":

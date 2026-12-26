@@ -78,7 +78,7 @@ class DmaBuffer(Protocol):
     def read(self, offset: int, size: int) -> bytes: ...
 
     def sync_for_device(self, offset: int, size: int) -> None:
-        """The hardware may use this part from now on"""
+        """The hardware may use this part from now on. What was written before is in memory when this returns."""
 
     def sync_for_cpu(self, offset: int, size: int) -> None:
         """The hardware is done with this part"""
@@ -91,7 +91,8 @@ class Hardware(Protocol):
 
     def write_register(self, offset: int, value: int) -> None: ...
 
-    def allocate(self, size: int, alignment: int, device_writes: bool) -> DmaBuffer: ...
+    def allocate(self, size: int, alignment: int, device_writes: bool, shared: bool = False) -> DmaBuffer:
+        """shared: software and hardware use neighbouring words of it at the same time, so no cache may hold it"""
 
     def wait_interrupt(self, seconds: float) -> bool:
         """Returns when the interrupt is active, or after this time. False if it is not active."""
@@ -131,7 +132,7 @@ class Channel:
         self.window = window
         self.descriptors = descriptors
         self.buffer_bytes = buffer_bytes
-        self.ring = hardware.allocate(descriptors * DESCRIPTOR_BYTES, 64, device_writes=device_writes)
+        self.ring = hardware.allocate(descriptors * DESCRIPTOR_BYTES, 64, device_writes=device_writes, shared=True)
         self.buffers = hardware.allocate(descriptors * buffer_bytes, 256, device_writes=device_writes)
         self.next = 0  # the next descriptor for software to use
 
@@ -195,12 +196,13 @@ class Channel:
                 raise DmaError(f"the channel stopped at descriptor {self.head}: {error.name}")
             left = 1.0 if end is None else end - self.hardware.now()
             if left <= 0:
-                raise TimeoutError
+                raise TimeoutError("the DMA has not moved on in time: no packet has come, or no buffer has become free")
             self.hardware.wait_interrupt(left)
 
     def _write_descriptor(self, index: int, address: int, length: int, flags: int) -> None:
         words = (address, length | flags, 0, 0)
         self.ring.write(index * DESCRIPTOR_BYTES, b"".join(word.to_bytes(8, "little") for word in words))
+        self.ring.sync_for_device(index * DESCRIPTOR_BYTES, DESCRIPTOR_BYTES)
 
 
 class FromSoftware(Channel):
@@ -283,7 +285,7 @@ class FromSoftware(Channel):
             if error := self.error:
                 raise DmaError(f"the channel stopped at descriptor {self.head}: {error.name}")
             if end is not None and self.hardware.now() > end:
-                raise TimeoutError
+                raise TimeoutError("the packets have not left in time")
 
     @property
     def dropped(self) -> int:
@@ -378,13 +380,30 @@ class Sgdma:
 
         All channels stop, also those whose packets do not hang: wait_for(), and with it send() and receive(), then raises a
         DmaError. After this call stop() and then start() each channel. Coefficients that were loaded stay.
-        Also for a program that starts, and does not know what the one before it has left.
         """
         self.hardware.write_register(global_regs.ADDR_RESET, global_regs.RESET_BLOCKS)
         end = self.hardware.now() + timeout
         while self.hardware.read_register(global_regs.ADDR_RESET) & global_regs.RESET_BLOCKS:
             if self.hardware.now() > end:
                 raise TimeoutError("the reset does not end: is the memory port working, and the clock of the blocks?")
+
+    def stop_all(self, timeout: float = 1.0) -> None:
+        """Stops all channels, also with packets that hang, and ends all packets
+
+        For a program that starts, and does not know what the one before it has left, and for one that ends: after this
+        call the hardware uses no memory.
+        """
+        windows = [first + channel * WINDOW_BYTES for first, count in ((FROM_SOFTWARE_WINDOW, self.num_from_software),
+                                                                      (TO_SOFTWARE_WINDOW, self.num_to_software)) for channel in range(count)]
+        for window in windows:
+            self.hardware.write_register(window + regs.ADDR_IRQ_ENABLE, 0)
+            self.hardware.write_register(window + regs.ADDR_CONTROL, 0)
+        self.reset(timeout)
+        end = self.hardware.now() + timeout
+        for window in windows:
+            while self.hardware.read_register(window + regs.ADDR_STATUS) & regs.STATUS_ACTIVE:
+                if self.hardware.now() > end:
+                    raise TimeoutError("a channel does not stop: is the memory port working?")
 
     def from_software(self, channel: int, descriptors: int = 16, buffer_bytes: int = 65536) -> FromSoftware:
         if not 0 <= channel < self.num_from_software:

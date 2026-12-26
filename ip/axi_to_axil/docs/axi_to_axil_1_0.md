@@ -28,8 +28,8 @@ flowchart LR
 
 ## Errors
 
-A processor can take an error in an answer as a fault of the whole system, and stop. A program that reads a wrong address would do that. So by
-default all answers are OKAY:
+On the Zynq UltraScale+, an error in the answer to a write stops Linux completely. A program that writes to a wrong address would do that. After an
+error in the answer to a read, only the program ends. So by default all answers are OKAY:
 
 | Access that failed | `g_report_errors => false` | `g_report_errors => true` |
 | --- | --- | --- |

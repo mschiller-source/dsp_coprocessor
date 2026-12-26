@@ -1,0 +1,6 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# Members of the group dsp-coproc may use the coprocessor. It can read and write all memory of the board, so that is as
+# much as to be root. They get the right to the registers from "dsp-coproc load", when it has seen that the clocks run.
+SUBSYSTEM=="u-dma-buf", KERNEL=="dsp-coproc-*", GROUP="dsp-coproc", MODE="0660"

@@ -197,7 +197,7 @@ sequenceDiagram
 - **The memory port is not in reset.** Every burst gets all of its data, so the reset is allowed at any time, unlike the one by hardware.
 - **Everything else stays:** loaded coefficients, registers, and the count of dropped packets. Accesses to registers get their answers all the
   time, also those of the processing blocks.
-- **When the register reads 0 the hardware is done with all buffers.** The driver has `Sgdma.reset()` for all this. After it `stop()` and `start()` each channel.
+- **When the register reads 0 the hardware is done with all buffers.** The driver has `Sgdma.reset()` for all this. After it `stop()` and `start()` each channel. A program that starts, and does not know what the one before it has left, calls `Sgdma.stop_all()`.
 
 ## Generics
 

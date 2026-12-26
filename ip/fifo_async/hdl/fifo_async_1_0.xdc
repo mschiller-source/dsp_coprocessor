@@ -9,7 +9,10 @@
 #
 # A word is read at the earliest two clocks of i_clk_out after it was written, because its number has to go
 # through two registers first. One clock of these is enough for the RAM.
+#
+# An instance whose data nobody reads has no RAM left, hence -quiet. If the constraint were missing where there is
+# a RAM, build_ooc.py would find paths between two clocks without one.
 
-set period_out [get_property -min PERIOD [get_clocks -of_objects [get_pins {o_data_reg[*]/C}]]]
+set period_out [get_property -quiet -min PERIOD [get_clocks -quiet -of_objects [get_pins -quiet {o_data_reg[*]/C}]]]
 
-set_max_delay -datapath_only -from [get_pins ram_reg*/*/CLK] -to [get_cells {o_data_reg[*]}] $period_out
+set_max_delay -quiet -datapath_only -from [get_pins -quiet ram_reg*/*/CLK] -to [get_cells -quiet {o_data_reg[*]}] $period_out
