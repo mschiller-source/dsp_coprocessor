@@ -1131,6 +1131,7 @@ async def start_again(dut):
         to_software.stop()
         from_software.send(bench.packet(samples=50))
         from_software.wait_for(lambda: from_software.head == from_software.next, 20e-6)
+        sleep(1e-6)  # until its first words have left. Before that the channel can drop it as a whole, and stops.
         refused(TimeoutError, from_software.stop, timeout=5e-6)
         refused(DmaError, from_software.start)
         refused(DmaError, from_software.send, bench.packet(samples=50), timeout=50e-6)
