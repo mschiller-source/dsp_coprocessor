@@ -270,16 +270,18 @@ async def full_memory(dut, settings, numbers):
 
 
 async def many_frames(dut):
-    """The frame counters have 16 bits. They get a value in the middle of a packet as if 65,000 frames had passed."""
+    """The frame counters have 16 bits. In the middle of a packet they get a value as if 65472 more frames had
+    passed. That is a multiple of 64, so the lowest bits stay as they are: in GHDL a bit that is written from outside only changes again
+    when the design gives it another value than it did before."""
     bench = await Bench(dut).start()
     core = dut.dut.core
     for more in (0, 1, 10):
-        packet, result = bench.packet(Fft(3), Gain(), random_samples_fast(bench.rng, 50 * 8))
+        packet, result = bench.packet(Fft(3), Gain(), random_samples_fast(bench.rng, (64 + more) * 8))
         bench.send(packet)
         while core.frames_started.value.to_unsigned() != 30:
             await FallingEdge(dut.i_clk)
         for counter in (core.frames_started, core.reorder.frames_read):
-            counter.value = counter.value.to_unsigned() + 65536 + more - 50
+            counter.value = counter.value.to_unsigned() + 65536 - 64
         await bench.expect(result, name=f"65536 + {more} frames")
 
 
