@@ -638,6 +638,7 @@ ALL = {
     "stop_with_short_max_wait": (loopback.stop_to_software, dict(discard=False, stall=0.5, max_wait=20e-9)),
     "discard_with_short_max_wait": (loopback.stop_to_software, dict(discard=True, latency=300, max_wait=100e-9)),
     "errors_and_recovery": (loopback.errors, {}),
+    "errors_under_load": (loopback.bad_reads, {}),
     "drop_reasons": (loopback.dropped_packets, {}),
     "interrupt_events": (loopback.interrupts, {}),
     "waits_sleep": (loopback.sleeping_waits, {}),

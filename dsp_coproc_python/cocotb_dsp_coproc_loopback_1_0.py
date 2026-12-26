@@ -15,7 +15,7 @@ from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
 from dsp_coproc_python import sgdma_1_0
-from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused, sleep
+from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, queue, refused, sleep
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
@@ -817,6 +817,71 @@ async def errors(dut):
     await bridge(run)()
 
 
+async def bad_reads(dut):
+    """An error in the last read of a packet, while another channel keeps the memory busy: the packet never looks like a good one
+
+    The channel can only stop when the memory has taken the request that it makes at this time. Until then more data comes.
+    """
+    bench = await Bench(dut).start(latency=30, stall=0.5, max_open=3)  # with 3 also data of the packet behind it comes
+    rng = bench.rng
+    working = [True]
+
+    def load():
+        channel = bench.dma.from_software(1, descriptors=8, buffer_bytes=16384)
+        channel.start()
+        packet = PacketHeader(hops=[Hop(1)], memory_format=MemoryFormat.SC32).to_bytes(align=16) + bytes(16384)
+        while working:
+            channel.send(packet)
+        channel.flush()
+
+    def take_load():
+        channel = bench.dma.to_software(1, descriptors=16, buffer_bytes=8192)
+        channel.start()
+        while True:
+            try:
+                channel.receive_part(timeout=100e-6)
+            except TimeoutError:
+                if not working:
+                    return
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=40, buffer_bytes=2048)
+        from_software = bench.dma.from_software(0, descriptors=8, buffer_bytes=4096)
+        to_software.start()
+        marked = 0
+        for _ in range(16):
+            from_software.start()
+            packets = [bench.packet(samples=rng.randint(200, 420), memory_format=MemoryFormat.SC32) for _ in range(5)]
+            bad = rng.randrange(5)
+            packets[bad] = packets[bad][:(len(packets[bad]) - 16) // 256 * 256 + 16]  # the last read is only one beat
+            bench.memory.read_errors = {from_software.buffers.address + bad * 4096 + len(packets[bad]) - 16}
+            queue(from_software, packets)
+            refused(DmaError, from_software.wait_for, lambda: False, 300e-6)
+            assert (from_software.error, from_software.head) == (ChannelError.BUS_READ, bad)
+            from_software.stop()
+            bench.memory.read_errors = set()
+            from_software.start()
+            good = packets[:bad] + [bench.packet(samples=5)]
+            from_software.send(good[-1])
+            from_software.flush()
+            from_software.stop()
+            while good:
+                received = to_software.receive()
+                if received.error:  # the start of a packet, nothing from the error on, and one empty word
+                    marked += 1
+                    start = received.data[:-8]
+                    assert any(packet.startswith(start) for packet in [*good[:-1], packets[bad][:-16]]), f"{len(start)} bytes, packet {bad}"
+                else:
+                    assert received.data in good, f"a packet of {len(received.data)} bytes looks good, and the error was in packet {bad}"
+                    good = good[good.index(received.data) + 1:]  # what has not left yet is lost
+        assert marked > 8
+        working.clear()
+
+    tasks = [cocotb.start_soon(bridge(function)()) for function in (take_load, load, run)]
+    for task in reversed(tasks):
+        await task
+
+
 async def dropped_packets(dut):
     """Software sees that and why the router dropped a packet"""
     bench = await Bench(dut).start(latency=20)
@@ -1224,5 +1289,6 @@ parameterize_test(meanwhile, "between_two_looks")
 parameterize_test(start_again, "starts_again")
 parameterize_test(ctrl_c, "interrupted_calls")
 parameterize_test(dropped_packets, "drop_reasons")
+parameterize_test(bad_reads, "errors_under_load")
 parameterize_test(interrupts, "interrupt_events")
 parameterize_test(sleeping_waits, "waits_sleep")

@@ -92,6 +92,7 @@ architecture rtl of axi_sgdma_mm2s_1_0 is
   signal burst_info       : std_logic_vector(4 downto 0);
   signal burst_done       : std_logic;
   signal at_buffer_end    : std_logic;
+  signal data_valid       : std_logic;                             -- and no error so far
 
   signal fifo_reset       : std_logic;
   signal fifo_in          : std_logic_vector(c_beat_width+2 downto 0);
@@ -274,7 +275,11 @@ begin
     );
 
   burst_done    <= i_data_valid and i_data.last;
-  at_buffer_end <= burst_done and burst_info(4);
+  at_buffer_end <= i_data.last and burst_info(4);
+
+  -- Nothing is taken from the first error on. The channel may have to wait for the read master before it can stop, and data comes
+  -- until then. So the packet is still open when the channel stops, and ends with the error flag.
+  data_valid    <= i_data_valid and not i_data.error when error = c_error_none else '0';
 
   fifo_in(c_beat_width-1 downto 0)                <= i_data.data;
   fifo_in(c_beat_width+1 downto c_beat_width)     <= burst_info(1 downto 0) when at_buffer_end = '1' else "11";
@@ -289,7 +294,7 @@ begin
       i_clk   => i_clk,
       i_reset => fifo_reset,
       i_data  => fifo_in,
-      i_valid => i_data_valid,
+      i_valid => data_valid,
       o_ready => open,
       o_data  => fifo_out,
       o_valid => fifo_valid,
@@ -317,7 +322,7 @@ begin
 
       -- Done with a buffer when all of it has been read: software can use it again
       irq_done <= '0';
-      if at_buffer_end = '1' and fifo_reset = '0' then
+      if data_valid = '1' and at_buffer_end = '1' and fifo_reset = '0' then
         head     <= (others => '0') when head = i_control.ring_size - 1 else head + 1;
         irq_done <= burst_info(3);
       end if;
