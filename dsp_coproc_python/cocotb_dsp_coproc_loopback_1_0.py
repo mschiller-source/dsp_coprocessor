@@ -408,7 +408,8 @@ async def data_now_and_then(dut, max_wait, between, count=30):
     """
     bench = await Bench(dut).start(latency=70)
     rng = bench.rng
-    margin = 3.5e-6  # for the way through memory and hardware, and for the driver, which pauses after some of its register accesses
+    # For the way through memory and hardware, and for the driver, which pauses after some of its register accesses: clocks of i_clk
+    margin = 875e-9 * max(4, bench.clock_ns)
     header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
     pieces = [header, *(rng.randbytes(16 * rng.randint(1, 40)) for _ in range(count))]
     sent = []  # (position in the packet behind the piece, time)
@@ -1131,7 +1132,7 @@ async def start_again(dut):
         to_software.stop()
         from_software.send(bench.packet(samples=50))
         from_software.wait_for(lambda: from_software.head == from_software.next, 20e-6)
-        sleep(1e-6)  # until its first words have left. Before that the channel can drop it as a whole, and stops.
+        sleep(1e-6)  # until the router is full of it. Before that the end of a packet that is cut short has room there, and the channel stops.
         refused(TimeoutError, from_software.stop, timeout=5e-6)
         refused(DmaError, from_software.start)
         refused(DmaError, from_software.send, bench.packet(samples=50), timeout=50e-6)

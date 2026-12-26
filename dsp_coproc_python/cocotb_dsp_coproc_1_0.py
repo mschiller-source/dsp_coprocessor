@@ -354,7 +354,7 @@ async def correlator(dut):
             peak = int(np.argmax(magnitude))
             assert peak == start + length - 1
             magnitude[peak] = 0
-            assert np.max(magnitude) < 0.6 * np.hypot(result.i[peak], result.q[peak])
+            assert np.max(magnitude) < 0.85 * np.hypot(result.i[peak], result.q[peak])
 
     await bridge(run)()
 

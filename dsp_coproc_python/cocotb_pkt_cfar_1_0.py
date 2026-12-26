@@ -201,7 +201,7 @@ async def every_sample_a_detection(dut):
 async def full_rate(dut):
     """One sample in every clock as long as there are few detections"""
     bench = await Bench(dut).start()
-    wanted = bench.send_one(to_stream(noise(bench.rng, 6000, 1e6)), Cfar(Cfar.alpha_for(3e-3, 32), distance=0))
+    wanted = bench.send_one(to_stream(noise(bench.rng, 6000, 1e6)), Cfar(Cfar.alpha_for(6e-3, 32), distance=0))
     clocks = waiting = 0
     while True:
         await FallingEdge(dut.i_clk)
