@@ -23,7 +23,7 @@ DMA_CLOCK_PS, FLOW_CLOCK_PS = 3056, 2222  # 327 and 450 MHz, the two clocks the 
 # would keep the test running for ever. The longest test takes 1.8 ms, but for the long one, which sets its own limit.
 LIMIT_MS = 6
 LOG_BUSES = os.environ.get("DSP_COPROC_LOG_BUSES") == "1"
-BUSES = ("s_axil", "s_axis", "m_axis", *(f"{side}{number}_axis" for side in "sm" for number in range(16)))
+BUSES = ("s_axil", "s_axi", "s_axis", "m_axis", *(f"{side}{number}_axis" for side in "sm" for number in range(16)))
 
 
 def parameterize_test(coroutine, test_name, *args, limit_ms=LIMIT_MS, **kwargs):

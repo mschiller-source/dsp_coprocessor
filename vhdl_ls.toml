@@ -34,6 +34,8 @@ dsp_coproc.files = [
   "ip/axi_sgdma/hdl/pkg_axi_sgdma_1_0.vhd",
   "ip/axi_sgdma/testbench/axi_sgdma_pack_cocotb_1_0.vhd",
   "ip/axi_sgdma/testbench/axi_sgdma_two_clocks_1_0.vhd",
+  "ip/axi_to_axil/hdl/axi_to_axil_1_0.vhd",
+  "ip/axi_to_axil/testbench/axi_to_axil_cocotb_1_0.vhd",
   "ip/axil_async/hdl/axil_async_1_0.vhd",
   "ip/axil_async/testbench/axil_async_cocotb_1_0.vhd",
   "ip/axil_decoder/hdl/axil_decoder_1_0.vhd",

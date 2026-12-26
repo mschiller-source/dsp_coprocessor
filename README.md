@@ -169,6 +169,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | Block | What it is | Tests |
 | --- | --- | --- |
 | [axi_sgdma](ip/axi_sgdma/docs/axi_sgdma_1_0.md) | Scatter gather DMA, 1 to 8 channels each way: packets from memory to the router and back. [Registers](ip/axi_sgdma/docs/axi_sgdma_channel_regs_1_0.md) | 132, and those of `dsp_coproc_loopback` |
+| [axi_to_axil](ip/axi_to_axil/docs/axi_to_axil_1_0.md) | Connects an AXI4 port of a processor to registers with AXI4-Lite | 18 |
 | [axil_async](ip/axil_async/docs/axil_async_1_0.md) | Takes AXI4-Lite accesses from one clock to another one | 6 |
 | [axil_decoder](ip/axil_decoder/docs/axil_decoder_1_0.md) | Connects one AXI4-Lite master to several register blocks | in `dsp_coproc_loopback` |
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
