@@ -27,7 +27,7 @@ entity resampler_core_1_0 is
     i_clk            : in  std_logic;
     i_reset          : in  std_logic;             -- synchronous, active high
 
-    -- Stable from one clock before i_start to the last result. 8 bits for whole samples and 56 behind the point.
+    -- Stable from two clocks before i_start to the last result. 8 bits for whole samples and 56 behind the point.
     i_step           : in  unsigned(63 downto 0);  -- at least 1
     i_start_position : in  unsigned(63 downto 0);
 
