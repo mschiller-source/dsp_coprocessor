@@ -237,6 +237,6 @@ async def pins(dut):
         assert dut.o_fan_n.value == value and dut.o_leds.value == 0
 
 
-parameterize_test(software, "self_test")
+parameterize_test(software, "self_test", limit_ms=1)  # it takes 0.2 ms, which is a minute or two
 parameterize_test(clocks_and_resets, "clocks_stop_and_come_back")
 parameterize_test(pins, "fan_and_leds")

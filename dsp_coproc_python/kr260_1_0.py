@@ -22,6 +22,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -64,24 +65,32 @@ class Region:
         self.address = int((folder / "phys_addr").read_text(), 0)
         self.size = int((folder / "size").read_text(), 0)
         self.used = 0
+        self.lock = threading.Lock()
         self.file = os.open(DEVICES / name, os.O_RDWR | os.O_CLOEXEC | flags)
         self.memory = mmap.mmap(self.file, self.size)
 
     def allocate(self, size: int, alignment: int) -> int:
         """The offset of so much memory. It shares no line of the cache with any other."""
         alignment = max(alignment, CACHE_LINE)
-        start = -(-(self.address + self.used) // alignment) * alignment - self.address
-        end = start + -(-size // CACHE_LINE) * CACHE_LINE
-        if size <= 0 or end > self.size:
-            raise MemoryError(f"{size} bytes do not fit into {self.name}, which has {self.size} and {self.size - self.used} left")
-        self.used = end
+        with self.lock:
+            start = -(-(self.address + self.used) // alignment) * alignment - self.address
+            end = start + -(-size // CACHE_LINE) * CACHE_LINE
+            if size <= 0 or end > self.size:
+                raise MemoryError(f"{size} bytes do not fit into {self.name}, which has {self.size} and {self.size - self.used} left")
+            self.used = end
         return start
 
     def sync(self, request: int, start: int, size: int, direction: int) -> None:
         """Writes the cache to memory, or forgets what is in it. All of it is there when this returns."""
         first = start // CACHE_LINE * CACHE_LINE
         lines = -(-(start + size - first) // CACHE_LINE) * CACHE_LINE
-        fcntl.ioctl(self.file, request, struct.pack("=Q", first << 32 | lines | direction << 2 | 1))
+        command = struct.pack("=Q", first << 32 | lines | direction << 2 | 1)
+        while True:
+            try:
+                fcntl.ioctl(self.file, request, command)
+                return
+            except InterruptedError:
+                pass  # a signal has come while this waited for another thread. Python repeats other calls by itself, but not ioctl().
 
     def close(self) -> None:
         self.memory.close()
@@ -125,14 +134,17 @@ class Registers:
         device = find_uio()
         if device is None:
             raise BoardError("Linux does not know the coprocessor: load it first, sudo dsp-coproc load")
-        self.uio = os.open(DEVICES / device, os.O_RDWR | os.O_CLOEXEC)
+        self.device = DEVICES / device
+        try:
+            self.uio = os.open(self.device, os.O_RDWR | os.O_CLOEXEC)
+        except PermissionError:
+            raise BoardError(f"you have no right to use the coprocessor. That takes two things: to be in the group {NAME} (sudo usermod "
+                             f'-aG {NAME} <user>, and log in again), and a "sudo {NAME} load" without an error') from None
         try:
             fcntl.flock(self.uio, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             os.close(self.uio)
             raise BoardError("another program is using the coprocessor") from None
-        self.interrupt = select.poll()
-        self.interrupt.register(self.uio, select.POLLIN)
         self.register_map = mmap.mmap(self.uio, REGISTER_BYTES)
         # An item of this view is read and written with one access of 32 bits, as the registers need it
         self.registers = memoryview(self.register_map).cast("I")
@@ -149,12 +161,16 @@ class Registers:
         self.registers[offset // 4] = value
 
     def wait_interrupt(self, seconds: float) -> bool:
-        # Linux has switched the interrupt off when it came. If it is still active, it comes again at once.
-        os.write(self.uio, struct.pack("=I", 1))
-        if not self.interrupt.poll(max(0, math.ceil(seconds * 1000))):
-            return False
-        os.read(self.uio, 4)
-        return True
+        # Linux counts the interrupts for every open file. With one of its own, no thread can miss what another one has seen.
+        uio = os.open(self.device, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            # Linux has switched the interrupt off when it came. If it is still active, it comes again at once.
+            os.write(uio, struct.pack("=I", 1))
+            interrupt = select.poll()
+            interrupt.register(uio, select.POLLIN)
+            return bool(interrupt.poll(max(0, math.ceil(seconds * 1000))))
+        finally:
+            os.close(uio)
 
     def now(self) -> float:
         return time.monotonic()
@@ -162,6 +178,7 @@ class Registers:
 
 class Kr260Hardware(Registers):
     """The platform for sgdma_1_0. It stops the DMA when it starts, and when it ends."""
+    closed = False
 
     def __init__(self):
         super().__init__()
@@ -187,15 +204,20 @@ class Kr260Hardware(Registers):
         self.close()
 
     def close(self) -> None:
+        if self.closed:
+            return  # by now other files can have the numbers of these
         try:
             Sgdma(self).stop_all()
         finally:
             self._release()
 
     def _release(self) -> None:
-        for region in self.regions:
-            region.close()
-        super().close()
+        try:
+            for region in self.regions:
+                region.close()
+        finally:
+            super().close()  # also after Ctrl+C: else nobody could use the coprocessor until this program ends
+        self.closed = True
 
     def allocate(self, size: int, alignment: int, device_writes: bool, shared: bool = False) -> Kr260Buffer:
         """The memory stays in use until close()"""

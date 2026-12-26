@@ -106,6 +106,7 @@ async def each_drop_counts(dut, stops):
                 while channel.status & regs.STATUS_ACTIVE:
                     pass
                 channel.next = 0
+                channel.buffers.sync_for_cpu(0, channel.descriptors * channel.buffer_bytes)
         return count
 
     received = []
@@ -639,6 +640,10 @@ ALL = {
     "errors_and_recovery": (loopback.errors, {}),
     "drop_reasons": (loopback.dropped_packets, {}),
     "interrupt_events": (loopback.interrupts, {}),
+    "waits_sleep": (loopback.sleeping_waits, {}),
+    "between_two_looks": (loopback.meanwhile, {}),
+    "starts_again": (loopback.start_again, {}),
+    "interrupted_calls": (loopback.ctrl_c, {}),
     "many_drops": (each_drop_counts, dict(stops=False)),
     "many_drops_and_stops": (each_drop_counts, dict(stops=True)),
     "drops_behind_a_waiting_packet": (dropped_behind, {}),
@@ -666,7 +671,7 @@ for ratio, clock_periods in {"flow_slow": (1750, 5200), "flow_fast": (5200, 1750
         parameterize_test(with_clocks, f"{name}_{ratio}", ALL[name][0], clock_periods, **ALL[name][1])
 # The clocks of a reset by software count on only one side, so its order matters most when they are far apart
 for ratio, clock_periods in {"flow_very_slow": (1500, 30000), "flow_very_fast": (30000, 1500)}.items():
-    parameterize_test(with_clocks, f"software_resets_{ratio}", software_reset_at_any_time, clock_periods)
+    parameterize_test(with_clocks, f"software_resets_{ratio}", software_reset_at_any_time, clock_periods, limit_ms=12)
 for sample_format in MemoryFormat:
     parameterize_test(every_clock, f"every_clock_{sample_format.name.lower()}", memory_format=sample_format)
 parameterize_test(every_clock, "every_clock_two_flows", memory_format=MemoryFormat.SC16, flows=2)

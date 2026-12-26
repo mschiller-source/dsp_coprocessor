@@ -17,7 +17,7 @@ from dsp_coproc_python.model_1_0 import Stream, cfar
 from dsp_coproc_python.packet_1_0 import Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
 from dsp_coproc_python.samples_1_0 import to_memory
-from dsp_coproc_python.sgdma_1_0 import DropReason, Hardware, Sgdma
+from dsp_coproc_python.sgdma_1_0 import EVENT_DONE, DropReason, Hardware, Sgdma
 
 SAMPLE_RATE = 125e6
 
@@ -43,7 +43,8 @@ class SelfTest:
 
     def run(self, rounds: int = 1) -> None:
         """All checks. SelfTestError if a result is wrong, DmaError or TimeoutError if none comes."""
-        for channel in (self.to_software, self.from_software):
+        channels = self.from_software, self.to_software
+        for channel in reversed(channels):
             channel.stop()
             channel.start()
         try:
@@ -81,19 +82,23 @@ class SelfTest:
         return received
 
     def interrupt(self) -> None:
-        """It comes with a packet, and not without one. The driver would also find the packet without it, but only after a second."""
-        channels = self.from_software, self.to_software
-        self.from_software.flush()
-        for channel in channels:
+        """Both channels make it with a packet, and not without one. The driver would also go on without it, but only after a second."""
+        packet = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes() + bytes(800)
+        for channel, name in ((self.from_software, "sending"), (self.to_software, "receiving")):
+            self.from_software.flush()
             channel.write(regs.ADDR_IRQ_PENDING, regs.IRQ_PENDING_EVENTS)
-        self.hardware.wait_interrupt(1e-5)  # Linux may still have one that nobody has waited for
-        if self.hardware.wait_interrupt(1e-5):
-            raise SelfTestError("the interrupt is active without a reason")
-        self.from_software.send(PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes() + bytes(800))
-        came = self.hardware.wait_interrupt(0.5)
-        self.to_software.receive()  # first, because without the packet the interrupt is not what is wrong
-        if not came:
-            raise SelfTestError("a packet has made no interrupt")
+            channel.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE)
+            try:
+                if self.hardware.wait_interrupt(1e-5):
+                    raise SelfTestError("the interrupt is active without a reason")
+                self.from_software.send(packet)
+                channel.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE)  # again, because send() has switched it off in its own channel
+                came = self.hardware.wait_interrupt(0.5)
+            finally:
+                channel.write(regs.ADDR_IRQ_ENABLE, 0)
+            self.to_software.receive()  # first, because without the packet the interrupt is not what is wrong
+            if not came:
+                raise SelfTestError(f"{name} a packet has made no interrupt")
 
     def straight_back(self) -> None:
         """Packets of many lengths go through the DMA and the router, in every format in memory"""

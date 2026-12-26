@@ -47,7 +47,8 @@ memory-map:
           name: busy
           description: |
             From software, some of the packets have not left completely yet. To software, there is data
-            that is not in memory yet. To stop without losing data wait until it is 0.
+            that is not in memory yet. To stop without losing data wait until it is 0. Then look at error:
+            in a channel that has stopped by itself this is also 0.
           range: 2
       - field:
           name: error
@@ -114,7 +115,7 @@ memory-map:
           range: 2-0
   - reg:
       name: drop_count
-      description: Only from software. Packets that were dropped since reset, modulo 2**16
+      description: Only from software. Packets that were dropped since the reset by hardware, modulo 2**16
       width: 32
       access: ro
       children:

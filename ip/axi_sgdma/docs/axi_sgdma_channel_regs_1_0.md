@@ -25,7 +25,7 @@ Registers of one DMA channel, the same for both directions
 | `0x18` | REG | [head](#26-head) | The channel is done with the descriptors before this one |
 | `0x1c` | REG | [irq_enable](#27-irq_enable) | Which events raise the interrupt |
 | `0x20` | REG | [irq_pending](#28-irq_pending) | What has happened. Writing 1 to a bit clears it |
-| `0x24` | REG | [drop_count](#29-drop_count) | Only from software. Packets that were dropped since reset, modulo 2**16 |
+| `0x24` | REG | [drop_count](#29-drop_count) | Only from software. Packets that were dropped since the reset by hardware, modulo 2**16 |
 | `0x28` | REG | [drop_reason](#210-drop_reason) | Only from software. Why the last packet was dropped |
 | `0x2c` | REG | [max_wait](#211-max_wait) | When data has waited this long since it came, or since the last buffer was handed over, software |
 
@@ -228,7 +228,7 @@ State of the channel
 | --- | --- | --- |
 | 0 | active | The channel runs, or has not finished stopping |
 | 1 | waiting | Only from software. A packet waits for its blocks, or for its partner |
-| 2 | busy | From software, some of the packets have not left completely yet. To software, there is data<br>that is not in memory yet. To stop without losing data wait until it is 0. |
+| 2 | busy | From software, some of the packets have not left completely yet. To software, there is data<br>that is not in memory yet. To stop without losing data wait until it is 0. Then look at error:<br>in a channel that has stopped by itself this is also 0. |
 | 6:4 | error | Why the channel stopped by itself. 0 no error, 1 bus error on a read, 2 bus error on a write,<br>3 descriptor not allowed, 4 tail outside of the ring, 5 reset by software. Clear enable to reset it. |
 
 ### 2.3. ring_base
@@ -813,7 +813,7 @@ What has happened. Writing 1 to a bit clears it
 <tr><td><b>Access:</b></td><td><code>read-only</code></td></tr>
 </table>
 
-Only from software. Packets that were dropped since reset, modulo 2**16
+Only from software. Packets that were dropped since the reset by hardware, modulo 2**16
 
 <table>
   <tr>

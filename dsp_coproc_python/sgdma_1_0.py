@@ -12,6 +12,9 @@ See ip/axi_sgdma/hdl/pkg_axi_sgdma_1_0.vhd for the descriptors, and ip/axi_sgdma
     from_software.start()
     from_software.send(header.to_bytes() + samples)
     packet = to_software.receive()
+
+Each channel is for one thread at a time, and different channels can be used by different threads at the same time: one
+sends, for example, while another one receives. Sgdma.reset() and stop_all() end the work of all channels.
 """
 import math
 from dataclasses import dataclass
@@ -95,7 +98,12 @@ class Hardware(Protocol):
         """shared: software and hardware use neighbouring words of it at the same time, so no cache may hold it"""
 
     def wait_interrupt(self, seconds: float) -> bool:
-        """Returns when the interrupt is active, or after this time. False if it is not active."""
+        """Returns when the interrupt is active, or after this time. False if it is not active.
+
+        There is one for all channels, and only events that are switched on in IRQ_ENABLE make it. Channel.wait_for() does that
+        while it sleeps, and switches all events of its channel off at the end. So does every call that sends or receives.
+        Several threads can wait at the same time, and all of them see it.
+        """
 
     def now(self) -> float:
         """Time in seconds"""
@@ -135,6 +143,8 @@ class Channel:
         self.ring = hardware.allocate(descriptors * DESCRIPTOR_BYTES, 64, device_writes=device_writes, shared=True)
         self.buffers = hardware.allocate(descriptors * buffer_bytes, 256, device_writes=device_writes)
         self.next = 0  # the next descriptor for software to use
+        self.started = False
+        self.unfinished = False  # a call has ended while the ring, TAIL and the variables here did not fit together
 
     def read(self, register: int) -> int:
         return self.hardware.read_register(self.window + register)
@@ -157,63 +167,102 @@ class Channel:
     def after(self, index: int) -> int:
         return (index + 1) % self.descriptors
 
-    def _start(self, tail: int) -> None:
+    def _check_stopped(self) -> None:
+        """Both start() look here first: when they are refused, nothing in memory may have changed"""
         if self.status & regs.STATUS_ACTIVE:
-            raise DmaError("the channel is already running")
+            raise DmaError("the channel has not stopped: call stop() first, also after an error")
+
+    def _check_finished(self) -> None:
+        if self.unfinished:
+            raise RuntimeError("the last call has not finished its work, because of a timeout or an interruption, so data can be missing: "
+                               "stop the channel and start it again")
+
+    def _start(self, tail: int) -> None:
+        self.next = 0  # the hardware starts there too
+        self.unfinished = False
         self.write(regs.ADDR_RING_BASE, self.ring.address & 0xFFFFFFFF)
         self.write(regs.ADDR_RING_BASE + 4, self.ring.address >> 32)
         self.write(regs.ADDR_RING_SIZE, self.descriptors)
         self.write(regs.ADDR_TAIL, tail)
         self.write(regs.ADDR_IRQ_PENDING, regs.IRQ_PENDING_EVENTS)
-        self.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE | EVENT_ERROR | EVENT_DROP)
         self.write(regs.ADDR_CONTROL, regs.CONTROL_ENABLE)
+        self.started = True
 
     def stop(self, control: int = 0, timeout: float = 1.0) -> None:
         """Stops at once. A packet that has not left or arrived completely is cut short.
 
-        TimeoutError if the blocks do not take the end of a packet. Then only Sgdma.reset() helps, and stop() after it.
+        TimeoutError if the blocks do not take the end of a packet, or if the memory port does not answer. If the blocks never will, only
+        Sgdma.reset() helps, and stop() after it.
         """
+        self.started = False
+        self.write(regs.ADDR_IRQ_ENABLE, 0)  # still on if Ctrl+C has come at the very end of the last wait
         self.write(regs.ADDR_CONTROL, control)
         end = self.hardware.now() + timeout
         while self.status & regs.STATUS_ACTIVE:
             if self.hardware.now() > end:
-                raise TimeoutError("the channel does not stop, because a packet cannot move on: Sgdma.reset() ends that")
-        self.write(regs.ADDR_IRQ_ENABLE, 0)
-        self.next = 0
+                raise TimeoutError("the channel does not stop: a packet from software cannot move on, which Sgdma.reset() ends, "
+                                   "or the memory port does not work")
         for buffer in (self.ring, self.buffers):
             size = self.descriptors * (DESCRIPTOR_BYTES if buffer is self.ring else self.buffer_bytes)
             buffer.sync_for_cpu(0, size)
 
+    def check_running(self) -> None:
+        """DmaError if the channel has stopped by itself, or if somebody has stopped it"""
+        status = self.status
+        if error := ChannelError((status & regs.STATUS_ERROR) >> regs.STATUS_ERROR_OFFSET):
+            raise DmaError(f"the channel stopped at descriptor {self.head}: {error.name}")
+        # Not STATUS_ACTIVE: a channel that Sgdma.stop_all() of another thread is stopping keeps that until its packet has got its end
+        if not (self.started and self.read(regs.ADDR_CONTROL) & regs.CONTROL_ENABLE):
+            raise DmaError("the channel is not running")
+
     def wait_for(self, condition, timeout: Optional[float]):
-        """The result of condition() as soon as it is true. Sleeps until an interrupt in between."""
+        """The result of condition() as soon as it is true. Sleeps until an interrupt in between.
+
+        DmaError if the channel does not run, or stops. What was done before it stopped still counts. When somebody else stops it, that
+        makes no interrupt, so it can take a second until this notices.
+        """
         end = None if timeout is None else self.hardware.now() + timeout
-        while True:
-            # Clear the events first: one that comes after the check below wakes us up again
-            self.write(regs.ADDR_IRQ_PENDING, EVENT_DONE | EVENT_DROP)
-            if result := condition():
-                return result
-            if error := self.error:
-                raise DmaError(f"the channel stopped at descriptor {self.head}: {error.name}")
-            left = 1.0 if end is None else end - self.hardware.now()
-            if left <= 0:
-                raise TimeoutError("the DMA has not moved on in time: no packet has come, or no buffer has become free")
-            self.hardware.wait_interrupt(left)
+        try:
+            while True:
+                # Clear the event first: one that comes after the check below wakes us up again
+                self.write(regs.ADDR_IRQ_PENDING, EVENT_DONE)
+                if self.started and (result := condition()):  # else its ring tells of an earlier time
+                    return result
+                try:
+                    self.check_running()
+                except DmaError:
+                    if self.started and (result := condition()):  # it was done between the two looks, before the channel stopped
+                        return result
+                    raise
+                left = math.inf if end is None else end - self.hardware.now()
+                if left <= 0:
+                    raise TimeoutError("the DMA has not moved on in time: no packet has come, or no buffer has become free")
+                # There is one interrupt for all channels. An event of this one that nobody waits for would keep it active, and then no
+                # channel could sleep. So the events only count from here on, also those that have come already, until the wait ends.
+                self.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE | EVENT_ERROR)
+                self.hardware.wait_interrupt(min(left, 1.0))
+        finally:
+            self.write(regs.ADDR_IRQ_ENABLE, 0)  # also without a sleep: Ctrl+C can have left it on
 
     def _write_descriptor(self, index: int, address: int, length: int, flags: int) -> None:
         words = (address, length | flags, 0, 0)
         self.ring.write(index * DESCRIPTOR_BYTES, b"".join(word.to_bytes(8, "little") for word in words))
+        # Also where the ring is in no cache: this is the barrier that lets the descriptor get to memory before TAIL is written
         self.ring.sync_for_device(index * DESCRIPTOR_BYTES, DESCRIPTOR_BYTES)
 
 
 class FromSoftware(Channel):
     """Sends packets"""
+    open = False
 
     def start(self) -> None:
-        self._start(tail=0)
+        self._check_stopped()
+        # Sgdma.stop_all(), and a stop() that has ended with a TimeoutError, have left some buffers to the hardware
+        self.buffers.sync_for_cpu(0, self.descriptors * self.buffer_bytes)
         self.ring.sync_for_device(0, self.descriptors * DESCRIPTOR_BYTES)
         self.released = 0  # the buffers before this one are for software again
         self.open = False  # the packet that was sent last has no end yet
-        self.unfinished = False  # the last call of send() stopped in the middle
+        self._start(tail=0)
 
     def send(self, *parts: bytes, end: bool = True, timeout: Optional[float] = 1.0) -> None:
         """Sends one packet: a header and samples, in one or more parts
@@ -227,10 +276,11 @@ class FromSoftware(Channel):
         least one whole sample, so keep a piece back until it is known whether another one follows. Until its
         end the packet keeps its blocks, and packets of other channels to them wait.
 
-        After a TimeoutError in the middle of the data the channel must be stopped and started again.
+        After a TimeoutError or a KeyboardInterrupt in the middle of the data the channel must be stopped and started again.
         RuntimeError if it is not, because the next packet would be joined to the half that was sent.
+        DmaError if the channel has stopped. If it stops later, the next call says so, or flush().
         """
-        self._check_finished()
+        self._check_ready()
         chunks = [part[at:at + self.buffer_bytes] for part in parts for at in range(0, len(part), self.buffer_bytes)]
         if (not chunks or any(len(chunk) % 16 for chunk in chunks[:-1]) or len(chunks[-1]) % (4 if end else 16)):
             raise ValueError("a part of the packet has a length the DMA cannot send")
@@ -238,26 +288,29 @@ class FromSoftware(Channel):
             self.wait_for(self._release, timeout)
             offset = self.next * self.buffer_bytes
             self.buffers.write(offset, chunk)
+            self.unfinished = True
             self.buffers.sync_for_device(offset, len(chunk))
-            self.unfinished = number < len(chunks) - 1
-            self._send_buffer(self.buffers.address + offset, len(chunk), end and not self.unfinished)
+            self._send_buffer(self.buffers.address + offset, len(chunk), end and number == len(chunks) - 1)
+        self.unfinished = False
 
     def send_in_place(self, *parts, timeout: Optional[float] = 1.0) -> None:
         """Sends one packet that is in DMA memory already, without copying it
 
         Each part is (buffer from hardware.allocate, offset, size). Each starts at a multiple of 16 bytes,
-        and all but the last are a multiple of 16 bytes long. Do not change them before flush() returns.
+        and all but the last are a multiple of 16 bytes long. Do not change them before flush() returns, and then
+        sync_for_cpu() of the buffer.
         """
-        self._check_finished()
+        self._check_ready()
         for number, (buffer, offset, size) in enumerate(parts):
             self.wait_for(self._release, timeout)
+            self.unfinished = True
             buffer.sync_for_device(offset, size)
-            self.unfinished = number < len(parts) - 1
-            self._send_buffer(buffer.address + offset, size, not self.unfinished)
+            self._send_buffer(buffer.address + offset, size, number == len(parts) - 1)
+        self.unfinished = False
 
-    def _check_finished(self) -> None:
-        if self.unfinished:
-            raise RuntimeError("only a part of the last packet was sent: stop the channel and start it again")
+    def _check_ready(self) -> None:
+        self.check_running()
+        self._check_finished()
 
     def _send_buffer(self, address: int, size: int, last: bool) -> None:
         self._write_descriptor(self.next, address, size, INTERRUPT | (LAST if last else 0))
@@ -276,20 +329,23 @@ class FromSoftware(Channel):
     def flush(self, timeout: Optional[float] = 1.0) -> None:
         """Waits until all packets have left for their blocks. After this stop() cuts nothing short.
 
-        RuntimeError if the last one has no end yet, because the channel is busy until then.
+        RuntimeError if the last one has no end yet, because the channel is busy until then. DmaError if the channel has stopped, so that
+        nobody knows whether they have left.
         """
+        self._check_ready()
         if self.open:
             raise RuntimeError("the last packet has no end yet, so the channel stays busy")
         end = None if timeout is None else self.hardware.now() + timeout
-        while self.status & regs.STATUS_BUSY:
-            if error := self.error:
-                raise DmaError(f"the channel stopped at descriptor {self.head}: {error.name}")
+        self.wait_for(lambda: self.head == self.next, timeout)
+        while self.status & regs.STATUS_BUSY:  # until the DMA has passed on what it has read. That makes no interrupt.
             if end is not None and self.hardware.now() > end:
                 raise TimeoutError("the packets have not left in time")
+            self.hardware.wait_interrupt(1e-6)  # so that other threads can work
+        self.check_running()  # one that has stopped is not busy either
 
     @property
     def dropped(self) -> int:
-        """Packets the router has dropped since reset, modulo 65536"""
+        """Packets the router has dropped, modulo 65536. Sgdma.reset() does not clear the count, only the reset of the hardware does."""
         return self.read(regs.ADDR_DROP_COUNT)
 
     @property
@@ -306,33 +362,41 @@ class ToSoftware(Channel):
         self.max_wait_clocks = math.ceil(max_wait * clock_hz)
         if not 0 <= self.max_wait_clocks < 1 << 32:
             raise ValueError(f"max_wait is 0 to {(1 << 32) / clock_hz:.0f} seconds")
+        self.parts = []  # of a packet that has not arrived completely
 
     def start(self) -> None:
         """Gives all buffers to the hardware"""
+        self._check_stopped()
         for index in range(self.descriptors):
             self._empty_buffer(index)
-        self.parts = []  # of a packet that has not arrived completely
+        self.parts = []
         self.ring.sync_for_device(0, self.descriptors * DESCRIPTOR_BYTES)
         self.buffers.sync_for_device(0, self.descriptors * self.buffer_bytes)
         self.write(regs.ADDR_MAX_WAIT, self.max_wait_clocks)
         self._start(tail=self.descriptors - 1)  # equal to head would mean no buffer at all
 
     def stop(self, discard: bool = False, timeout: float = 1.0) -> None:
-        """Stops at once. With discard, packets that come later are thrown away. Without, they wait."""
+        """Stops at once. With discard, packets that come later are thrown away. Without, they wait.
+
+        What has arrived is lost if nobody has fetched it before.
+        """
         super().stop(regs.CONTROL_DISCARD if discard else 0, timeout)
 
     def receive(self, timeout: Optional[float] = 1.0) -> ReceivedPacket:
         """The next packet. TimeoutError if it does not start or go on within this time, in seconds.
 
-        Nothing is lost by a timeout: the next call goes on where this one stopped.
+        Nothing is lost by a timeout: the next call goes on where this one stopped. If the packet never comes, the router may have
+        dropped it: see dropped and drop_reason of the channel that has sent it. After a KeyboardInterrupt the next call goes on too, or it
+        raises a RuntimeError if a buffer was just being given back. Then the channel must be stopped and started again.
         """
         while True:
-            self.parts.append(self._receive_buffer(timeout))
-            if not self.parts[0].start:
+            if self.parts and not self.parts[0].start:
                 raise RuntimeError("receive_part() has taken the start of this packet, so it must take the rest too")
-            if self.parts[-1].end:
-                parts, self.parts = self.parts, []
-                return ReceivedPacket(b"".join(part.data for part in parts), parts[-1].saturated, parts[-1].error)
+            if self.parts and self.parts[-1].end:
+                packet = ReceivedPacket(b"".join(part.data for part in self.parts), self.parts[-1].saturated, self.parts[-1].error)
+                self.parts = []  # not before the packet is there: Ctrl+C can come while a large one is joined
+                return packet
+            self._receive_buffer(timeout)
 
     def receive_part(self, timeout: Optional[float] = 1.0) -> ReceivedPart:
         """The next buffer: for packets that are too long to wait for their end, or too large for memory
@@ -340,19 +404,26 @@ class ToSoftware(Channel):
         It holds less than buffer_bytes at the end of a packet, and when max_wait has passed. What receive() got
         before its timeout comes first.
         """
-        return self.parts.pop(0) if self.parts else self._receive_buffer(timeout)
+        if not self.parts:
+            self._receive_buffer(timeout)
+        return self.parts.pop(0)
 
-    def _receive_buffer(self, timeout: Optional[float]) -> ReceivedPart:
+    def _receive_buffer(self, timeout: Optional[float]) -> None:
+        """Puts the content of the next buffer behind parts, and gives the buffer back"""
+        self._check_finished()
         status = self.wait_for(self._done, timeout)
         offset = self.next * self.buffer_bytes
         self.buffers.sync_for_cpu(offset, self.buffer_bytes)
         data = self.buffers.read(offset, status & 0xFFFFFFFF)
+        part = ReceivedPart(data, *(bool(status & flag) for flag in (START, END, SATURATED, ERROR)))
         self.buffers.sync_for_device(offset, self.buffer_bytes)
+        self.unfinished = True
         self._empty_buffer(self.next)
         # The buffer before it is given back: this one stays, so that tail never catches up with head
         self.write(regs.ADDR_TAIL, self.next)
         self.next = self.after(self.next)
-        return ReceivedPart(data, *(bool(status & flag) for flag in (START, END, SATURATED, ERROR)))
+        self.parts.append(part)
+        self.unfinished = False
 
     def _empty_buffer(self, index: int) -> None:
         self._write_descriptor(index, self.buffers.address + index * self.buffer_bytes, self.buffer_bytes, INTERRUPT)
@@ -378,8 +449,8 @@ class Sgdma:
     def reset(self, timeout: float = 1.0) -> None:
         """Ends all packets in the router and the blocks, also on a route that hangs
 
-        All channels stop, also those whose packets do not hang: wait_for(), and with it send() and receive(), then raises a
-        DmaError. After this call stop() and then start() each channel. Coefficients that were loaded stay.
+        All channels stop, also those whose packets do not hang. Then send(), flush() and receive() raise a DmaError, receive() after it
+        has returned the packets that had arrived. After this call stop() and then start() each channel. Coefficients that were loaded stay.
         """
         self.hardware.write_register(global_regs.ADDR_RESET, global_regs.RESET_BLOCKS)
         end = self.hardware.now() + timeout
@@ -391,7 +462,10 @@ class Sgdma:
         """Stops all channels, also with packets that hang, and ends all packets
 
         For a program that starts, and does not know what the one before it has left, and for one that ends: after this
-        call the hardware uses no memory.
+        call the hardware uses no memory. Then start() can follow without stop().
+
+        A channel that another thread starts at this time, or later, runs all the same. So a program with threads sets a flag before this
+        call, and each thread looks at it behind start(), and calls stop() if it is set.
         """
         windows = [first + channel * WINDOW_BYTES for first, count in ((FROM_SOFTWARE_WINDOW, self.num_from_software),
                                                                       (TO_SOFTWARE_WINDOW, self.num_to_software)) for channel in range(count)]
@@ -403,7 +477,7 @@ class Sgdma:
         for window in windows:
             while self.hardware.read_register(window + regs.ADDR_STATUS) & regs.STATUS_ACTIVE:
                 if self.hardware.now() > end:
-                    raise TimeoutError("a channel does not stop: is the memory port working?")
+                    raise TimeoutError("a channel does not stop: is the memory port working, or has another thread started it?")
 
     def from_software(self, channel: int, descriptors: int = 16, buffer_bytes: int = 65536) -> FromSoftware:
         if not 0 <= channel < self.num_from_software:

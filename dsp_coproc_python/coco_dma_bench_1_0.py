@@ -15,7 +15,7 @@ from dsp_coproc_python.coco_helpers_1_0 import (CLOCK_NS, DMA_CLOCK_PS, FLOW_CLO
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
 from dsp_coproc_python.samples_1_0 import pack, unpack
-from dsp_coproc_python.sgdma_1_0 import LAST, Sgdma
+from dsp_coproc_python.sgdma_1_0 import INTERRUPT, LAST, Sgdma
 
 
 @resume
@@ -114,7 +114,7 @@ def queue(channel, packets) -> None:
         assert len(packet) <= channel.buffer_bytes
         channel.buffers.write(offset, packet)
         channel.buffers.sync_for_device(offset, len(packet))
-        channel._write_descriptor(channel.next, channel.buffers.address + offset, len(packet), LAST)
+        channel._write_descriptor(channel.next, channel.buffers.address + offset, len(packet), INTERRUPT | LAST)
         channel.next = channel.after(channel.next)
     channel.write(regs.ADDR_TAIL, channel.next)
 

@@ -156,6 +156,8 @@ sent.
 - After a reset it is 0. `to_software` in `sgdma_1_0.py` sets it to 1 ms, or to its argument `max_wait`. The driver has to know the frequency of `i_clk`
   for this, 327.27 MHz if `Sgdma` is not told another one. `receive_part()` gives each buffer as it comes, and
   `receive()` still waits for the whole packet.
+- **If `receive()` ends with a `TimeoutError`,** the router may have dropped the packet. The channel that has sent it has the count of these
+  packets in `dropped`, and why it was the last time in `drop_reason`.
 - With `send(..., end=False)` software can send a packet in parts too, as samples come in. Until its end the packet keeps the blocks
   on its route, and packets of other channels to these blocks wait.
 
@@ -163,9 +165,15 @@ sent.
 
 Clearing the enable bit stops a channel at once, also in the middle of a packet. The packet then ends with the error
 flag, so that the blocks on its route become free. To lose nothing, wait for the `busy` bit to clear first. Bus errors
-and descriptors that are not allowed stop the channel in the same way. The status register then has the reason, and `head` shows where.
+and descriptors that are not allowed stop the channel in the same way, and nothing that comes from memory with a bus error, or after
+it, goes to the router. The status register then has the reason, and `head` the first buffer that is not done. A descriptor
+that is itself wrong can be further on.
+`busy` is 0 then too, although packets may be lost. So look at the reason after waiting for it. `flush()` of the driver does that.
 
 If the blocks do not take the end of the packet, the channel cannot stop, and stays `active`. The next section helps then.
+
+If a call of the driver is interrupted, such as by Ctrl+C in a notebook, the next call goes on where it was. When that is not possible
+it raises an error, and `stop()` and `start()` of the channel help. In a program that ends, `close()` of the hardware stops everything.
 
 ## Reset by software
 

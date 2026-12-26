@@ -38,6 +38,7 @@ class AxiMemory:
         self.writes = 0
         self.max_open_reads = 0
         self.next_free = 0
+        self.on_their_way = []     # what software has written to shared memory since the last barrier: (address, data)
         for signal in ("awready", "wready", "bvalid", "bresp", "arready", "rvalid", "rlast", "rresp", "rdata"):
             getattr(dut, f"m_axi_{signal}").value = 0
 
@@ -48,11 +49,25 @@ class AxiMemory:
         assert self.next_free <= len(self.data), "the simulated memory is too small for this test"
         return self.base + start
 
+    def _beats(self, address: int, size: int) -> slice:
+        return slice((address - self.base) // BEAT, -(-(address - self.base + size) // BEAT))
+
     def allow(self, address: int, size: int, read=False, write=False) -> None:
         """Sets what the hardware may do with this memory from now on"""
-        first, end = (address - self.base) // BEAT, -(-(address - self.base + size) // BEAT)
-        self.readable[first:end] = bytes([read]) * (end - first)
-        self.writable[first:end] = bytes([write]) * (end - first)
+        beats = self._beats(address, size)
+        self.readable[beats] = bytes([read]) * (beats.stop - beats.start)
+        self.writable[beats] = bytes([write]) * (beats.stop - beats.start)
+
+    def check_software(self, address: int, size: int, write: bool) -> None:
+        """Software cannot rely on what it reads as long as the hardware may write there, or change what the hardware may read"""
+        assert not any((self.readable if write else self.writable)[self._beats(address, size)]), \
+            f"software {'writes to' if write else 'reads from'} {address:#x}, which the hardware still owns"
+
+    def barrier(self) -> None:
+        """The hardware sees all that software has written to shared memory. On the board it can also see it before that."""
+        for address, data in self.on_their_way:
+            self.write(address, data)
+        self.on_their_way.clear()
 
     def write(self, address: int, data: bytes) -> None:
         self.data[address - self.base:address - self.base + len(data)] = data

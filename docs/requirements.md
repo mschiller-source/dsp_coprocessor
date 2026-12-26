@@ -448,8 +448,9 @@ apart. In 50 ms of the recording it also finds every whole period of PRN 32, 11 
 - NVC is the simulator for development and sign-off. GHDL is slower. It runs the same tests as a second
   opinion in CI, or once when a design is complete.
 - The DMA is tested against our own memory model, `coco_axi_memory_1_0.py`, because that of
-  `cocotbext-axi` has no latency. Ours has the 280 ns of the board's DDR, many bursts open at a time, and
-  random stalls. It reports an error if the hardware touches memory that software has not given to it.
+  `cocotbext-axi` has no latency. Ours has 280 ns, which is an assumption about the board's memory, to be
+  measured there. It has many bursts open at a time, and random stalls. It reports an error if the hardware
+  touches memory that software has not given to it, or software touches what the hardware still has.
 - The tests use the driver that is meant for the board, `sgdma_1_0.py`.
 - Timing diagrams in the documents are recorded in simulation. A test fails if a block no longer does what its
   diagram shows.

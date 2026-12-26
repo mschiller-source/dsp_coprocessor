@@ -6,9 +6,11 @@
 """
 import contextlib
 import io
+import os
 import random
 import struct
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,6 +20,73 @@ from dsp_coproc_python.sgdma_1_0 import DmaError
 
 ADDRESSES = {kr260.RINGS: 0x1010_0000, kr260.DATA: 0x2000_1000}
 SIZES = {kr260.RINGS: 0x1_0000, kr260.DATA: 0x10_0000}
+
+
+class Uio:
+    """The interrupt of one UIO device, as Linux 6.8 handles it (uio.c and uio_pdrv_genirq.c)
+
+    An interrupt switches itself off, and writing 1 switches it on again. Every open file remembers how many interrupts it has seen: poll()
+    returns when there are more than that, and read() waits for more, and has seen them then. Takes the place of os and select.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.changed = threading.Condition()
+        self.active = False   # the signal from the hardware, a level
+        self.enabled = True
+        self.interrupts = 0
+        self.seen = {}  # by open file
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def set(self, active: bool) -> None:
+        with self.changed:
+            self.active = active
+            self._look()
+
+    def _look(self) -> None:
+        if self.active and self.enabled:
+            self.enabled = False
+            self.interrupts += 1
+            self.changed.notify_all()
+
+    def _wait(self, file, seconds=None) -> bool:
+        return self.changed.wait_for(lambda: self.interrupts != self.seen[file], seconds)
+
+    def open(self, path, flags):
+        file = os.open(path, flags)
+        if Path(path) == self.path:
+            with self.changed:
+                self.seen[file] = self.interrupts
+        return file
+
+    def close(self, file):
+        self.seen.pop(file, None)
+        os.close(file)
+
+    def write(self, file, data):
+        assert file in self.seen and data == b"\1\0\0\0"
+        with self.changed:
+            self.enabled = True
+            self._look()
+        return 4
+
+    def read(self, file, size):
+        assert size == 4
+        with self.changed:
+            self._wait(file)
+            self.seen[file] = self.interrupts
+        return struct.pack("=I", self.interrupts)
+
+    def poll(self):
+        """select.poll()"""
+        files = []
+
+        def wait(milliseconds):
+            with self.changed:
+                return [(file, 1) for file in files if self._wait(file, milliseconds / 1000)]
+        return mock.Mock(register=lambda file, events: files.append(file), poll=wait)
 
 
 class Files(unittest.TestCase):
@@ -94,6 +163,25 @@ class Kr260Test(Files):
                     self.assertRaises(ValueError, buffer.write, offset, bytes(count))
             self.assertRaises(MemoryError, hardware.allocate, SIZES[kr260.DATA], 64, True)
 
+    def test_memory_for_threads(self):
+        """No two of them get the same memory"""
+        class Slow(int):
+            """Lets the other threads run in the middle of a calculation"""
+            def __add__(self, other):
+                threading.Event().wait(1e-4)
+                return int(self) + other
+
+        with kr260.Kr260Hardware() as hardware:
+            hardware.data.address = Slow(hardware.data.address)
+            starts = []
+            threads = [threading.Thread(target=lambda: starts.extend(hardware.allocate(64, 64, True).address for _ in range(20)))
+                       for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(set(starts)), 80)
+
     def test_caches(self):
         """The command for u-dma-buf: offset, size, direction and 1, in whole lines of the cache"""
         with kr260.Kr260Hardware() as hardware:
@@ -109,28 +197,98 @@ class Kr260Test(Files):
                                       (kr260.SYNC_FOR_DEVICE, offset << 32 | 1 << 17 | 2 << 2 | 1),
                                       (kr260.SYNC_FOR_CPU, (offset + 128) << 32 | 64 | 2 << 2 | 1)])
 
+    def test_signal(self):
+        """One that comes while u-dma-buf lets a thread wait for another one changes nothing"""
+        ioctl = mock.Mock(side_effect=[InterruptedError(4, "Interrupted system call"), InterruptedError(4, "Interrupted system call"), 0])
+        with kr260.Kr260Hardware() as hardware, mock.patch.object(kr260.fcntl, "ioctl", ioctl):
+            hardware.allocate(64, 64, device_writes=False).sync_for_device(0, 64)
+        self.assertEqual(ioctl.mock_calls, [mock.call(mock.ANY, kr260.SYNC_FOR_DEVICE, struct.pack("=Q", 64 | 1 << 2 | 1))] * 3)
+
+    def test_no_right(self):
+        with mock.patch.object(kr260.os, "open", side_effect=PermissionError(13, "Permission denied")):
+            self.assertRaisesRegex(kr260.BoardError, "no right .* group dsp-coproc .* load", kr260.Kr260Hardware)
+
     def test_one_program(self):
         with kr260.Kr260Hardware():
             self.assertRaisesRegex(kr260.BoardError, "another program", kr260.Kr260Hardware)
+        kr260.Kr260Hardware().close()
+
+    def test_close_again(self):
+        """The second time it leaves the files alone that have got the numbers of its own"""
+        with kr260.Kr260Hardware() as hardware:
+            hardware.close()
+            files = [open(self.devices / "uio0", "rb") for _ in range(3)]
+        for file in files:
+            self.assertEqual(file.read(1), b"\0")
+            file.close()
+
+    def test_close_interrupted(self):
+        """After Ctrl+C in the middle of close() the next program can use the coprocessor"""
+        with mock.patch.object(kr260.Region, "close", side_effect=KeyboardInterrupt):
+            self.assertRaises(KeyboardInterrupt, kr260.Kr260Hardware().close)
         kr260.Kr260Hardware().close()
 
     def test_not_loaded(self):
         (self.system / "uio" / "uio1" / "name").write_text("other\n")
         self.assertRaisesRegex(kr260.BoardError, "load it first", kr260.Kr260Hardware)
 
+    def use_uio(self) -> Uio:
+        uio = Uio(self.devices / "uio1")
+        self.replace(kr260, "os", uio)
+        self.replace(kr260, "select", mock.Mock(poll=uio.poll, POLLIN=1))
+        return uio
+
     def test_interrupt(self):
-        """Switches it on, waits, and takes the event"""
-        with kr260.Kr260Hardware() as hardware, mock.patch.object(kr260.os, "write") as write, mock.patch.object(kr260.os, "read") as read:
-            hardware.interrupt = mock.Mock()
-            hardware.interrupt.poll.return_value = []
+        """It comes as long as the hardware asks for it, and never late from an earlier time"""
+        uio = self.use_uio()
+        with kr260.Kr260Hardware() as hardware:
+            files = len(uio.seen)
+            for _ in range(2):
+                self.assertFalse(hardware.wait_interrupt(1e-5))
+                uio.set(True)
+                self.assertTrue(hardware.wait_interrupt(5))
+                self.assertTrue(hardware.wait_interrupt(5))
+                uio.set(False)
             self.assertFalse(hardware.wait_interrupt(1e-5))
-            hardware.interrupt.poll.assert_called_with(1)  # in ms, and never too short
-            read.assert_not_called()
-            hardware.interrupt.poll.return_value = [(hardware.uio, 1)]
-            self.assertTrue(hardware.wait_interrupt(0.5))
-            hardware.interrupt.poll.assert_called_with(500)
-            read.assert_called_once_with(hardware.uio, 4)
-            self.assertEqual(write.call_args_list, [mock.call(hardware.uio, b"\1\0\0\0")] * 2)
+            timer = threading.Timer(0.02, uio.set, (True,))
+            timer.start()
+            self.assertTrue(hardware.wait_interrupt(5))
+            timer.join()
+            self.assertEqual(len(uio.seen), files)
+
+    def test_interrupt_in_threads(self):
+        """Two threads wait, each for its own channel. Neither takes an event away that the other one waits for."""
+        uio = self.use_uio()
+        pending = [False, False]
+        woken = threading.Barrier(3)
+        rounds = 50
+
+        def change(channel, value):
+            with uio.changed:
+                pending[channel] = value
+                uio.set(any(pending))
+
+        def wait(hardware, channel):
+            for _ in range(rounds):
+                while not pending[channel]:
+                    hardware.wait_interrupt(5)
+                change(channel, False)
+                woken.wait(2)
+
+        with kr260.Kr260Hardware() as hardware:
+            threads = [threading.Thread(target=wait, args=(hardware, channel), daemon=True) for channel in (0, 1)]
+            for thread in threads:
+                thread.start()
+            rng = random.Random(1)
+            for _ in range(rounds):
+                for channel in rng.sample((0, 1), 2):
+                    if rng.random() < 0.7:
+                        threading.Event().wait(rng.random() * 2e-3)
+                    change(channel, True)
+                woken.wait(2)  # BrokenBarrierError if one of them does not wake up
+            for thread in threads:
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
 
 
 class LoadTest(Files):

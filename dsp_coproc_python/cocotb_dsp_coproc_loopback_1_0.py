@@ -4,6 +4,9 @@
 
 Everything goes through the driver sgdma_1_0, against a memory with the delays of a DDR.
 """
+import sys
+from unittest import mock
+
 import cocotb
 from cocotb.task import bridge
 from cocotb.triggers import FallingEdge
@@ -11,14 +14,15 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
+from dsp_coproc_python import sgdma_1_0
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused, sleep
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.registers import axi_sgdma_channel_regs_1_0 as regs
 from dsp_coproc_python.samples_1_0 import pack, unpack
-from dsp_coproc_python.sgdma_1_0 import (END, EVENT_DROP, FROM_SOFTWARE_WINDOW, TO_SOFTWARE_WINDOW, ChannelError,
-                                         DmaError, DropReason)
+from dsp_coproc_python.sgdma_1_0 import (END, EVENT_DONE, EVENT_DROP, EVENT_ERROR, FROM_SOFTWARE_WINDOW,
+                                         TO_SOFTWARE_WINDOW, ChannelError, DmaError, DropReason)
 
 set_top_level("dsp_coproc_loopback_1_0", "entity", "dsp_coproc")
 
@@ -44,6 +48,24 @@ async def registers_answer(dut):
             assert (await bench.registers.read(address, 4)).resp == AxiResp.DECERR
             assert (await bench.registers.write(address, b"1234")).resp == AxiResp.DECERR
     assert dut.o_irq.value == 0
+
+
+async def short_timeouts(dut):
+    """One packet at a time from a fast memory. So the test ends soon if the hardware is told of a buffer before all of it is in memory."""
+    bench = await Bench(dut).start(latency=0)
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=3, buffer_bytes=1024)
+        from_software = bench.dma.from_software(0, descriptors=3, buffer_bytes=1024)
+        to_software.start()
+        from_software.start()
+        for _ in range(20):
+            packet = bench.packet(samples=50)
+            from_software.send(packet, timeout=20e-6)
+            from_software.flush(timeout=20e-6)
+            check(to_software.receive(timeout=20e-6), packet)
+
+    await bridge(run)()
 
 
 async def random_packets(dut, latency, stall, packets, max_waits=(1e-3,)):
@@ -298,6 +320,28 @@ async def impatient_receiver(dut):
         assert [part.start for part in parts] == [True] + [False] * (len(parts) - 1)
         assert all(len(part.data) == 256 for part in parts[:-1])
 
+        # In the middle of a packet receive() is refused as often as it is called, and takes nothing of the packets behind it
+        short = [bench.packet(0, samples=samples, memory_format=MemoryFormat.SC32, max_settings=0) for samples in (50, 5, 5)]
+        for packet in short:
+            from_software.send(packet)
+        parts = [to_software.receive_part()]
+        for _ in range(3):
+            refused(RuntimeError, to_software.receive)
+        parts.append(to_software.receive_part())
+        assert parts[1].end and parts[0].data + parts[1].data == short[0]
+        for packet in short[1:]:
+            check(to_software.receive(), packet)
+
+        # What receive() got of a packet before stop() is not put in front of the next one
+        from_software.send(packets[0])
+        from_software.flush()
+        refused(RuntimeError, lambda: (to_software.receive_part(), to_software.receive()))
+        for channel in from_software, to_software:
+            channel.stop()
+            channel.start()
+        from_software.send(packets[1])
+        check(to_software.receive(), packets[1])
+
     await bridge(run)()
 
 
@@ -310,9 +354,16 @@ async def wrong_calls(dut):
             refused(ValueError, bench.dma.to_software, 0, max_wait=max_wait)
         to_software = bench.dma.to_software(0)
         from_software = bench.dma.from_software(0, descriptors=4, buffer_bytes=1024)
+        header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
+
+        def refused_without_start():
+            for call, *arguments in ((from_software.send, header + bytes(8)), (from_software.send_in_place, (from_software.buffers, 0, 16)),
+                                     (from_software.flush,), (to_software.receive,), (to_software.receive_part,)):
+                refused(DmaError, call, *arguments)
+
+        refused_without_start()
         to_software.start()
         from_software.start()
-        header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
         from_software.send(header, end=False)
         refused(RuntimeError, from_software.flush)
         for size, end in ((0, True), (0, False), (6, True), (8, False), (12, False)):
@@ -337,6 +388,15 @@ async def wrong_calls(dut):
         from_software.send(header + data)
         check(to_software.receive(), header + data)
 
+        # Also with a packet that has arrived, and that nobody has fetched before stop(). It is in the first buffer.
+        to_software.stop()
+        to_software.start()
+        from_software.send(header + data)
+        to_software.wait_for(to_software._done, 20e-6)
+        for channel in (from_software, to_software):
+            channel.stop()
+        refused_without_start()
+
     await bridge(run)()
 
 
@@ -348,7 +408,7 @@ async def data_now_and_then(dut, max_wait, between, count=30):
     """
     bench = await Bench(dut).start(latency=70)
     rng = bench.rng
-    margin = 2.5e-6  # for the way through memory and hardware, and for the register accesses of the driver
+    margin = 3.5e-6  # for the way through memory and hardware, and for the driver, which pauses after some of its register accesses
     header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
     pieces = [header, *(rng.randbytes(16 * rng.randint(1, 40)) for _ in range(count))]
     sent = []  # (position in the packet behind the piece, time)
@@ -356,7 +416,6 @@ async def data_now_and_then(dut, max_wait, between, count=30):
     def sender():
         channel = bench.dma.from_software(0)
         channel.start()
-        channel.write(regs.ADDR_IRQ_ENABLE, 0)  # there is one interrupt for all channels: only the other one counts
         end = 0
         for number, piece in enumerate(pieces):
             end += len(piece)
@@ -662,7 +721,13 @@ async def errors(dut):
         else:
             raise AssertionError(f"no {error.name}")
         assert channel.error == error
+        # This event has ended the wait, which has switched the interrupt off again
+        assert channel.read(regs.ADDR_IRQ_ENABLE) == 0
+        assert dut.o_irq.value == 0
+        channel.write(regs.ADDR_IRQ_ENABLE, EVENT_ERROR)
+        assert channel.read(regs.ADDR_IRQ_PENDING) & EVENT_ERROR
         assert dut.o_irq.value == 1
+        channel.write(regs.ADDR_IRQ_ENABLE, 0)
         channel.stop()
         assert channel.error == ChannelError.NONE
 
@@ -690,7 +755,19 @@ async def errors(dut):
             from_software.stop()
             from_software.start()
 
+        def send_the_last_beat_alone():
+            """All buffers are read when the error comes, so only flush() can tell that the packet is lost"""
+            packet = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes()
+            from_software.send(packet + bytes(256 + 16 - len(packet)))
+            from_software.flush()
+
         good()
+        restart()
+        memory.read_errors = {from_software.buffers.address + 256}
+        expect(from_software, ChannelError.BUS_READ, send_the_last_beat_alone)
+        memory.read_errors = set()
+        good()
+
         # Reads: of a descriptor, and of data
         for address in (from_software.ring.address, from_software.buffers.address + 512):
             restart()
@@ -703,6 +780,7 @@ async def errors(dut):
         def bad_descriptor(channel, address, length, flags=0):
             words = channel.buffers.address + address, length | flags, 0, 0
             channel.ring.write(channel.next * 32, b"".join(word.to_bytes(8, "little") for word in words))
+            channel.ring.sync_for_device(channel.next * 32, 32)
             channel.write(regs.ADDR_TAIL, channel.after(channel.next))
             channel.wait_for(lambda: False, 20e-6)
 
@@ -778,17 +856,17 @@ async def interrupts(dut):
         from_software = bench.dma.from_software(0)
         to_software.start()
         from_software.start()
-        from_software.write(regs.ADDR_IRQ_ENABLE, 0)
+        to_software.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE)
         assert dut.o_irq.value == 0
         packet = bench.packet(samples=50)
         from_software.send(packet)
         assert bench.hardware.wait_interrupt(1e-3)
         assert bench.hardware.read_register(0xC) == 1 << 8
-        assert to_software.read(regs.ADDR_IRQ_PENDING) == 1
+        assert to_software.read(regs.ADDR_IRQ_PENDING) == EVENT_DONE
         check(to_software.receive(), packet)
         assert dut.o_irq.value == 0
-        assert from_software.read(regs.ADDR_IRQ_PENDING) == 1
-        from_software.write(regs.ADDR_IRQ_ENABLE, 1)
+        assert from_software.read(regs.ADDR_IRQ_PENDING) == EVENT_DONE
+        from_software.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE)
         assert bench.hardware.read_register(0xC) == 1
         assert dut.o_irq.value == 1
         from_software.write(regs.ADDR_IRQ_PENDING, 6)
@@ -800,7 +878,316 @@ async def interrupts(dut):
     await bridge(run)()
 
 
+async def sleeping_waits(dut):
+    """A wait sleeps until something happens in its own channel, also while another one has an event that nobody waits for"""
+    bench = await Bench(dut).start(latency=20)
+    waits = []
+    wait_interrupt = bench.hardware.wait_interrupt
+    bench.hardware.wait_interrupt = lambda seconds: waits.append(seconds) or wait_interrupt(seconds)
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=3, buffer_bytes=1024)
+        from_software = bench.dma.from_software(0, descriptors=3, buffer_bytes=1024)
+        to_software.start()
+        from_software.start()
+        packet = bench.packet(samples=50)
+        from_software.send(packet)
+        check(to_software.receive(), packet)
+        assert from_software.read(regs.ADDR_IRQ_PENDING) & EVENT_DONE
+        waits.clear()
+        refused(TimeoutError, to_software.receive, timeout=20e-6)
+        assert len(waits) <= 2, waits  # the second one if software has seen the packet in memory before its event came
+
+        # The other way round: nobody takes the data, so there is no buffer for more of it
+        start = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
+        from_software.send(start, end=False)
+        full = False
+        while not full:
+            waits.clear()
+            try:
+                from_software.send(bytes(1024), end=False, timeout=20e-6)
+            except TimeoutError:
+                full = True
+        assert to_software.read(regs.ADDR_IRQ_PENDING) & EVENT_DONE
+        assert len(waits) <= 2, waits  # the second one if the last buffer before it was still on its way
+
+        # Nothing comes from a channel that is stopped, also if it has an event of an error that nobody has cleared
+        bench.dma.reset()
+        for channel in to_software, from_software:
+            channel.write(regs.ADDR_IRQ_ENABLE, EVENT_ERROR)  # as Ctrl+C at the very end of a wait can leave it
+            channel.stop()
+            assert channel.read(regs.ADDR_IRQ_PENDING) & EVENT_ERROR and channel.read(regs.ADDR_IRQ_ENABLE) == 0
+        waits.clear()
+        refused(DmaError, to_software.receive, timeout=None)
+        assert not waits
+
+        # It can still be on after Ctrl+C at the very end of a wait. Then the next call switches it off, also if it does not sleep.
+        to_software.start()
+        from_software.start()
+        for channel, call in (from_software, lambda: from_software.send(packet)), (to_software, to_software.receive):
+            channel.write(regs.ADDR_IRQ_ENABLE, EVENT_DONE)
+            call()
+            assert channel.read(regs.ADDR_IRQ_ENABLE) == 0
+        for channel in to_software, from_software:
+            channel.stop()
+
+        # While the DMA reads two buffers, and until the blocks have taken all of it, flush() sleeps too
+        long_packet = bench.packet(samples=230, memory_format=MemoryFormat.SC32)
+        to_software.start()
+        from_software.start()
+        waits.clear()
+        from_software.send(long_packet)
+        from_software.flush()
+        assert 1 <= len(waits) <= 5, waits
+        check(to_software.receive(), long_packet)
+
+        # The error from before the start is over, so it wakes nobody
+        waits.clear()
+        refused(TimeoutError, to_software.receive, timeout=20e-6)
+        assert len(waits) <= 2, waits  # the second one if software has seen the packet in memory before its event came
+
+        # The DMA has read a packet, which waits for its blocks. While flush() sleeps, another thread ends that with a reset, or is in the
+        # middle of stop_all(): then the channel stays active, because nobody takes the end of the packet. The sender hears of both.
+        to_software.stop()
+        sleep_and_count = bench.hardware.wait_interrupt
+        for other_thread in lambda _: bench.dma.reset(), lambda _: from_software.write(regs.ADDR_CONTROL, 0):
+            from_software.send(packet)
+            from_software.wait_for(lambda: from_software.head == from_software.next, 20e-6)
+            refused(TimeoutError, from_software.flush, timeout=5e-6)
+            bench.hardware.wait_interrupt = other_thread
+            refused(DmaError, from_software.flush)
+            bench.hardware.wait_interrupt = sleep_and_count
+            refused(DmaError, from_software.flush)
+            refused(DmaError, from_software.send, packet)
+            refused(DmaError, from_software.send_in_place, (from_software.buffers, 0, 16))
+            bench.dma.reset()
+            from_software.stop()
+            from_software.start()
+
+        # Somebody else stops all channels, which makes no interrupt. The wait looks again after a second at the latest.
+        from_software.stop()
+        to_software.start()
+
+        def stopped_meanwhile(seconds):
+            waits.append(seconds)
+            bench.dma.stop_all()
+        bench.hardware.wait_interrupt = stopped_meanwhile
+        for timeout in (600, None):
+            waits.clear()
+            refused(DmaError, to_software.receive, timeout=timeout)
+            assert waits == [1.0]
+            to_software.stop()
+            to_software.start()
+
+    await bridge(run)()
+
+
+async def meanwhile(dut):
+    """wait_for() overlooks nothing that happens between its looks at the ring and at the channel"""
+    bench = await Bench(dut).start()
+    read_register = bench.hardware.read_register
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=3, buffer_bytes=1024)
+        from_software = bench.dma.from_software(0, descriptors=3, buffer_bytes=1024)
+        packet = bench.packet(samples=50)
+
+        def arrive():
+            from_software.send(packet)
+            while to_software.head == to_software.next:
+                pass
+
+        # A packet arrives right behind the look at the ring. Its event ends the wait all the same.
+        to_software.start()
+        from_software.start()
+        looks = []
+
+        def look():
+            looks.append(to_software._done())
+            if len(looks) == 1:
+                arrive()
+            return looks[-1]
+        begin = bench.hardware.now()
+        to_software.wait_for(look, 100e-6)
+        assert bench.hardware.now() - begin < 50e-6, looks
+        check(to_software.receive(), packet)
+
+        # And then the channel stops, before the look at it. The packet comes first, and the error after that.
+        for stop in bench.dma.reset, bench.dma.stop_all:
+            def read_status(offset):
+                if offset == to_software.window + regs.ADDR_STATUS:
+                    bench.hardware.read_register = read_register
+                    arrive()
+                    stop()
+                return read_register(offset)
+            bench.hardware.read_register = read_status
+            check(to_software.receive(), packet)
+            refused(DmaError, to_software.receive)
+            for channel in to_software, from_software:
+                channel.stop()
+                channel.start()
+
+    await bridge(run)()
+
+
+async def start_again(dut):
+    """start() begins with a ring as new, whatever has stopped the channel. When it is refused it changes nothing."""
+    bench = await Bench(dut).start()
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=5, buffer_bytes=1024)
+        from_software = bench.dma.from_software(0, descriptors=4, buffer_bytes=1024)
+        channels = to_software, from_software
+
+        def exchange(count):
+            for packet in [bench.packet(samples=50) for _ in range(count)]:
+                from_software.send(packet, timeout=50e-6)
+                check(to_software.receive(timeout=50e-6), packet)
+
+        # Somebody else stops them, wherever they are in their rings
+        for count in range(1, 7):
+            for channel in channels:
+                channel.start()
+            exchange(count)
+            bench.dma.stop_all()
+
+        # stop() fails because nobody takes the packet. When somebody does, the channel stops after all.
+        for channel in channels:
+            channel.start()
+        exchange(2)
+        to_software.stop()
+        from_software.send(bench.packet(samples=50))
+        from_software.wait_for(lambda: from_software.head == from_software.next, 20e-6)
+        refused(TimeoutError, from_software.stop, timeout=5e-6)
+        refused(DmaError, from_software.start)
+        refused(DmaError, from_software.send, bench.packet(samples=50), timeout=50e-6)
+        to_software.start()
+        to_software.receive(timeout=50e-6)  # the packet, or what is left of it
+        while from_software.status & regs.STATUS_ACTIVE:
+            pass
+        from_software.start()
+        exchange(6)
+
+        # What has arrived is still there after a start() that is refused
+        packet = bench.packet(samples=50)
+        from_software.send(packet)
+        to_software.wait_for(to_software._done, 20e-6)
+        for channel in channels:
+            refused(DmaError, channel.start)
+        check(to_software.receive(timeout=50e-6), packet)
+        exchange(6)
+
+        # A packet without an end does not hide that the channel has stopped
+        header = PacketHeader(hops=[Hop(0)], memory_format=MemoryFormat.SC32).to_bytes(align=16)
+        from_software.send(header, end=False)
+        refused(RuntimeError, from_software.flush)
+        bench.dma.reset()
+        refused(DmaError, from_software.flush)
+
+    await bridge(run)()
+
+
+def interrupt(place: int, call, *args) -> int:
+    """Calls it, with a KeyboardInterrupt right before this instruction of the driver. Returns how many instructions there were."""
+    count = 0
+
+    def trace(frame, event, _):
+        nonlocal count
+        if frame.f_code.co_filename != sgdma_1_0.__file__:
+            return None
+        frame.f_trace_opcodes = True
+        if event == "opcode":
+            count += 1
+            if count == place:
+                raise KeyboardInterrupt
+        return trace
+
+    sys._getframe().f_trace_opcodes = True  # CPython 3.12 traces instructions only if a frame wants it before settrace()
+    sys.settrace(trace)
+    try:
+        call(*args)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.settrace(None)
+    return count
+
+
+async def ctrl_c(dut):
+    """Ctrl+C anywhere in the driver, in a program that goes on with its channels: no data gets mixed up, and nothing waits for ever
+
+    The next call goes on where the last one was, or raises an error. Then stop() and start() help.
+    """
+    bench = await Bench(dut).start()
+    rng = bench.rng
+
+    def run():
+        to_software = bench.dma.to_software(0, descriptors=12, buffer_bytes=256)
+        from_software = bench.dma.from_software(0, descriptors=12, buffer_bytes=256)
+        place = bench.hardware.allocate(1024, 256, device_writes=False)
+        sent = []  # and not received. A part of it can be lost.
+
+        def packet() -> bytes:
+            sent.append(bench.packet(samples=rng.randint(1, 100), memory_format=MemoryFormat.SC32))
+            return sent[-1]
+
+        def send_in_place():
+            place.sync_for_cpu(0, 1024)
+            data = packet()
+            place.write(0, data)
+            middle = len(data) // 32 * 16
+            from_software.send_in_place((place, 0, middle), (place, middle, len(data) - middle))
+
+        def restart(channel):
+            channel.stop()
+            assert channel.read(regs.ADDR_IRQ_ENABLE) == 0
+            channel.start()
+
+        calls = [lambda: from_software.send(packet()), send_in_place, from_software.flush, lambda: restart(from_software),
+                 to_software.receive, to_software.receive_part, lambda: restart(to_software)]
+        lengths = [0] * len(calls)
+        to_software.start()
+        from_software.start()
+        errors = 0
+        for number in range(16 * len(calls)):
+            for _ in range(2):
+                from_software.send(packet())
+            from_software.flush()
+            kind = number % len(calls)
+            lengths[kind] = max(lengths[kind], interrupt(rng.randint(0, lengths[kind]), calls[kind]))
+            assert lengths[kind] > 100
+            try:
+                from_software.send(packet(), timeout=50e-6)
+            except (DmaError, RuntimeError):
+                errors += 1
+                restart(from_software)
+                from_software.send(packet(), timeout=50e-6)
+            while sent:
+                try:
+                    received = to_software.receive(timeout=50e-6)
+                except (DmaError, RuntimeError):
+                    errors += 1
+                    restart(to_software)
+                    from_software.send(packet(), timeout=50e-6)
+                    continue
+                if not received.error:
+                    assert received.data in sent, f"{len(received.data)} bytes that nobody has sent like this, or that have come before"
+                    del sent[:sent.index(received.data) + 1]
+        dut._log.info(f"{errors} calls were refused after an interruption")
+        assert errors > 10
+
+        # While the buffers of a packet are joined it is not lost yet
+        restart(to_software)
+        from_software.send(packet())
+        with mock.patch.object(sgdma_1_0, "ReceivedPacket", side_effect=KeyboardInterrupt):
+            refused(KeyboardInterrupt, to_software.receive)
+        check(to_software.receive(timeout=50e-6), sent[-1])
+
+    await bridge(run)()
+
+
 parameterize_test(registers_answer, "registers")
+parameterize_test(short_timeouts, "one_packet_at_a_time")
 parameterize_test(random_packets, "random_packets_ddr", latency=70, stall=0.0, packets=60)
 parameterize_test(random_packets, "random_packets_slow_memory", latency=150, stall=0.6, packets=40)
 parameterize_test(random_packets, "random_packets_fast_memory", latency=0, stall=0.0, packets=60)
@@ -833,5 +1220,9 @@ parameterize_test(stop_to_software, "stop_and_discard", discard=True)
 parameterize_test(stop_to_software, "stop_with_short_max_wait", discard=False, stall=0.5, max_wait=20e-9)
 parameterize_test(stop_to_software, "discard_with_short_max_wait", discard=True, latency=300, max_wait=100e-9)
 parameterize_test(errors, "errors_and_recovery")
+parameterize_test(meanwhile, "between_two_looks")
+parameterize_test(start_again, "starts_again")
+parameterize_test(ctrl_c, "interrupted_calls")
 parameterize_test(dropped_packets, "drop_reasons")
 parameterize_test(interrupts, "interrupt_events")
+parameterize_test(sleeping_waits, "waits_sleep")
