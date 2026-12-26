@@ -117,8 +117,10 @@ class Files(unittest.TestCase):
         firmware.write_bytes(b"dsp-coproc.bit.bin\0")
         memory_info = Path(folder.name) / "meminfo"
         memory_info.write_text("MemTotal:        4015864 kB\nCmaTotal:         819200 kB\nCmaFree:          810112 kB\n")
-        for name, value in (("MEMORY_INFO", memory_info), ("SYSTEM", self.system), ("DEVICES", self.devices), ("Sgdma", self.sgdma), ("FIRMWARE_NAME", firmware),
-                            ("OVERLAYS", Path(folder.name) / "overlays"),
+        command_line = Path(folder.name) / "cmdline"
+        command_line.write_text(f"root=LABEL=writable rootwait clk_ignore_unused {kr260.UIO_PARAMETER} cma=800M\n")
+        for name, value in (("MEMORY_INFO", memory_info), ("COMMAND_LINE", command_line), ("SYSTEM", self.system), ("DEVICES", self.devices),
+                            ("Sgdma", self.sgdma), ("FIRMWARE_NAME", firmware), ("OVERLAYS", Path(folder.name) / "overlays"),
                             ("clocks_run", lambda: self.clock)):
             self.replace(kr260, name, value)
         self.replace(kr260.fcntl, "ioctl", lambda file, request, value: self.syncs.append((request, *struct.unpack("=Q", value))))
@@ -432,6 +434,21 @@ class LoadTest(Files):
                 kr260.unload()
                 self.assertFalse(kr260.is_loaded())
 
+    def test_no_kernel_parameter(self):
+        """Linux ignores the registers then, and says nothing. So this has to."""
+        kr260.COMMAND_LINE.write_text("root=LABEL=writable rootwait uio_pdrv_genirq.of_id=generic cma=800M\n")
+        for missing, named in (("uio1", True), (kr260.DATA, False)):
+            with self.subTest(missing):
+                self.missing = None
+                self.start_without()
+                self.missing = missing
+                with self.assertRaisesRegex(kr260.BoardError, r"See sudo dmesg") as error:
+                    kr260.load()
+                self.assertEqual("without uio_pdrv_genirq.of_id=generic-uio" in str(error.exception), named)
+        self.missing = None  # it is there all the same, for example because of a file in /etc/modprobe.d
+        self.start_without()
+        kr260.load()
+
     def test_no_memory_driver(self):
         """After an update of Linux. Ubuntu's application stays loaded then."""
         self.start_without()
@@ -457,6 +474,7 @@ class LoadTest(Files):
         overlay = (Path(__file__).parents[1] / "board" / "kr260" / "dsp-coproc.dtso").read_text()
         self.assertEqual(re.findall(r'(?:device|firmware|uio)-name = "([^"]+)"', overlay),
                          [f"{kr260.NAME}.bit.bin", kr260.NAME, kr260.RINGS, kr260.DATA])
+        self.assertIn(f'compatible = "{kr260.UIO_PARAMETER.partition("=")[2]}";', overlay)
         sizes = [int(size, 16) for size in re.findall(r"\bsize = <(0x[0-9a-fA-F]+)>", overlay)]
         self.assertEqual(len(sizes), 2)
         self.assertLessEqual(sum(sizes) + (8 << 20), kr260.CONTIGUOUS_MB << 20)  # and a bitstream of 6.6 MB

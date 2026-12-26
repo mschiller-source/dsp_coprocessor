@@ -41,6 +41,10 @@ OVERLAYS = Path("/sys/kernel/config/device-tree/overlays")
 VERSION_FILE = Path(__file__).resolve().parent.parent / "version.mem"  # of the bitstream that is installed
 MEMORY_INFO = Path("/proc/meminfo")
 CONTIGUOUS_MB = 270  # 4 and 256 for the devices of the overlay, and the bitstream, which stays there while it is loaded
+COMMAND_LINE = Path("/proc/cmdline")
+UIO_PARAMETER = "uio_pdrv_genirq.of_id=generic-uio"  # which devices this driver takes: those that the overlay calls generic-uio
+SET_PARAMETERS = (f'Put LINUX_KERNEL_CMDLINE="cma=800M {UIO_PARAMETER}" into /etc/default/flash-kernel, '
+                  "then sudo flash-kernel, and restart")  # Ubuntu 24.04 has both on this board without that
 
 # Of u-dma-buf: _IOW('U', 5 and 6, uint64_t), and which way the data goes
 SYNC_FOR_CPU, SYNC_FOR_DEVICE = 0x40085505, 0x40085506
@@ -286,14 +290,12 @@ def check_contiguous_memory() -> None:
     found = re.search(r"^CmaTotal: *(\d+) kB", MEMORY_INFO.read_text(), re.MULTILINE)
     megabytes = int(found[1]) >> 10 if found else 0
     if megabytes < CONTIGUOUS_MB:
-        raise BoardError(f"Linux has {megabytes} MB of contiguous memory, and the coprocessor needs {CONTIGUOUS_MB}. Put "
-                         'LINUX_KERNEL_CMDLINE="cma=800M" into /etc/default/flash-kernel, then sudo flash-kernel, and restart')
+        raise BoardError(f"Linux has {megabytes} MB of contiguous memory, and the coprocessor needs {CONTIGUOUS_MB}. {SET_PARAMETERS}")
 
 
 def load_drivers() -> None:
-    # This one ignores all devices that of_id does not name, and says nothing. Ubuntu names ours on the kernel command line.
-    # Here it is for a board that starts in another way.
-    subprocess.run(["modprobe", "uio_pdrv_genirq", "of_id=generic-uio"], check=True)
+    # The driver of the registers. If Linux has loaded it before, as Ubuntu does for any device, then this changes nothing.
+    subprocess.run(["modprobe", *UIO_PARAMETER.split(".")], check=True)
     try:
         subprocess.run(["modprobe", "u-dma-buf"], check=True)
     except subprocess.CalledProcessError:
@@ -304,6 +306,14 @@ def load_drivers() -> None:
 def missing_devices() -> list:
     memory = [name for name in (RINGS, DATA) if not (SYSTEM / "u-dma-buf" / name).exists()]
     return memory if find_uio() else [f"{NAME} (the registers)", *memory]
+
+
+def why_missing() -> str:
+    text = f"these devices do not appear: {', '.join(missing_devices())}. "
+    if find_uio() is None and UIO_PARAMETER not in COMMAND_LINE.read_text().split():
+        # Then the driver takes no device at all, and says nothing
+        text += f"Linux has started without {UIO_PARAMETER}, so it ignores the registers. {SET_PARAMETERS}. "
+    return text + "See sudo dmesg, and journalctl -u dfx-mgr"
 
 
 def our_overlays() -> list:
@@ -331,8 +341,7 @@ def load() -> None:
     wait_until(lambda: not FIRMWARE_NAME.exists(), 2, "another application is loaded, and nothing takes it away: restart the board")
     subprocess.run(["xmutil", "loadapp", NAME], check=False)  # its result says little, so look for what it should have done
     try:
-        wait_until(lambda: not missing_devices(), 10, lambda: f"these devices do not appear: {', '.join(missing_devices())}. "
-                   "See sudo dmesg, and journalctl -u dfx-mgr")
+        wait_until(lambda: not missing_devices(), 10, why_missing)
         wait_until(clocks_run, 2, NO_CLOCK)
     except BaseException:
         if is_loaded():
