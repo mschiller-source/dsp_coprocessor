@@ -268,6 +268,20 @@ both the bit-exact models:
 | GLONASS | 6 | 6 | 0.9 m | 4.4 m | 3.7 | 1.5 ns |
 | All | 41 | 41 | 0.2 m | 0.5 m | 0.8 | |
 
+The same place for 40 seconds, without a file, so all orbits, clocks and the numbers for the ionosphere come from the signals, and with an oscillator that
+is wrong by 2e-7. Here with the sums in floating point:
+
+| | Satellites: sent | Used | Error of the mean position | Largest error of one second | Error of the clock |
+| --- | --- | --- | --- | --- | --- |
+| GPS | 9 | 9 | 0.2 m | 1.3 m | -0.2 ns |
+| Galileo | 8 | 8 | 0.1 m | 2.3 m | -0.1 ns |
+| BeiDou B1I | 11 | 11 | 0.1 m | 0.6 m | -0.1 ns |
+| GLONASS | 6 | 6 | 0.6 m | 3.7 m | 0.0 ns |
+| All | 34 | 34 | 0.1 m | 0.6 m | |
+
+B1C was not looked for in this run, because the receiver did not have the orbits yet when its turn came. Now it comes last. With GPS, B1I and B1C
+alone all 7 satellites of B1C are used, 0.1 m off, with the orbits that B1I has sent.
+
 - **Each distance is right to better than 1 m,** but for one satellite of GLONASS with 1.5 m. Its chips are twice as long as those of GPS.
 - **The three bands fit together in time:** the clocks of all systems agree to 2 ns, although their filters are 2 to 6 microseconds long.
 - **Where power gets lost is known to 0.1 dB:**

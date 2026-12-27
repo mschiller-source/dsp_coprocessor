@@ -121,7 +121,7 @@ def _follow(tracker: bool, bandwidth: float, jobs: list, samples: Optional[Sourc
 
 class Receiver:
     """samples: one Source for all signals, or a dictionary with one for each Signal. These may have different rates and centres, but
-    have to begin at the same moment. The signals are looked for in this order, and the first one has to be enough for a position.
+    have to begin at the same moment. The first one is looked for first, and has to be enough for a position.
 
     orbits: from a file, or None for only those that the satellites send
     own_orbits: use those that the satellites send. If not, only the file counts, also for the ionosphere
@@ -159,7 +159,8 @@ class Receiver:
             problems = ", ".join(f"{s.name}: {s.problem or 'good'}" for s in self.satellites.values())
             where = " near the surface of the Earth" if fixes else ""
             raise ValueError(f"no position with {first.name}{where}. The satellites are: {problems or 'none found'}")
-        for signal in others:
+        # Those that do not send an orbit come last: they may need one that another signal of the same satellite has sent
+        for signal in sorted(others, key=lambda signal: signal.name not in DECODERS):
             self._find(signal)
         # All of them together show more, so what did not fit gets another chance
         before = self._misfits()

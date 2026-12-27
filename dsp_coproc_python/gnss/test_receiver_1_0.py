@@ -408,6 +408,14 @@ class WhereToLook(unittest.TestCase):
         self.assertAlmostEqual(receiver._arrival(1.0), 1501 + 1e-6, delta=1e-10)
         self.assertAlmostEqual(receiver._arrival(99.0), 1599 + 5e-5 - 98e-6, delta=1e-10)
 
+    def test_order(self):
+        """B1C sends no orbits that the receiver can read, so it comes behind B1I of the same satellites"""
+        receiver, asked = Receiver(dict.fromkeys((GPS_L1CA, BEIDOU_B1C, BEIDOU_B1I, GLONASS_L1OF), Samples(np.zeros(1000), 100.0))), []
+        with (mock.patch.object(receiver, "_find", side_effect=asked.append), mock.patch.object(receiver, "_fitting", return_value={5: None}),
+              mock.patch.object(receiver_1_0, "_on_earth", side_effect=dict)):
+            receiver.run()
+        self.assertEqual(asked, [GPS_L1CA, BEIDOU_B1I, GLONASS_L1OF, BEIDOU_B1C])
+
     def test_first_signal(self):
         receiver = prepared(oscillator=2e-6)
         receiver.alone = {}
