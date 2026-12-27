@@ -38,6 +38,8 @@ The complete design works in simulation, from memory to memory, and matches a Py
 - [Correlator](docs/requirements.md#9-the-correlator), with a reference of up to 4096 samples, and with the [detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) behind it
 - [Down converter](docs/requirements.md#10-the-down-converter), to any lower sample rate
 
+A [receiver for GPS, Galileo, BeiDou and GLONASS](docs/gnss_receiver.md) is in development. So far it is in Python only, for the first three of them.
+
 The [requirements](docs/requirements.md) have all details, including the format of the packets. Each block has a document of its own, see [Blocks](#blocks).
 
 ## Layout
@@ -52,6 +54,7 @@ licenses/          Licences of code taken from other projects
 docs/              requirements and design documents
 dsp_coproc_python/ Python package: testbench configurations (tb_*.py), cocotb tests (cocotb_*.py),
                    fixed point models, register map constants, code that can be run in either simulation or for hardware testing.
+                   gnss/: the GNSS receiver
 test_data/         recordings that tests use, with their sources and licences, in Git LFS
 board/             what a board needs apart from the bitstream: device tree overlay, install script
 scripts/           helper scripts: virtual environment, checks used by CI, Vivado builds

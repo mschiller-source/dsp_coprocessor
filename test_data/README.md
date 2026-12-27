@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
 # Test data
 
-Recordings of GPS L1 C/A signals, at 15.36 MSPS and centred on 1575.42 MHz. Each sample is I and Q, 16 bits each, signed, little endian.
+Recordings of the L1 band with GPS, Galileo and BeiDou, at 15.36 MSPS and centred on 1575.42 MHz. Each sample is I and Q, 16 bits each, signed, little endian.
 
 | File | Length | Size | |
 | --- | --- | --- | --- |
@@ -37,3 +37,9 @@ PRN 3 is not there:
 | PRN 25 | +1653 Hz | 16 dB |
 | PRN 22 | +2555 Hz | 14 dB |
 | PRN 2 | +1708 Hz | 9 dB, too weak for one code period |
+
+## gnss_measured.json
+
+What the [GNSS receiver](../docs/gnss_receiver.md) measured in the long recording: when each satellite sent what arrived 10 seconds after
+the start, and some of their messages as received. Its unit tests use it. The orbits in it are from the file of all broadcast
+messages of that day, by the [International GNSS Service](https://igs.org).

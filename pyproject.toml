@@ -14,4 +14,4 @@ license = "BSD-2-Clause AND BSD-3-Clause"  # the second one for what comes from 
 license-files = ["LICENSE", "licenses/*.txt"]
 
 [tool.setuptools]
-packages = ["dsp_coproc_python", "dsp_coproc_python.registers"]
+packages = ["dsp_coproc_python", "dsp_coproc_python.registers", "dsp_coproc_python.gnss"]
