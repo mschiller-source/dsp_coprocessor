@@ -38,7 +38,7 @@ The complete design works in simulation, from memory to memory, and matches a Py
 - [Correlator](docs/requirements.md#9-the-correlator), with a reference of up to 4096 samples, and with the [detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) behind it
 - [Down converter](docs/requirements.md#10-the-down-converter), to any lower sample rate
 
-A [receiver for GPS, Galileo, BeiDou and GLONASS](docs/gnss_receiver.md) is in development. So far it is in Python only, for the first three of them.
+A [receiver for GPS, Galileo, BeiDou and GLONASS](docs/gnss_receiver.md) is in development. So far it is in Python only: from a recording to the position, with all four of them, and with the orbits from the signal.
 
 The [requirements](docs/requirements.md) have all details, including the format of the packets. Each block has a document of its own, see [Blocks](#blocks).
 

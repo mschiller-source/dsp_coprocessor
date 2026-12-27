@@ -17,6 +17,7 @@ import gzip
 import hashlib
 import re
 import sys
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -24,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dsp_coproc_python.gnss.codes_1_0 import GALILEO_FILE, data_folder  # noqa: E402
-from dsp_coproc_python.gnss.orbits_1_0 import orbit_file  # noqa: E402
+from dsp_coproc_python.gnss.orbits_1_0 import orbit_file, orbit_files  # noqa: E402
 
 ICD = "https://www.gsc-europa.eu/sites/default/files/sites/all/files/Galileo_OS_SIS_ICD_v2.2.pdf"
 CODES_SHA256 = "cfff21004ada763a31377a6eb753c56a533a632343d56e26ee44ecb0f1d6685c"
@@ -48,6 +49,19 @@ def codes_from_pdf(pdf: bytes) -> str:
             continue  # not compressed in this way, so none of the attachments
         lines.update(re.findall(rb"^E1[BC]\D*\d+;[0-9A-F]{1023}(?=\s|$)", content, re.MULTILINE))
     return "".join(line.decode() + "\n" for line in sorted(lines))
+
+
+def download_orbits(day: datetime.date) -> tuple:
+    """(path to store it at, content), of the first of its names that the archive has"""
+    files = orbit_files(day)
+    for file in files:
+        try:
+            return file, download(ORBITS.format(day, file.name))
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+            print("not there")
+    sys.exit(f"The archive has no orbits of {day} as " + " or ".join(file.name for file in files))
 
 
 def store(path: Path, content: bytes):
@@ -74,7 +88,8 @@ def main():
     if arguments.orbits:
         orbits = orbit_file(arguments.orbits)
         if not orbits.exists():
-            store(orbits, gzip.decompress(download(ORBITS.format(arguments.orbits, orbits.name))))
+            orbits, content = download_orbits(arguments.orbits)
+            store(orbits, gzip.decompress(content))
         print(orbits)
 
 

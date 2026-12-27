@@ -6,7 +6,7 @@ Recordings of the L1 band with GPS, Galileo and BeiDou, at 15.36 MSPS and centre
 | File | Length | Size | |
 | --- | --- | --- | --- |
 | `GPS-L1-2022-03-27_15M36_1s.sc16` | 1 second, 15,360,000 samples | 61 MB | The tests of the complete design use it |
-| `GPS-L1-2022-03-27_15M36.sc16` | 15 seconds, 230,400,000 samples | 922 MB | The other file is its first second. No test uses this one |
+| `GPS-L1-2022-03-27_15M36.sc16` | 15 seconds, 230,400,000 samples | 922 MB | The other file is its first second. Only `test_recording` of the [GNSS receiver](../docs/gnss_receiver.md) uses this one. Without it, as in CI, that test is skipped |
 
 They are in Git LFS: run `git lfs pull` if the first file has only a few lines of text. The long one is not part of that,
 because of its size. This gets it:

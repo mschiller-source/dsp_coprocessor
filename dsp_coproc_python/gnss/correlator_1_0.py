@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from dsp_coproc_python.gnss.samples_1_0 import Samples
+from dsp_coproc_python.gnss.samples_1_0 import Source
 
 
 class Settings(NamedTuple):
@@ -20,13 +20,13 @@ class Settings(NamedTuple):
     carrier: float         # Hz, next to the centre of the samples
 
 
-def correlate(samples: Samples, replicas: np.ndarray, taps: tuple, settings: Settings) -> np.ndarray:
+def correlate(samples: Source, replicas: np.ndarray, taps: tuple, settings: Settings) -> np.ndarray:
     """The mean of the samples times each replica, one value for each tap
 
     replicas: from Signal.replicas(), two values for each chip
     """
     n = np.arange(settings.count)
-    x = samples.values[settings.first:settings.first + settings.count]
+    x = samples.read(settings.first, settings.count)
     turns = settings.carrier_phase + settings.carrier / samples.rate * n
     x = x * np.exp(-2j * np.pi * turns).astype(np.complex64)
     chips = settings.code_phase + settings.code_rate / samples.rate * n

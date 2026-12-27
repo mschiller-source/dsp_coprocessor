@@ -5,6 +5,8 @@
     GPS L1 C/A    gps_1_0.ca_code      IS-GPS-200, table 3-Ia
     Galileo E1    galileo_e1           tables of the Galileo OS SIS ICD, annex C. Not part of this repository, see below
     BeiDou B1C    beidou_b1c           BDS-SIS-ICD-B1C-1.0, chapter 5: Weil codes, made here from two numbers each
+    BeiDou B1I    beidou_b1i           BDS-SIS-ICD-B1I-3.0, chapter 4: two shift registers
+    GLONASS L1OF  glonass_l1of         GLONASS ICD L1, L2, edition 5.1, 3.3.2.1: one shift register, for all satellites
 
 The codes of Galileo have no formula, and the terms of the document that has them do not go with the licence of this
 repository. So scripts/fetch_gnss_data.py gets them from that document, for whoever runs it, into the folder data_folder().
@@ -50,6 +52,15 @@ B1C_SECONDARY = (
     (513, 1382), (687, 1514), (422, 1), (303, 1583), (324, 1806), (495, 1664), (725, 1338), (780, 1111), (367, 1706),
     (882, 1543), (631, 1813), (37, 228), (647, 2871), (1043, 2884), (24, 1823), (120, 75), (134, 11), (136, 63), (158, 1937),
     (214, 22), (335, 1768), (340, 1526), (661, 1402), (889, 1445), (929, 1680), (1002, 1290), (1149, 1245),
+)
+B1I_CHIPS = 2046
+# Which stages of the second register are added for PRN 1 to 63: table 4-1
+B1I_STAGES = (
+    (1, 3), (1, 4), (1, 5), (1, 6), (1, 8), (1, 9), (1, 10), (1, 11), (2, 7), (3, 4), (3, 5), (3, 6), (3, 8), (3, 9), (3, 10), (3, 11),
+    (4, 5), (4, 6), (4, 8), (4, 9), (4, 10), (4, 11), (5, 6), (5, 8), (5, 9), (5, 10), (5, 11), (6, 8), (6, 9), (6, 10), (6, 11), (8, 9),
+    (8, 10), (8, 11), (9, 10), (9, 11), (10, 11), (1, 2, 7), (1, 3, 4), (1, 3, 6), (1, 3, 8), (1, 3, 10), (1, 3, 11), (1, 4, 5),
+    (1, 4, 9), (1, 5, 6), (1, 5, 8), (1, 5, 10), (1, 5, 11), (1, 6, 9), (1, 8, 9), (1, 9, 10), (1, 9, 11), (2, 3, 7), (2, 5, 7),
+    (2, 7, 9), (3, 4, 5), (3, 4, 9), (3, 5, 6), (3, 5, 8), (3, 5, 10), (3, 5, 11), (3, 6, 9),
 )
 
 
@@ -102,3 +113,23 @@ def galileo_e1(channel: str, prn: int) -> np.ndarray:
 
 def galileo_e1_secondary(_prn: int) -> np.ndarray:
     return np.array([int(chip) for chip in GALILEO_SECONDARY], np.uint8)
+
+
+def beidou_b1i(prn: int) -> np.ndarray:
+    """2046 chips, the first one sent at the start of a millisecond. The 20 chips of the second code, NH, are not in it: they are for
+    the decoder in d1_1_0"""
+    first, second, chips = [0, 1] * 5 + [0], [0, 1] * 5 + [0], []  # stage 1 is on the left
+    for _ in range(B1I_CHIPS):
+        chips.append((first[10] + sum(second[stage - 1] for stage in B1I_STAGES[prn - 1])) % 2)
+        first = [sum(first[tap - 1] for tap in (1, 7, 8, 9, 10, 11)) % 2, *first[:-1]]
+        second = [sum(second[tap - 1] for tap in (1, 2, 3, 4, 5, 8, 9, 11)) % 2, *second[:-1]]
+    return np.array(chips, np.uint8)
+
+
+def glonass_l1of(_prn: int = 0) -> np.ndarray:
+    """511 chips, the same for all satellites: 1 + x^5 + x^9, out of stage 7"""
+    stages, chips = [1] * 9, []
+    for _ in range(511):
+        chips.append(stages[6])
+        stages = [stages[4] ^ stages[8], *stages[:-1]]
+    return np.array(chips, np.uint8)
