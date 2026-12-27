@@ -19,7 +19,7 @@ from dsp_coproc_python import (tb_axi_sgdma_two_clocks_1_0, tb_axi_to_axil_1_0, 
                                tb_fifo_async_1_0, tb_fifo_sync_1_0, tb_kr260_1_0,
                                tb_pkt_cfar_1_0, tb_pkt_coeff_memory_1_0, tb_pkt_complex_mult_1_0, tb_pkt_fft_1_0,
                                tb_pkt_fir_1_0, tb_pkt_nco_1_0, tb_pkt_resampler_1_0, tb_pkt_settings_1_0,
-                               tb_shift_round_1_0)
+                               tb_pkt_tracker_1_0, tb_shift_round_1_0)
 from dsp_coproc_python.compile_dsp_coproc import add_sources  # noqa: E402
 from dsp_coproc_python.plot_results_1_0 import draw_results  # noqa: E402
 from dsp_coproc_python.questa_1_0 import end_stuck_questa  # noqa: E402
@@ -72,6 +72,7 @@ add_tb("ip/pkt_nco/testbench/*.vhd")
 add_tb("ip/pkt_fir/testbench/*.vhd")
 add_tb("ip/pkt_cfar/testbench/*.vhd")
 add_tb("ip/pkt_resampler/testbench/*.vhd")
+add_tb("ip/pkt_tracker/testbench/*.vhd")
 add_cocotb("cocotb_pkg_dsp_coproc_1_0")
 add_cocotb("cocotb_axis_skidbuffer_1_0")
 add_cocotb("cocotb_fifo_sync_1_0")
@@ -113,6 +114,8 @@ add_cocotb("cocotb_pkt_cfar_1_0")
 tb_pkt_cfar_1_0.setup(lib)
 add_cocotb("cocotb_pkt_resampler_1_0")
 tb_pkt_resampler_1_0.setup(lib)
+add_cocotb("cocotb_pkt_tracker_1_0")
+tb_pkt_tracker_1_0.setup(lib)
 add_cocotb("cocotb_dsp_coproc_1_0")
 tb_dsp_coproc_1_0.setup(lib)
 add_cocotb("cocotb_kr260_1_0")

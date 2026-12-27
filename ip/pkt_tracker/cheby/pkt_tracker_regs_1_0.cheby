@@ -1,0 +1,66 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+#
+# After changing this file run scripts/generate_registers.py
+memory-map:
+  name: pkt_tracker_regs_1_0
+  bus: axi4-lite-32
+  description: Registers to load the codes of the tracking block
+  comment: |
+    Write the address of the first word, then data_low and data_high for each one. The address moves on by itself.
+    A word has 64 chips, the first one in bit 0 of data_low.
+  x-hdl:
+    busgroup: False
+  children:
+  - reg:
+      name: info
+      description: Size of the block
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: channels
+          description: Satellites in a packet
+          range: 7-0
+      - field:
+          name: correlators
+          description: Of each satellite
+          range: 15-8
+      - field:
+          name: words_log2
+          description: The code memory has 2**words_log2 words
+          range: 23-16
+  - reg:
+      name: address
+      description: Of the word that is written next
+      width: 32
+      access: rw
+      x-hdl:
+        type: wire
+        write-strobe: True
+      children:
+      - field:
+          name: index
+          range: 23-0
+  - reg:
+      name: data_low
+      description: Chips 0 to 31 of the word. Kept until data_high is written
+      width: 32
+      access: rw
+  - reg:
+      name: data_high
+      description: Chips 32 to 63. Writes the word and moves the address on
+      width: 32
+      access: wo
+      x-hdl:
+        type: wire
+        write-strobe: True
+  - reg:
+      name: refused
+      description: Words that were not written since reset, modulo 2**16, because their address is outside of the memory
+      width: 32
+      access: ro
+      children:
+      - field:
+          name: count
+          range: 15-0

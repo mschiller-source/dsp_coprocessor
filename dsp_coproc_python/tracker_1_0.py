@@ -20,8 +20,9 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 
-from dsp_coproc_python.blocks_1_0 import TRACKER, TURN, exact
+from dsp_coproc_python.blocks_1_0 import TRACKER, TURN, RegisterWindow, exact
 from dsp_coproc_python.packet_1_0 import Gain, Hop, get_bits, put_bits
+from dsp_coproc_python.registers import pkt_tracker_regs_1_0 as regs
 
 CHANNELS = 4             # satellites in a packet
 CORRELATORS = 8          # of each of them
@@ -127,7 +128,7 @@ class TrackerChannel:
     record_chips: int   # in each record behind it, FEWEST_CHIPS to 65535
     base_a: int         # word in the code memory
     base_b: int
-    correlators: tuple
+    correlators: tuple  # up to 8. The block fills up with Correlator(), and those sums come back too
     carrier_growth: int = 0
 
     @classmethod
@@ -232,6 +233,32 @@ def code_words(chips) -> np.ndarray:
     if not np.isin(chips, (0, 1)).all():
         raise ValueError("the chips of a code are 0 and 1")
     return np.packbits(np.pad(chips.astype(np.uint8), (0, -len(chips) % WORD_CHIPS)), bitorder="little").view("<u8").astype(np.uint64)
+
+
+class CodeMemory(RegisterWindow):
+    """Loads the codes into the block, which reads them while it works. Nothing stops software from changing one that is in use"""
+
+    def __init__(self, hardware, window: int):
+        super().__init__(hardware, window)
+        info = self.read(regs.ADDR_INFO)
+        self.channels = (info & regs.INFO_CHANNELS) >> regs.INFO_CHANNELS_OFFSET
+        self.size = 1 << ((info & regs.INFO_WORDS_LOG2) >> regs.INFO_WORDS_LOG2_OFFSET)  # words
+        if (count := (info & regs.INFO_CORRELATORS) >> regs.INFO_CORRELATORS_OFFSET) != CORRELATORS:
+            raise RuntimeError(f"the tracking block has {count} correlators for each satellite, not {CORRELATORS}")
+
+    @property
+    def refused(self) -> int:
+        """Words that were outside of the memory, modulo 65536"""
+        return self.read(regs.ADDR_REFUSED)
+
+    def load(self, start: int, words) -> None:
+        """Words from code_words(), from this place on"""
+        if start < 0 or start + len(words) > self.size:
+            raise ValueError(f"the code memory has {self.size} words")
+        self.write(regs.ADDR_ADDRESS, start)
+        for word in words:
+            self.write(regs.ADDR_DATA_LOW, int(word) & 0xFFFFFFFF)
+            self.write(regs.ADDR_DATA_HIGH, int(word) >> 32)  # writes both, and goes on to the next address
 
 
 def read_records(data: bytes, channels: int = CHANNELS) -> list:

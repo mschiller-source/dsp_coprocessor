@@ -1,12 +1,10 @@
 <!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
 # pkt_tracker
 
-**There is no VHDL of this block yet.** This document says what it gets and what it sends back. The bit-exact model follows it, and the
-[receiver in Python](../../../docs/gnss_receiver.md) already works with that model.
-
 Processing block that follows up to 4 navigation satellites at once in one stream of samples. For each of them it takes the carrier off the
 samples, multiplies them with 8 replicas of the satellite's code, and adds them up. Only these sums go back to software, which has
-the loops and makes the settings of the next packet from them.
+the loops and makes the settings of the next packet from them. The [receiver in Python](../../../docs/gnss_receiver.md) does that, with the
+bit-exact model of this block.
 
 - Each satellite has a carrier, a code phase and a code rate of its own, and up to two codes of the same length, such as data and pilot.
 - The codes come from a memory that software loads: up to 16,383 chips, so the block does not know any system.
@@ -27,9 +25,10 @@ flowchart LR
     window --> replica["8 replicas"]
     mix --> sums["8 sums<br/>48+48 bits"]
     replica --> sums
+    sums --> wait["FIFO<br/>4 records"]
   end
   mem --> window
-  sums --> words["Records<br/>shift_round"] -- "64 bits" --> shell
+  wait --> words["Records<br/>shift_round"] -- "64 bits" --> shell
   shell --> out(["o_out"])
 ```
 
@@ -68,7 +67,7 @@ which one has weights of 0, separates two signals that take turns from chip to c
 
 ## Settings
 
-42 words. `tracker_hop` in `tracker_1_0.py` makes them, and refuses values that the block cannot work with.
+42 words: 10, and 8 more for each satellite that `g_channels` has room for. `tracker_hop` in `tracker_1_0.py` makes them, and refuses values that the block cannot work with.
 
 | Word | Bits | Field |
 | --- | --- | --- |
@@ -106,7 +105,8 @@ The 8 words of a channel. Those of one without a satellite are 0:
 | 6 | 15:0, 31:16, ... | Correlators 0 to 3 |
 | 7 | 15:0, 31:16, ... | Correlators 4 to 7 |
 
-A correlator has 16 bits:
+A correlator has 16 bits. All 8 always work: one that is not needed can have 0, then it is one without delay on code A with shape 0, and its
+sums count for "saturated" as well.
 
 | Bits | Field |
 | --- | --- |
@@ -122,7 +122,7 @@ All bits that are not in these tables are 0.
 | --- | --- |
 | The last word of a code has at least 48 chips | The next word has to come from the memory until they are over. The codes of all systems have 54 to 63 there |
 | The length of a code is a multiple of that of the pattern | The pattern goes on over the end of the code |
-| A record has at least 64 chips | The one before has to be sent until then |
+| A record has at least 64 chips | Up to 40 samples are on their way when the block stops the input because records wait. Only one record may end with them |
 | A record has at most 2^20 samples | Or the sums could be too large for 48 bits. With 15.36 MSPS that is 68 ms |
 
 **Which `sum_shift`:** `Tracker.shift_for(samples)` gives the smallest one with which a record of so many samples always fits into 32 bits. It is
@@ -150,28 +150,79 @@ The header as it came in, then records of 72 bytes. They go to memory as they ar
   turns the second one by the difference of the two carrier phases, and adds them: `Part.joined` in `gnss/packets_1_0.py`.
 - The rest can be empty, with sums of 0. Then a record has ended with the last sample.
 
-A packet with other settings than 42 words, without a satellite, or with a `sum_shift` over 16, is refused as in all blocks: the header, and
+A packet with another number of settings, without a satellite, with one that the block does not have, or with a `sum_shift` over 16, is refused as in all blocks: the header, and
 then one empty word with the error flag.
 
 ## Loading the codes
 
 A word has 64 chips, the first one in bit 0, as zeros and ones. Each code starts with a new word, and what is behind its end does not matter.
-`code_words` makes the words. The registers for loading them come with the VHDL.
+`code_words` makes the words, and `CodeMemory.load` in `tracker_1_0.py` writes them through the [registers](pkt_tracker_regs_1_0.md):
 
-All codes of all satellites need 40,000 words, and those of the satellites in view 10,000: that is 3 UltraRAMs.
+1. Write `address`: the number of the first word.
+2. For each word write `data_low`, then `data_high`. The second one stores both and moves the address on.
+3. Words outside of the memory are not written, but counted in `refused`.
+
+With 16,384 words, 4 UltraRAMs, there is room for the codes of 128 satellites of Galileo with data and pilot, or of 51 of GPS L1C. All codes of all
+satellites of the four systems together need 40,000 words.
+
+## Timing
+
+- **Start of a packet:** the block first loads the weights into the tables of the correlators, and gets the first two words of each code. The
+  samples wait for that, 88 clocks. From the last sample of a packet to the first one of the next it is 292 clocks with 4 satellites: the
+  records of the rest have to go out, and the next header has to come in. That is 1% of a packet of 5 ms at 5.12 MSPS.
+- **Code memory:** each code of each satellite has a turn every 8 clocks, 2 for each satellite. A new word is there some 20 clocks after the
+  last one was used up, and is needed 48 clocks after it or later.
+- **Records:** correlator k is k clocks behind the first one, so the 8 sums of a record come one after the other, over one path. Sending a record
+  takes 26 clocks: 9 to get the sums, 7 to round them, and 9 words.
+- **Waiting:** as soon as two records of a satellite wait, no more samples go in until one of them is sent. With records of 1 ms that does
+  not happen: they have more than 1,000 samples, and those of 4 satellites are sent in 104 clocks.
+
+## Generics
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `g_block_id` | `natural range 0 to 255` |  | Number of the block in the packet header |
+| `g_channels` | `positive range 1 to 4` | `4` | Satellites in a packet |
+| `g_code_words_log2` | `positive range 9 to 16` | `14` | The code memory has 2\*\*g_code_words_log2 words of 64 chips |
+| `g_ram_style` | `string` | `"ultra"` | Kind of RAM for it |
 
 ## Inputs and outputs
 
-One input and one output, and registers for the code memory, as [pkt_coeff_memory](../../pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) has
-them. The table comes with the VHDL.
+| Name | Direction | Type | Description |
+| --- | --- | --- | --- |
+| `i_clk` | in | `std_logic` | Clock |
+| `i_reset` | in | `std_logic` | Synchronous reset, active high, of the packets. Does not clear the codes |
+| `i_reset_axil` | in | `std_logic` | The same for the registers. Only together with `i_reset`, which can also come alone |
+| `i_axil` | in | `t_axil_to_slave` | Registers, AXI4-Lite: from the master |
+| `o_axil` | out | `t_axil_from_slave` | Registers: to the master |
+| `i_in` | in | `t_stream` | Input stream |
+| `o_in_ready` | out | `std_logic` | Its ready |
+| `o_out` | out | `t_stream` | The header, then the records |
+| `i_out_ready` | in | `std_logic` | Its ready |
 
 ## Known issues
 
-- Nothing of it is in VHDL. Only a trial of its critical part exists: code phase, window, replicas and sums of one channel. It gives the
-  same sums as the model in all 1,073 records of a random test. If 4 channels meet 450 MHz is not known.
+- **It is not in [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md) yet**, so software cannot use it.
+- **Nothing protects a code that is in use.** If software writes over it the sums are wrong until the packet ends. Load the codes of a new
+  satellite into a place that no waiting packet uses.
+- The codes cannot be read back. They are 0 after the FPGA is configured, and stay through a reset.
 - Both codes of a satellite have the same length. A satellite of GPS with C/A and both parts of L1C needs two channels.
 
+## Size
+
+Synthesized, placed and routed alone with `python scripts/build_ooc.py pkt_tracker_1_0 -g g_block_id=17`, at 450 MHz:
+
+| Satellites | LUTs | Registers | DSPs | Block RAM | UltraRAM | Slack |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2,617 | 4,816 | 23 | 0.5 | 4 | 0.097 ns |
+| 4 | 6,773 (5.8 %) | 11,519 (4.9 %) | 92 (7.4 %) | 2 (1.4 %) | 4 (6.2 %) | 0.047 ns |
+
+Of the 23 DSPs of a satellite 16 are for the sums, 4 for turning the samples back, and 3 for the sine and cosine.
+
 ## Test
+
+`python run.py "*pkt_tracker*"` compares it with the Python model, bit for bit: with random settings and packets one behind the other, with those
+of a receiver for each system, while the output stops, and with settings that it has to refuse. Both with 1 and with 4 satellites.
 
 `python -m unittest dsp_coproc_python.test_tracker_1_0` compares the model with a second one that goes from sample to sample with
 the counters of the hardware, and the shapes with the formulas of the interface documents.

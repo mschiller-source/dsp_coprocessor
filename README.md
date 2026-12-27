@@ -207,6 +207,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 24 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |
+| [pkt_tracker](ip/pkt_tracker/docs/pkt_tracker_1_0.md) | Processing block: correlators that follow up to 4 navigation satellites, for the [GNSS receiver](docs/gnss_receiver.md). Not in the coprocessor yet. [Registers](ip/pkt_tracker/docs/pkt_tracker_regs_1_0.md) | 18 |
 | [shift_round](ip/shift_round/docs/shift_round_1_0.md) | Shifts, rounds to even and saturates | 9 |
 | [sync_bits](ip/sync_bits/docs/sync_bits_1_0.md) | Takes single bits from one clock to another one, and resets two clocks together | 2, and in `fifo_async` |
 

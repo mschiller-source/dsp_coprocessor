@@ -14,7 +14,8 @@ from dsp_coproc_python.detections_1_0 import KIND_DETECTION, KIND_SHIFT, KIND_TR
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain, MemoryFormat
 from dsp_coproc_python.resampler_coefficients_1_0 import FARROW, HALF_BAND
 from dsp_coproc_python.samples_1_0 import pack, unpack
-from dsp_coproc_python.tracker_1_0 import FLAG_SATURATED, KIND_RECORD, KIND_REST, Pattern, Shape, Tracker
+from dsp_coproc_python.tracker_1_0 import (CORRELATORS, FLAG_SATURATED, KIND_RECORD, KIND_REST, Correlator, Pattern, Shape,
+                                           Tracker)
 from dsp_coproc_python.tracker_1_0 import RECORD as TRACKER_RECORD
 
 DATA_WIDTH = 27         # inside the blocks
@@ -221,6 +222,21 @@ def fft(samples: Stream, settings: Fft, gain: Gain) -> Stream:
     return _gain_out(Stream(i, q, saturated), DATA_WIDTH, 0, gain)
 
 
+def _filtered(part: np.ndarray, taps: np.ndarray, decimation: int) -> np.ndarray:
+    """np.convolve(part, taps)[:len(part)][decimation - 1::decimation], without the work for the results in between"""
+    count = len(part) // decimation
+    if count == 0:
+        return np.zeros(0, np.int64)
+    # numpy is much faster with real numbers, and they are exact as long as no sum needs more than 53 bits
+    exact = int(np.abs(taps).sum()) << (FIR_DATA_WIDTH - 1) < 1 << 53
+    kind = np.float64 if exact else np.int64
+    rows, taps = part[:count * decimation].reshape(count, decimation).astype(kind), taps.astype(kind)
+    result = np.zeros(count, kind)
+    for n in range(min(decimation, len(taps))):
+        result += np.convolve(rows[:, decimation - 1 - n], taps[n::decimation])[:count]
+    return result.astype(np.int64)
+
+
 def fir(samples: Stream, half, decimation: int, shift: int, gain_i: Gain, gain_q: Gain) -> Stream:
     """The output of pkt_fir. half is the first half of the coefficients, the second one is its mirror image.
 
@@ -236,7 +252,7 @@ def fir(samples: Stream, half, decimation: int, shift: int, gain_i: Gain, gain_q
     parts, saturated = [], samples.saturated
     for part, gain in ((samples.i, gain_i), (samples.q, gain_q)):
         part, saturated_in = shift_round(part, 32 - FIR_DATA_WIDTH + gain.in_shift, FIR_DATA_WIDTH)
-        part = np.convolve(part, taps)[:len(part)][decimation - 1::decimation][first:]
+        part = _filtered(part, taps, decimation)[first:]
         part, saturated_sum = shift_round(part, COEFFICIENT_WIDTH - 1 + shift, DATA_WIDTH)
         part, saturated_out = _scale_out(part, DATA_WIDTH, 1, gain)
         parts.append(part)
@@ -435,7 +451,8 @@ def tracker_records(samples: Stream, settings: Tracker, code_memory, gain: Gain)
         records["end"], records["channel"], records["kind"] = ends, number, KIND_RECORD
         records["kind"][-1] = KIND_REST
         done = {}
-        for place, correlator in enumerate(channel.correlators):
+        # Those that software does not give have the setting 0, and the block works with that too
+        for place, correlator in enumerate((*channel.correlators, *(Correlator(),) * (CORRELATORS - len(channel.correlators)))):
             if correlator not in done:
                 table = _shape_table(codes[correlator.code], settings.shapes[correlator.shape], settings.pattern)
                 replica = table[start + ((fraction - (correlator.late << 11)) * 12 >> 20)]

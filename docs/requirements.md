@@ -290,7 +290,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
 | [pkt_resampler](../ip/pkt_resampler/docs/pkt_resampler_1_0.md) | down converter | Arbitrary resampler, D31. The header has the ratio, to 2^-56, and the position of the first result. Its error is -85 dB up to 1/3 of the input rate, and -77 dB up to 0.4 |
 | [pkt_cfar](../ip/pkt_cfar/docs/pkt_cfar_1_0.md) | detector | CFAR detector, D29. Detections go as a packet to a DMA channel |
-| [pkt_tracker](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) | [GNSS receiver](gnss_receiver.md) | Correlators for 4 satellites, D34. **Only the format and a bit-exact model so far, no VHDL** |
+| [pkt_tracker](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) | [GNSS receiver](gnss_receiver.md) | Correlators for 4 satellites, D34, and a memory for the codes of 128. **Not in the complete design yet** |
 
 All of them come together in [dsp_coproc](../ip/dsp_coproc/docs/dsp_coproc_1_0.md). The numbers that packet headers use for the blocks, and the
 registers, stay where they are when a DMA channel or a block is added:
