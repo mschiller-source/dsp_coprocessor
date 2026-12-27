@@ -25,7 +25,7 @@ from dsp_coproc_python.packet_1_0 import Gain, Hop, MemoryFormat
 from dsp_coproc_python.tracker_1_0 import (BOC_1_1, CHANNELS, FULL, NO_SUBCARRIER, OFFSET_STEPS, ONE_CHIP, KIND_RECORD, Correlator, Tracker,
                                            TrackerChannel, code_words, read_records, tracker_hop)
 
-PACKET = 0.005  # seconds. Shorter ones follow an oscillator that wanders better, and are more work for software. See docs/gnss_receiver.md
+PACKET = 0.005  # seconds. Longer ones are less work for software, and as good up to 40 ms at least. See docs/gnss_receiver.md
 LATE = 2        # packets that have their settings already when the sums of one come back: one in the block, and one that waits for it
 LEVEL = 2048    # of the samples in 16 bits, as the root of their mean power. So 16 times as much still fits
 UNITY = 4 * (2 ** 17 - 1) / 2 ** 18 * FULL  # what the block makes of a sample of 16 bits with the value 1

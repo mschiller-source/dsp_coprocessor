@@ -73,16 +73,21 @@ class Packets(unittest.TestCase):
             self.same(track, follow(samples, GPS_L1CA, prn, found), 0.004, 0.02)
 
     def test_wandering_oscillator(self):
-        """About as bad as that of LINKS: packets of the usual length are short enough for it, and those of 20 ms are not"""
+        """About as bad as that of LINKS. Because the sums are turned to what the loops know by the time that they come, it does not matter how
+        long the packets are. As they are sent, those of 10 ms would have a lock of 0.85, and those of 40 ms one of 0"""
         rate = 2.048e6
         samples, _ = make(GPS_L1CA, 7, 3.0, -2345.0, 700.3, cn0=60, rate=rate)
         time = np.arange(len(samples)) / rate
         turns = 10 / (2 * np.pi) * np.sin(2 * np.pi * time)  # the frequency goes up and down by 10 Hz, once a second
         samples = Samples(samples.values * np.exp(2j * np.pi * turns), rate)
         job = GPS_L1CA, 7, Found(99.0, 700.4, -2345.0 + 10)
-        locks = [follow_all(samples, [job], 40.0, seconds)[0].locks.min() for seconds in (packets_1_0.PACKET, 0.02)]
-        self.assertGreater(locks[0], 0.9)
-        self.assertLess(locks[1], 0.6)
+        expected = follow(samples, *job, bandwidth=40.0)
+        for seconds in (0.002, 0.01, 0.04):
+            with self.subTest(seconds):
+                track, = follow_all(samples, [job], 40.0, seconds)
+                self.assertGreater(track.locks.min(), 0.98)
+                count = min(len(track.turns), len(expected.turns))
+                self.assertLess(np.abs((track.turns[:count] - expected.turns[:count])[1000:]).max(), 0.02)
 
     def test_no_samples(self):
         self.assertEqual(follow_all(Samples(np.zeros(100000), RATE), []), [])

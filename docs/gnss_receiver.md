@@ -43,27 +43,32 @@ flowchart LR
 
 - **A packet has a fixed length and begins anywhere in the codes,** so all satellites can share it. More than 4 need several passes over the same
   samples.
-- **The phase is measured in every period of the code, and corrected once in a packet.** Within a packet the carrier runs on with the phase and
-  the frequency from the header.
-- **The sums come up to 15 ms late:** when those of a packet are there, the next two already have their settings. So the FPGA always has
-  work, also when Linux takes a moment longer. The loops compare each record with what they expected when they made its settings, and take off
-  what they have corrected since then. If they did not, they would correct the same error several times.
+- **The phase is measured in every period of the code, and the replica is corrected once in a packet.** Within a packet the carrier runs on with
+  the phase and the frequency from the header.
+- **The sums come late,** by up to three packets: when those of a packet are there, the next two already have their settings. So the FPGA always
+  has work, also when Linux takes a moment longer.
+- **So the replica is only a forecast, and the loops know what it was.** They turn the sums of each period to where they expect the carrier after
+  all periods before it. Then sums and errors are as if the replica had been corrected after every period.
 - **The samples are scaled** so that their mean power is that of 2048 in 16 bits. So 16 times as much still fits.
 - It takes longer than with floating point.
 
-How long a packet should be depends on the oscillator. The block takes any length, so this is a number in software. With 8 seconds of LINKS,
-whose oscillator wanders by some 10 Hz in a second, a carrier loop of 40 Hz, and satellite G27:
+**How long a packet is does not matter for the results.** This is satellite G27 in 8 seconds of LINKS, whose oscillator wanders by some 10 Hz in a
+second, with a carrier loop of 40 Hz:
 
-| Packet | Corrections take effect after up to | Error of the carrier phase, RMS | Lowest lock in a second. Below 0.3 a satellite counts as lost |
-| --- | --- | --- | --- |
-| None: floating point, 1 ms | 1 ms | 6 degrees | 0.98 |
-| 2 ms | 6 ms | 6 degrees | 0.97 |
-| **5 ms** | 15 ms | 8 degrees | 0.95 |
-| 10 ms | 30 ms | 13 degrees | 0.85 |
-| 20 ms | 60 ms | 28 degrees | 0.36 |
+| Packet | Sums come after up to | Error of the carrier phase, RMS | Lowest lock in a second | The same if the sums were not turned |
+| --- | --- | --- | --- | --- |
+| None: floating point, 1 ms | 1 ms | 5.7 degrees | 0.98 | 0.98 |
+| 5 ms | 15 ms | 5.7 degrees | 0.98 | 0.95 |
+| 10 ms | 30 ms | 5.7 degrees | 0.98 | 0.85 |
+| 20 ms | 60 ms | 5.7 degrees | 0.98 | 0.36 |
+| 40 ms | 120 ms | 5.7 degrees | 0.98 | |
 
-An antenna that moves does the same: with an acceleration of 1 g the forecast alone is wrong by 30 degrees after 60 ms, and by 2 degrees after 15.
-With 5 ms the 24 satellites of 6 groups take 1200 packets a second. If the processor of the board can do that is not measured yet.
+- **Why nothing is lost:** a wrong frequency only makes the sum of 1 ms smaller, by 0.002 dB for 10 Hz, 0.15 dB for 100 Hz and 0.9 dB for 250 Hz.
+  All else is a turn that software can take back. So correlators with other frequencies in the FPGA would say nothing new.
+- **Longer periods are more sensitive:** that of 10 ms of BeiDou B1C loses as much with a tenth of these frequencies. If that is ever too much, the
+  block can send several sums for each period, and software could then turn each of them. That is not written yet.
+- **The length is a matter of the load on the processor:** with 5 ms the 24 satellites of 6 groups take 1200 packets a second, with 20 ms 300. What
+  the processor of the board can do is not measured yet.
 
 ### Other recordings
 
@@ -206,15 +211,14 @@ The same recordings with `--tracker`, next to the results in floating point from
 
 | Recording | Satellites: floating point | Model | Error of the mean position: floating point | Model | Largest error of one second: floating point | Model |
 | --- | --- | --- | --- | --- | --- | --- |
-| The one in this repository | 22 | 21 | 5.4 m | 5.5 m | 7.0 m | 7.1 m |
+| The one in this repository | 22 | 22 | 5.4 m | 5.5 m | 7.0 m | 7.1 m |
 | NTLab | 19 | 19 | 2.2 m | 2.2 m | 11.6 m | 11.6 m |
 | SJTU | 4 | 4 | 5.0 m | 5.0 m | 8.1 m | 8.0 m |
 | LINKS | 17 | 17 | not known | not known | scatter 1.6 m | scatter 1.6 m |
 
 - C/N0 is the same to 0.1 dB, and the residuals of the satellites to 0.1 m. So whole numbers, packets of 5 ms and late sums lose nothing.
 - LINKS gives the same position to 0.1 m, although its oscillator wanders.
-- **E27, with 24 dBHz, is lost.** In floating point the loops hold it for 7 seconds. With the model they do not get hold of it, neither with packets
-  of 5 ms nor with 20. The reason is not known yet. The other weak ones, C33 with 25 dBHz and C26 and C34 with 28, are held as before.
+- The weak satellites are held as in floating point as well: C33 with 25 dBHz, C26 and C34 with 28, and E27 with 24 for the same 7 seconds.
 
 ## Known limits
 

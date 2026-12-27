@@ -8,9 +8,9 @@
     track = channel.track()
 
 One record of correlator sums for each period of the code. settings() may be asked for several records ahead, and take() then gets
-their sums later, in the same order: what it finds goes into the records from then on. The loops know what they have corrected in the
-meantime, so late sums do not make them unstable. But the replica is a forecast then, and has to be right to a quarter of a turn:
-over 60 ms it is with a steady oscillator, but hardly with one that wanders. packets_1_0 does it for whole packets.
+their sums later, in the same order: what it finds goes into the records from then on. The replica is only a forecast then, but the loops
+know what it was. They turn the sums to where they expect the carrier by now, so they work as if the replica had been corrected after
+each period. packets_1_0 does it for whole packets.
 
 The code loop gets the speed from the carrier, so it can be slow. A signal with a pilot is followed on its pilot: until the place
 in the secondary code is known like one with data, where half a turn makes no difference, and after that over the whole turn.
@@ -211,12 +211,15 @@ class Channel:
         """The sums of the next record, and what the loops expected at its first sample"""
         signal, period = self.signal, self.signal.period
         sums = np.asarray(sums, np.complex128)  # with fewer bits all that follows would be rounded to those
-        # The sums are next to the forecast. What the loops have corrected since then is not an error any more, so the prompt one is turned
-        # to where they expect the carrier now. Later than that it could not be told from an error in the other direction
-        doppler, half = settings.carrier - self.offset, settings.count / 2 / self.rate
+        # The sums are next to the forecast. What the loops have learned since then, from the records before this one, is not an error any
+        # more. So the sums are turned to where they expect the carrier now, as if that had been the replica. Nothing is lost by that as
+        # long as the forecast was right to some 100 Hz, for a period of 1 ms
+        half = settings.count / 2 / self.rate
         behind = (self.first - settings.first - settings.count) / self.rate
-        moved = self.turns - self.doppler * (half + behind) - (forecast.turns + doppler * half)
-        prompt = sums[PROMPT] * np.exp(-2j * np.pi * moved)
+        turns = self.turns - self.doppler * (half + behind)  # in the middle of the record
+        moved = turns - (forecast.turns + (settings.carrier - self.offset) * half)
+        sums = sums * np.exp(-2j * np.pi * moved)
+        prompt = sums[PROMPT]
         if prompt == 0:
             carrier_error = 0.0
         elif self.secondary is not None:
@@ -226,7 +229,7 @@ class Channel:
             carrier_error = np.arctan(prompt.imag / prompt.real) / (2 * np.pi) if prompt.real else 0.25
         early, late = abs(sums[EARLY]), abs(sums[LATE])
         code_error = (early - late) / (early + late) * (1 - signal.slope * signal.spacing) / signal.slope if early + late else 0.0
-        self.measured.extend((settings.first, settings.code_phase + code_error, doppler, forecast.turns))
+        self.measured.extend((settings.first, settings.code_phase + code_error, self.doppler, turns - self.doppler * half))
         self.sums.frombytes(sums.astype(np.complex64).tobytes())
         self.taken += 1
         code_error -= self.moves - forecast.moves
