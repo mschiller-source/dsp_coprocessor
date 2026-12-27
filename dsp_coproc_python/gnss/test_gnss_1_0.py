@@ -349,13 +349,14 @@ class Signals(unittest.TestCase):
                 self.assertLess(abs(Search(samples, other, 0.2).find(30, 1500, 100).code_phase - 9000.2), 0.2)
 
     def test_late_sums(self):
-        """As the FPGA will give them: 20 records at a time, two packets later"""
+        """Later than the FPGA will give them: 60 ms. With the usual bandwidth, for which loops that correct the
+        same error again until the next sums come would be far too fast"""
         samples, chips = self.make(GPS_L1CA, 7, 4.0, -2345.0, 700.3)
-        track = follow(samples, GPS_L1CA, 7, Found(99.0, 700.25, -2343.0), late=59, bandwidth=6.0)
+        track = follow(samples, GPS_L1CA, 7, Found(99.0, 700.25, -2343.0), late=59)
         self.assertGreater(track.locks.min(), 0.95)
         self.check(track, chips, 0.03)
         samples, chips = self.make(BEIDOU_B1C, 30, 5.0, 1510.0, 9000.2, secondary=1650)
-        track = follow(samples, BEIDOU_B1C, 30, Found(99.0, 9000.2 + 0.5, 1511.0), late=5, bandwidth=6.0)
+        track = follow(samples, BEIDOU_B1C, 30, Found(99.0, 9000.2 + 0.5, 1511.0), late=5)
         self.assertEqual(track.secondary, 1651)
         self.assertGreater(track.sums[-300:, PROMPT].real.min(), 0)
         self.check(track, chips, 0.03)

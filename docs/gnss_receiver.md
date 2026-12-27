@@ -2,8 +2,9 @@
 # GNSS receiver
 
 The aim is to receive GPS, Galileo, BeiDou and GLONASS on L1 at the same time, with the correlators in the FPGA and the loops in
-software. So far there is a receiver in Python and floating point, in `dsp_coproc_python/gnss`. It shows what has to be
-built, and gives the numbers to compare that with. Nothing of it runs in the FPGA yet.
+software. So far there is a receiver in Python, in `dsp_coproc_python/gnss`. It works with sums in floating point, which gives the numbers to
+compare with, or with the bit-exact model of the [tracking block](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) that is to make them.
+Nothing of it runs in the FPGA yet.
 
 ## Running it
 
@@ -27,6 +28,42 @@ antenna is, for the errors below. The receiver itself does not use it.
 
 The file has to be of the day of the recording. As soon as a satellite has said the date, the receiver compares the two, and stops if they
 are more than 4 hours apart. If none has said it, the report says that nobody could check it.
+
+### With the tracking block
+
+`--tracker` puts the bit-exact model of the block in the place of the floating-point sums. All that goes in and comes out is as it will be in the
+FPGA: samples of 16 bits, settings in the words of the header, and whole numbers in the records.
+
+```mermaid
+flowchart LR
+  samples["Samples<br/>packets of 5 ms"] --> block["pkt_tracker<br/>4 satellites in a packet"]
+  loops["Loops<br/>one for each satellite"] -- "settings, 2 packets ahead" --> block
+  block -- "records" --> join["Puts periods together<br/>that lie in two packets"] --> loops
+```
+
+- **A packet has a fixed length and begins anywhere in the codes,** so all satellites can share it. More than 4 need several passes over the same
+  samples.
+- **The phase is measured in every period of the code, and corrected once in a packet.** Within a packet the carrier runs on with the phase and
+  the frequency from the header.
+- **The sums come up to 15 ms late:** when those of a packet are there, the next two already have their settings. So the FPGA always has
+  work, also when Linux takes a moment longer. The loops compare each record with what they expected when they made its settings, and take off
+  what they have corrected since then. If they did not, they would correct the same error several times.
+- **The samples are scaled** so that their mean power is that of 2048 in 16 bits. So 16 times as much still fits.
+- It takes longer than with floating point.
+
+How long a packet should be depends on the oscillator. The block takes any length, so this is a number in software. With 8 seconds of LINKS,
+whose oscillator wanders by some 10 Hz in a second, a carrier loop of 40 Hz, and satellite G27:
+
+| Packet | Corrections take effect after up to | Error of the carrier phase, RMS | Lowest lock in a second. Below 0.3 a satellite counts as lost |
+| --- | --- | --- | --- |
+| None: floating point, 1 ms | 1 ms | 6 degrees | 0.98 |
+| 2 ms | 6 ms | 6 degrees | 0.97 |
+| **5 ms** | 15 ms | 8 degrees | 0.95 |
+| 10 ms | 30 ms | 13 degrees | 0.85 |
+| 20 ms | 60 ms | 28 degrees | 0.36 |
+
+An antenna that moves does the same: with an acceleration of 1 g the forecast alone is wrong by 30 degrees after 60 ms, and by 2 degrees after 15.
+With 5 ms the 24 satellites of 6 groups take 1200 packets a second. If the processor of the board can do that is not measured yet.
 
 ### Other recordings
 
@@ -105,6 +142,7 @@ certain system in them.
 | `samples_1_0` | Reads a recording, moves its frequency and lowers its sample rate: all of it at once, or piece by piece if it is long |
 | `search_1_0` | Finds code phase and frequency of a satellite |
 | `correlator_1_0` | The sums. **This is the part that the FPGA takes over**: `Settings` goes in, one sum for each correlator comes out. The sums may come some records late |
+| `packets_1_0` | The same with whole packets of samples, each for up to 4 satellites, and with the model of the tracking block |
 | `tracking_1_0` | The loops of one satellite: carrier, code, secondary code, side peaks of BOC |
 | `navigation_1_0` | What a decoder gives: a `Message` with times, orbits, the ionosphere, the week and the health |
 | `lnav_1_0`, `inav_1_0`, `d1_1_0` | The decoders of GPS, Galileo and BeiDou B1I: time, orbit, clock, group delay, health and week. That of GPS also has the ionosphere |
@@ -161,6 +199,22 @@ its owner, to the metre.
   are unhealthy.
 
 The decoded orbits of GPS and Galileo in LINKS, of BeiDou in SJTU and of GLONASS in NTLab are the same as in the broadcast files of those days.
+
+### With the model of the tracking block
+
+The same recordings with `--tracker`, next to the results in floating point from above. All satellites together:
+
+| Recording | Satellites: floating point | Model | Error of the mean position: floating point | Model | Largest error of one second: floating point | Model |
+| --- | --- | --- | --- | --- | --- | --- |
+| The one in this repository | 22 | 21 | 5.4 m | 5.5 m | 7.0 m | 7.1 m |
+| NTLab | 19 | 19 | 2.2 m | 2.2 m | 11.6 m | 11.6 m |
+| SJTU | 4 | 4 | 5.0 m | 5.0 m | 8.1 m | 8.0 m |
+| LINKS | 17 | 17 | not known | not known | scatter 1.6 m | scatter 1.6 m |
+
+- C/N0 is the same to 0.1 dB, and the residuals of the satellites to 0.1 m. So whole numbers, packets of 5 ms and late sums lose nothing.
+- LINKS gives the same position to 0.1 m, although its oscillator wanders.
+- **E27, with 24 dBHz, is lost.** In floating point the loops hold it for 7 seconds. With the model they do not get hold of it, neither with packets
+  of 5 ms nor with 20. The reason is not known yet. The other weak ones, C33 with 25 dBHz and C26 and C34 with 28, are held as before.
 
 ## Known limits
 

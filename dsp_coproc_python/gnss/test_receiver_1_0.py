@@ -616,7 +616,7 @@ class Following(unittest.TestCase):
 class Main(unittest.TestCase):
     @staticmethod
     def main(*arguments):
-        """What the Receiver gets: (samples, orbits, processes, oscillator, own_orbits, bandwidth)"""
+        """What the Receiver gets: (samples, orbits, processes, oscillator, own_orbits, bandwidth, tracker)"""
         with (tempfile.TemporaryDirectory() as folder, mock.patch.object(receiver_1_0, "Receiver") as receiver,
               mock.patch.object(receiver_1_0, "report", return_value=""), contextlib.redirect_stdout(io.StringIO()),
               mock.patch.object(receiver_1_0.Orbits, "read", return_value="file")):
@@ -629,8 +629,8 @@ class Main(unittest.TestCase):
 
     def test_layout(self):
         """All that is known about a recording gets to the receiver"""
-        samples, *rest = self.main("--layout", "links", "--skip", "0")
-        self.assertEqual(rest, [None, 4, 2e-6, True, 40])
+        samples, *rest = self.main("--layout", "links", "--skip", "0", "--tracker")
+        self.assertEqual(rest, [None, 4, 2e-6, True, 40, True])
         self.assertEqual(set(samples), {GPS_L1CA, GALILEO_E1, BEIDOU_B1C})
 
     def test_orbits(self):
@@ -638,8 +638,9 @@ class Main(unittest.TestCase):
         for arguments, expected in (((), (None, True)), (("--day", "2022-03-27"), ("file", True)),
                                     (("--day", "2022-03-27", "--orbits", "file"), ("file", False)),
                                     (("--day", "2022-03-27", "--orbits", "signal"), (None, True))):
-            _, orbits, _, _, own_orbits, _ = self.main("--rate", "1e6", *arguments)
+            _, orbits, _, _, own_orbits, _, tracker = self.main("--rate", "1e6", *arguments)
             self.assertEqual((orbits, own_orbits), expected)
+            self.assertFalse(tracker)
 
 
 if __name__ == "__main__":

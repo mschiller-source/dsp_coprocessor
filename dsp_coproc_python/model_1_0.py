@@ -14,6 +14,8 @@ from dsp_coproc_python.detections_1_0 import KIND_DETECTION, KIND_SHIFT, KIND_TR
 from dsp_coproc_python.packet_1_0 import GAIN_FRACTION_BITS, Gain, MemoryFormat
 from dsp_coproc_python.resampler_coefficients_1_0 import FARROW, HALF_BAND
 from dsp_coproc_python.samples_1_0 import pack, unpack
+from dsp_coproc_python.tracker_1_0 import FLAG_SATURATED, KIND_RECORD, KIND_REST, Pattern, Shape, Tracker
+from dsp_coproc_python.tracker_1_0 import RECORD as TRACKER_RECORD
 
 DATA_WIDTH = 27         # inside the blocks
 COEFFICIENT_WIDTH = 18
@@ -391,3 +393,63 @@ def cfar(samples: Stream, settings: Cfar, gain: Gain) -> Stream:
     trailer = np.array([len(sent) | KIND_TRAILER << KIND_SHIFT, len(samples)], "<u8")
     words = Stream.from_sc32(records[:-1].tobytes() + trailer.tobytes())
     return Stream(words.i, words.q, narrow.saturated)
+
+
+def _shape_table(chips: np.ndarray, shape: Shape, pattern: Pattern) -> np.ndarray:
+    """The replica of a code, one value for each twelfth of a chip, with those of two chips more before it and three behind it"""
+    number = np.arange(-2, len(chips) + 3)
+    special = np.isin(number % pattern.length, pattern.chips).astype(int)
+    twelfth = np.arange(12)
+    half = twelfth // 6
+    weights = np.array(shape[:4], dtype=np.int64)[2 * special[:, None] + ((twelfth & 1) ^ half)]
+    signs = (1 - 2 * chips[number % len(chips)].astype(np.int64))[:, None] * (1 - 2 * half * int(shape.boc))
+    return (signs * weights).astype(np.float64).ravel()
+
+
+def tracker_records(samples: Stream, settings: Tracker, code_memory, gain: Gain) -> np.ndarray:
+    """What pkt_tracker sends, in the order in which the records end. The block may mix those of different channels in another way"""
+    narrow = _shift_in(samples, gain.in_shift, COEFFICIENT_WIDTH)
+    count = len(samples)
+    code_memory = np.asarray(code_memory, dtype="<u8")
+    results = []
+    for number, channel in enumerate(settings.channels):
+        if channel is None:
+            continue
+        cosine, sine = nco_sincos(nco_phases(Nco(channel.carrier_step, channel.carrier_phase, channel.carrier_growth), count))
+        half = 1 << (COEFFICIENT_WIDTH - 1)  # rounds up from the middle, as a DSP does it. Half of full scale, so nothing saturates
+        # The sums have less than 53 bits, so they are exact as floating point numbers, and that is much faster
+        i = ((narrow.i * cosine + narrow.q * sine + half) >> COEFFICIENT_WIDTH).astype(np.float64)
+        q = ((narrow.q * cosine - narrow.i * sine + half) >> COEFFICIENT_WIDTH).astype(np.float64)
+
+        phase = channel.code_phase + np.arange(count + 1, dtype=np.int64) * channel.code_step
+        chip = phase >> 34
+        fraction = (phase[:-1] >> 14 & 0xFFFFF).astype(np.int32)  # 20 bits of it are used
+        start = ((chip[:-1] % channel.length + 2) * 12).astype(np.int32)
+        limits = np.arange(channel.first_chips, chip[-1] - chip[0] + 1, channel.record_chips)
+        ends = [*np.searchsorted(chip - chip[0], limits).tolist(), count]  # each record ends with the last sample of a chip
+
+        words = -(-channel.length // 64)
+        codes = [np.unpackbits(code_memory[base:base + words].view(np.uint8), bitorder="little")[:channel.length]
+                 for base in (channel.base_a, channel.base_b)]
+        records = np.zeros(len(ends), TRACKER_RECORD)
+        records["end"], records["channel"], records["kind"] = ends, number, KIND_RECORD
+        records["kind"][-1] = KIND_REST
+        done = {}
+        for place, correlator in enumerate(channel.correlators):
+            if correlator not in done:
+                table = _shape_table(codes[correlator.code], settings.shapes[correlator.shape], settings.pattern)
+                replica = table[start + ((fraction - (correlator.late << 11)) * 12 >> 20)]
+                sums = [[np.dot(part[a:b], replica[a:b]) for part in (i, q)] for a, b in zip([0] + ends, ends)]
+                done[correlator] = [shift_round(row, settings.sum_shift, 32) for row in np.array(sums).astype(np.int64)]
+            for record, (values, saturated) in zip(records, done[correlator]):
+                record["sums"][place] = values
+                record["flags"] |= FLAG_SATURATED * saturated
+        results.append(records)
+    results = np.concatenate(results)
+    return results[np.lexsort((results["channel"], results["end"]))]
+
+
+def tracker(samples: Stream, settings: Tracker, code_memory, gain: Gain) -> Stream:
+    """The words behind the header, bits 31:0 in i and 63:32 in q"""
+    words = Stream.from_sc32(tracker_records(samples, settings, code_memory, gain).tobytes())
+    return Stream(words.i, words.q, _shift_in(samples, gain.in_shift, COEFFICIENT_WIDTH).saturated)

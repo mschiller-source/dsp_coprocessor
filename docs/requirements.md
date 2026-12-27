@@ -46,6 +46,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D31 | Resampler | Any ratio of sample rates, for example from 30.72 to 20.46 MSPS, with a Farrow filter. It only lowers the rate. The FIR in front gets close to the output rate and takes away what would alias |
 | D32 | Two multipliers | A down converter and a correlator each need a complex multiplier. With two of them both fit on one route, or run at the same time on two routes, if each has a DMA channel to software of its own |
 | D33 | Blocks that write into the header | A block that gets a part of its settings from AXI registers writes what it had into its own settings in the header, as the packet goes by. So the header that comes back says how the results were made. The FIR does this with its decimation. What no block knows, such as the length of a correlator's reference, software puts there |
+| D34 | Tracking of navigation satellites | One block follows up to 4 satellites in the same packet of samples, with 8 correlators each. It only makes the sums. The loops are in software, which gets the sums two packets later and allows for that. With packets of 5 ms that is soon enough for an oscillator that wanders. Codes, subcarriers and how long a record is come from software, so the block knows no system. Each packet starts fresh, as in D19, and ends with the rest of each satellite's sums, so its length does not have to fit the codes |
 
 ## 3. Overview
 
@@ -289,6 +290,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
 | [pkt_resampler](../ip/pkt_resampler/docs/pkt_resampler_1_0.md) | down converter | Arbitrary resampler, D31. The header has the ratio, to 2^-56, and the position of the first result. Its error is -85 dB up to 1/3 of the input rate, and -77 dB up to 0.4 |
 | [pkt_cfar](../ip/pkt_cfar/docs/pkt_cfar_1_0.md) | detector | CFAR detector, D29. Detections go as a packet to a DMA channel |
+| [pkt_tracker](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) | [GNSS receiver](gnss_receiver.md) | Correlators for 4 satellites, D34. **Only the format and a bit-exact model so far, no VHDL** |
 
 All of them come together in [dsp_coproc](../ip/dsp_coproc/docs/dsp_coproc_1_0.md). The numbers that packet headers use for the blocks, and the
 registers, stay where they are when a DMA channel or a block is added:
@@ -304,6 +306,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 14 | CFAR | none |
 | 15 | Resampler | none |
 | 16 | Second complex multiplier | none |
+| 17 | Kept for the tracking block | |
 | none | [Which bitstream this is](../ip/axil_fpga_version/docs/axil_fpga_version_1_0.md) | [0xF000](../ip/axil_fpga_version/docs/axil_fpga_version_regs_1_0.md) |
 
 ## 9. The correlator

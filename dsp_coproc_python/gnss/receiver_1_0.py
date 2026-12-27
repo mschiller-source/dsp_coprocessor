@@ -31,7 +31,7 @@ from typing import Iterable, Optional, Union
 
 import numpy as np
 
-from dsp_coproc_python.gnss import d1_1_0, glonass_1_0, inav_1_0, lnav_1_0
+from dsp_coproc_python.gnss import d1_1_0, glonass_1_0, inav_1_0, lnav_1_0, packets_1_0
 from dsp_coproc_python.gnss.navigation_1_0 import Message
 from dsp_coproc_python.gnss.orbits_1_0 import BEHIND_GPS, LEAP_SECONDS, VALID, Orbit, Orbits, nearest, orbit_file, week_difference
 from dsp_coproc_python.gnss.position_1_0 import Fix, Sent, from_geodetic, geodetic, look, solve
@@ -113,8 +113,10 @@ def _share(samples: Source):
     _samples = samples
 
 
-def _follow(bandwidth: float, jobs: list) -> list:
-    return follow_all(_samples, jobs, bandwidth=bandwidth)
+def _follow(tracker: bool, bandwidth: float, jobs: list, samples: Optional[Source] = None) -> list:
+    """samples: if not those of _share()"""
+    run = packets_1_0.follow_all if tracker else follow_all
+    return run(_samples if samples is None else samples, jobs, bandwidth=bandwidth)
 
 
 class Receiver:
@@ -125,15 +127,16 @@ class Receiver:
     own_orbits: use those that the satellites send. If not, only the file counts, also for the ionosphere
     oscillator: by how much that of the recording is wrong, if that is known, such as 2e-6. It moves the first search
     bandwidth: Hz, of the carrier loops. An oscillator that is not steady needs more than the usual one, see follow_all()
+    tracker: the sums come from the bit-exact model of the tracking block, see packets_1_0
     """
 
     def __init__(self, samples: Union[Source, dict], orbits: Optional[Orbits] = None, processes: int = 1, oscillator: float = 0.0,
-                 own_orbits: bool = True, bandwidth: float = CARRIER_BANDWIDTH):
+                 own_orbits: bool = True, bandwidth: float = CARRIER_BANDWIDTH, tracker: bool = False):
         self.sources = samples if isinstance(samples, dict) else dict.fromkeys((GPS_L1CA, GALILEO_E1, BEIDOU_B1C), samples)
         self.signals = tuple(self.sources)
         self.seconds = min(source.seconds for source in self.sources.values())
         self.orbits, self.processes, self.oscillator = orbits or Orbits(), processes, oscillator
-        self.own_orbits, self.bandwidth = own_orbits, bandwidth
+        self.own_orbits, self.bandwidth, self.tracker = own_orbits, bandwidth, tracker
         self.not_searched = {}   # Signal -> PRNs that were not looked for, because nobody knows where they are
         self.decoded = Orbits()  # what the satellites have sent, with an ionosphere of zeros until one of them has sent that
         self.satellites = {}     # Key -> Satellite
@@ -288,11 +291,11 @@ class Receiver:
         jobs = [(signal, prn, f) for prn, f in found.items()]
         shares = [jobs[n::self.processes] for n in range(min(self.processes, len(jobs)))]
         if len(shares) < 2:
-            results = [follow_all(source, share, bandwidth=self.bandwidth) for share in shares]
+            results = [_follow(self.tracker, self.bandwidth, share, source) for share in shares]
         else:
             context = multiprocessing.get_context("fork")
             with ProcessPoolExecutor(len(shares), context, _share, (source,)) as pool:
-                results = list(pool.map(partial(_follow, self.bandwidth), shares))
+                results = list(pool.map(partial(_follow, self.tracker, self.bandwidth), shares))
         tracks = {track.prn: track for result in results for track in result}
         satellites = [Satellite(tracks[prn], f) for prn, f in found.items()]
         for satellite in satellites:
@@ -541,6 +544,8 @@ def main():
                         "and both with --day")
     parser.add_argument("--seconds", type=float, help="only so much of the recording")
     parser.add_argument("--skip", type=float, help="seconds at the beginning to leave out")
+    parser.add_argument("--tracker", action="store_true", help="the sums come from the bit-exact model of the tracking block in the "
+                        "FPGA, with packets of 5 ms and settings that are made two packets ahead. This takes longer")
     parser.add_argument("--processes", type=int, default=4)
     arguments = parser.parse_args()
     if arguments.decimation < 1 or arguments.processes < 1:
@@ -569,7 +574,8 @@ def main():
         sources = known.sources(arguments.recording, arguments.seconds, arguments.skip)
         if len(known.bands) == 1 and len(source := next(iter(sources.values()))) < IN_MEMORY:
             sources = dict.fromkeys(sources, source.load())
-        receiver = Receiver(sources, orbits, arguments.processes, known.oscillator, choice != "file", known.bandwidth)
+        receiver = Receiver(sources, orbits, arguments.processes, known.oscillator, choice != "file", known.bandwidth,
+                            arguments.tracker)
         receiver.run()
     except ValueError as error:
         raise SystemExit(str(error)) from error
