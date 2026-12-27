@@ -97,6 +97,36 @@ python -m dsp_coproc_python.gnss.receiver_1_0 links_600s_120s.sc8 --layout links
 - The LINKS recording begins with a strong pulse. So without `--skip` the receiver leaves out its first second. The file from the third line
   above begins later, so there `--skip 0` keeps all of it.
 
+### With signals made here
+
+No recording has all four systems in it, and none says exactly where the antenna was and what time it is. So `simulation_1_0` makes the signals
+of all satellites above a place, takes them through the front end and the receiver, and compares each distance with the true one:
+
+```
+python scripts/fetch_gnss_data.py --orbits 2022-03-27
+python -m dsp_coproc_python.gnss.simulation_1_0 --start 2022-03-27T11:48:17 --tracker
+```
+
+```mermaid
+flowchart LR
+  sky["Sky<br/>61.44 MSPS around 1582.5 MHz"] --> wide["16 bits<br/>for I and Q"]
+  wide --> l1["NCO, multiplier, FIR"] -- "1575.42 MHz, 15.36 MSPS" --> gps["GPS, Galileo, B1C"]
+  wide --> b1["NCO, multiplier, FIR"] -- "1561.098 MHz, 5.12 MSPS" --> b1i["B1I"]
+  wide --> g1["NCO, multiplier, FIR"] -- "1601.72 MHz, 10.24 MSPS" --> glonass["GLONASS"]
+```
+
+- **The signals are made from the orbits of a day,** with the data that goes with them, so the receiver finds the time and the orbits in it. With
+  `--orbits signal` it gets nothing else, which needs `--seconds 40`.
+- **The front end is that of the FPGA, bit for bit:** the models of `pkt_nco`, `pkt_complex_mult` and `pkt_fir`. The filters keep 90 % of each
+  output rate. Their lengths differ, so each band starts at another sample of the wide stream, and sample n of all of them is of the same time.
+- **`--start` is in GPS time.** Best is second 17 or 47 of a minute: a second later a frame of GLONASS begins, and its strings 1, 4 and 5 are
+  needed for the time.
+- **`--oscillator`** is by how much the oscillator of the receiver is wrong.
+- 12 seconds take about 3 minutes with 16 processes, and 6 GB of memory. With `--tracker` it takes longer.
+
+**What this cannot show:** the receiver has the same model of the air and the same formulas for the orbits as the generator, so an error in them
+cancels out. Reflections and an oscillator that wanders are not made either. All of that is in the recordings.
+
 ## Signals
 
 | Signal | Code | Subcarrier | Record | Pilot | Time from |
@@ -156,6 +186,10 @@ certain system in them.
 | `position_1_0` | The position, with a clock for each system, and which residuals are too large. It applies the group delay of each signal |
 | `receiver_1_0` | All of it, for a recording, or for several bands of one that begin at the same moment |
 | `recordings_1_0` | How the samples are in the recordings above |
+| `signal_generator_1_0` | Makes the signals of all satellites above a place as one stream of samples |
+| `lnav_sender_1_0`, `inav_sender_1_0`, `d1_sender_1_0`, `glonass_sender_1_0` | The data that goes with an orbit: the reverse of the decoders, with tables of their own |
+| `front_end_1_0` | From the wide stream to one stream for each band, with the models of the blocks |
+| `simulation_1_0` | All of these together, and what the receiver has wrong |
 
 ## Results
 
@@ -220,6 +254,32 @@ The same recordings with `--tracker`, next to the results in floating point from
 - LINKS gives the same position to 0.1 m, although its oscillator wanders.
 - The weak satellites are held as in floating point as well: C33 with 25 dBHz, C26 and C34 with 28, and E27 with 24 for the same 7 seconds.
 
+### With signals made here
+
+All four systems at once, 12 seconds from 2022-03-27 11:48:17 on, at 40 degrees north and 3.7 degrees west. The front end and the tracking block are
+both the bit-exact models:
+
+| | Satellites: sent | Used | Error of the mean position | Largest error of one second | Dilution | Error of the clock |
+| --- | --- | --- | --- | --- | --- | --- |
+| GPS | 9 | 9 | 0.6 m | 1.5 m | 1.7 | -0.5 ns |
+| Galileo | 8 | 8 | 0.5 m | 0.9 m | 2.1 | -0.2 ns |
+| BeiDou B1C | 7 | 7 | 0.3 m | 0.7 m | 2.1 | 0.1 ns |
+| BeiDou B1I | 11 | 11 | 0.2 m | 0.4 m | 1.6 | 0.0 ns |
+| GLONASS | 6 | 6 | 0.9 m | 4.4 m | 3.7 | 1.5 ns |
+| All | 41 | 41 | 0.2 m | 0.5 m | 0.8 | |
+
+- **Each distance is right to better than 1 m,** but for one satellite of GLONASS with 1.5 m. Its chips are twice as long as those of GPS.
+- **The three bands fit together in time:** the clocks of all systems agree to 2 ns, although their filters are 2 to 6 microseconds long.
+- **Where power gets lost is known to 0.1 dB:**
+
+| | GPS | Galileo | BeiDou B1C | BeiDou B1I |
+| --- | --- | --- | --- | --- |
+| The loops only follow the pilot, and only its part with BOC(1,1) | | 3.4 dB | 1.8 dB | |
+| The filter takes off the edges of the chips. This counts twice, because the replica still has them | 0.1 dB | 0.3 dB | 0.3 dB | 0.8 dB |
+| Noise from the other satellites at the same frequency | 0.6 dB | 0.5 dB | 0.5 dB | 0.3 dB |
+| Calculated | 0.7 dB | 4.2 dB | 2.6 dB | 1.1 dB |
+| Measured, mean of the satellites | 0.7 dB | 4.3 dB | 2.7 dB | 1.1 dB |
+
 ## Known limits
 
 - A recording of at least 5 seconds, better 14, without gaps. A satellite counts until the first second in which it is lost, or in
@@ -242,5 +302,5 @@ The same recordings with `--tracker`, next to the results in floating point from
 - B1I together with other signals has only been tried with made-up signals.
 - Leap seconds are fixed at the 18 since 2017, for GLONASS. Its channels have no correction for different delays in the front end.
 - The group delay of BeiDou B1C is only in its own message, which nobody reads yet. That of B1I takes its place, a few nanoseconds away.
-- BOC(1,1) stands in for the exact subcarriers of E1 and B1C, which loses a few tenths of a dB.
+- BOC(1,1) stands in for the exact subcarriers of E1 and B1C, which loses 0.4 dB of E1 and 0.6 dB of the pilot of B1C.
 - The recording has 4 MHz of real bandwidth. A wider one gives a sharper peak, and so a better position.

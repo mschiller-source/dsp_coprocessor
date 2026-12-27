@@ -4,7 +4,7 @@
 
     python -m unittest dsp_coproc_python.gnss.test_glonass_1_0
 
-The numbers of the interface document are written here a second time, and not taken from the module.
+The data comes from glonass_sender_1_0, which has the numbers of the interface document a second time.
 """
 import datetime
 import tempfile
@@ -14,24 +14,11 @@ from pathlib import Path
 import numpy as np
 
 from dsp_coproc_python.gnss import glonass_1_0 as glonass
+from dsp_coproc_python.gnss.glonass_sender_1_0 import PRINTED, encoded, places, received
 from dsp_coproc_python.gnss.orbits_1_0 import Orbits
 from dsp_coproc_python.gnss.signals_1_0 import GLONASS_L1OF
 from dsp_coproc_python.gnss.tracking_1_0 import Track
 
-# Table 4.13, as it is printed
-PRINTED = ("9, 10, 12, 13, 15, 17, 19, 20, 22, 24, 26, 28, 30, 32, 34, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53, 55, 57, 59, 61, 63, 65, 66, "
-           "68, 70, 72, 74, 76, 78, 80, 82, 84",
-           "9, 11, 12, 14, 15, 18, 19, 21, 22, 25, 26, 29, 30, 33, 34, 36, 37, 40, 41, 44, 45, 48, 49, 52, 53, 56, 57, 60, 61, 64, 65, 67, "
-           "68, 71, 72, 75, 76, 79, 80, 83, 84",
-           "10-12, 16-19, 23-26, 31-34, 38-41, 46-49, 54-57, 62-65, 69-72, 77-80, 85", "13-19, 27-34, 42-49, 58-65, 73-80",
-           "20-34, 50-65, 81-85", "35-65", "66-85")
-MARK = "111110001101110101000010010110"
-
-# What is where in strings 1 to 5: first and last place, and a sign or not. Table 4.6 and 4.11
-WORDS = {"m": (81, 84, False), "hour": (72, 76, False), "minute": (66, 71, False), "half": (65, 65, False), "tb": (70, 76, False),
-         "place": (9, 35, True), "speed": (41, 64, True), "pull": (36, 40, True), "bad": (80, 80, False), "ill": (65, 65, False),
-         "gamma": (69, 79, True), "tau": (59, 80, True), "slot": (11, 15, False), "day": (16, 26, False), "interval": (32, 36, False),
-         "almanac": (70, 80, False), "utc": (38, 69, True), "gps": (10, 31, True)}
 
 SLOT, CHANNEL = 14, -7
 PLACE, SPEED, PULL = (-2622982.910, 25245592.773, -2606450.195), (118.961, 382.077, 3552.096), (2.8e-6, 0.93e-6, -0.93e-6)
@@ -51,28 +38,6 @@ FILE = (("R10", 9.002164006233e-06, 0.0, (-6.929076660156e+03, -8.049576171875e+
          (-1.532237052917e+00, -5.923738479614e-01, 3.042900085449e+00), (4.656612873077e-09, 0.0, -9.313225746155e-10)))
 
 
-def places(text: str) -> list:
-    parts = [part.split("-") for part in text.split(", ")]
-    return [n for part in parts for n in range(int(part[0]), int(part[-1]) + 1)]
-
-
-def encoded(**words) -> list:
-    """The 85 bits of a string, the first one sent first"""
-    at = [0] * 86
-    for name, value in words.items():
-        first, last, signed = WORDS[name]
-        size, bits = abs(value), last - first + 1 - signed
-        assert size < 1 << bits, name
-        for n in range(bits):
-            at[first + n] = size >> n & 1
-        if signed:
-            at[last] = int(value < 0)
-    for n, text in enumerate(PRINTED):
-        at[n + 1] = sum(at[place] for place in places(text)) % 2
-    at[8] = sum(at) % 2
-    return at[:0:-1]
-
-
 def frame(start: datetime.datetime, slot=SLOT, tb=TB, **changes) -> list:
     """All 15 strings, of which the last ten have only their number"""
     day = (start - datetime.datetime(2016, 1, 1)).days + 1
@@ -85,18 +50,6 @@ def frame(start: datetime.datetime, slot=SLOT, tb=TB, **changes) -> list:
     for words in said:
         words.update({name: value for name, value in changes.items() if name in words})
     return [encoded(m=n + 1, **words) for n, words in enumerate(said)]
-
-
-def received(strings: list) -> np.ndarray:
-    """One value for each millisecond"""
-    values = []
-    for bits in strings:
-        level = 0
-        for bit in bits:
-            level ^= bit
-            values += [1 - 2 * level] * 10 + [2 * level - 1] * 10
-        values += [1 - 2 * int(chip) for chip in MARK for _ in range(10)]
-    return np.array(values, float)
 
 
 def track(values: np.ndarray, channel: int = CHANNEL) -> Track:

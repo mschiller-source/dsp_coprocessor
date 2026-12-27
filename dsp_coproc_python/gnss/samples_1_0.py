@@ -105,11 +105,11 @@ class Samples:
         return Recording(path, SC16, rate, decimation, center, seconds=seconds).load()
 
 
-def _turned(turns: float, start: float, count: int) -> np.ndarray:
+def turned(turns: float, start: float, count: int) -> np.ndarray:
     """A carrier with -turns for each sample, from the phase -start on: a table of the first 1024 samples, times the start of each 1024"""
-    fine = np.exp(-2j * np.pi * turns * np.arange(1024))
-    coarse = np.exp(-2j * np.pi * ((start + turns * 1024 * np.arange(-(-count // 1024))) % 1))
-    return np.outer(coarse, fine).astype(np.complex64).ravel()[:count]
+    fine = np.exp(-2j * np.pi * turns * np.arange(1024)).astype(np.complex64)
+    coarse = np.exp(-2j * np.pi * ((start + turns * 1024 * np.arange(-(-count // 1024))) % 1)).astype(np.complex64)
+    return np.outer(coarse, fine).ravel()[:count]
 
 
 class _Gzip:
@@ -212,7 +212,7 @@ class Recording:
         count = min(BLOCK, len(self) - start)
         if self.decimation == 1:
             values = self._unpacked(start, start + count).astype(np.complex64, copy=False)
-            return values * _turned(self.shift, self.shift * start, count) if self.shift else values
+            return values * turned(self.shift, self.shift * start, count) if self.shift else values
         pieces, step, length = -(-count // PIECE), PIECE * self.decimation, self.size * self.decimation
         begin = start * self.decimation - self.half
         first, end = max(0, begin), min(self.available, (start + count) * self.decimation + self.half)
@@ -234,7 +234,7 @@ class Recording:
             # Each transform begins SIDE samples before its piece, and has turned by whole bins since then
             turns = self.shift * self.decimation
             starts = turns * (start + PIECE * np.arange(pieces)) - (turns - self.rest) * SIDE
-            result *= _turned(self.rest, 0.0, PIECE)
+            result *= turned(self.rest, 0.0, PIECE)
             result *= np.exp(-2j * np.pi * (starts % 1)).astype(np.complex64)[:, None]
         return result.ravel()[:count]
 

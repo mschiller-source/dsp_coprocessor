@@ -4,36 +4,17 @@
 
     python -m unittest dsp_coproc_python.gnss.test_lnav_1_0
 
-The places of the numbers are written here a second time, as IS-GPS-200 has them in figure 20-1: bits of the subframe, from 1 on.
+The data comes from lnav_sender_1_0, which has the places of the numbers a second time.
 """
-import math
 import unittest
 
 import numpy as np
 
 from dsp_coproc_python.gnss import lnav_1_0
+from dsp_coproc_python.gnss.lnav_sender_1_0 import IONOSPHERE, PLACES, put, stream, subframe
 from dsp_coproc_python.gnss.signals_1_0 import GPS_L1CA
 from dsp_coproc_python.gnss.tracking_1_0 import Track
 
-PARITY = ((29, "1 2 3 5 6 10 11 12 13 14 17 18 20 23"), (30, "2 3 4 6 7 11 12 13 14 15 18 19 21 24"),
-          (29, "1 3 4 5 7 8 12 13 14 15 16 19 20 22"), (30, "2 4 5 6 8 9 13 14 15 16 17 20 21 23"),
-          (30, "1 3 5 6 7 9 10 14 15 16 17 18 21 22 24"), (29, "3 5 6 8 9 10 11 13 15 19 22 23 24"))  # table 20-XIV
-# Name: subframe, (first bit, last bit) of each part, scale, whether it has a sign
-PLACES = {
-    "week": (1, ((61, 70),), 1, False), "health": (1, ((77, 82),), 1, False), "delay": (1, ((197, 204),), 2 ** -31, True),
-    "iodc": (1, ((83, 84), (211, 218)), 1, False), "clock_time": (1, ((219, 234),), 2 ** 4, False),
-    "af2": (1, ((241, 248),), 2 ** -55, True), "af1": (1, ((249, 264),), 2 ** -43, True), "af0": (1, ((271, 292),), 2 ** -31, True),
-    "iode2": (2, ((61, 68),), 1, False), "crs": (2, ((69, 84),), 2 ** -5, True), "delta_n": (2, ((91, 106),), math.pi / 2 ** 43, True),
-    "m0": (2, ((107, 114), (121, 144)), math.pi / 2 ** 31, True), "cuc": (2, ((151, 166),), 2 ** -29, True),
-    "e": (2, ((167, 174), (181, 204)), 2 ** -33, False), "cus": (2, ((211, 226),), 2 ** -29, True),
-    "root_a": (2, ((227, 234), (241, 264)), 2 ** -19, False), "reference_time": (2, ((271, 286),), 2 ** 4, False),
-    "cic": (3, ((61, 76),), 2 ** -29, True), "omega0": (3, ((77, 84), (91, 114)), math.pi / 2 ** 31, True),
-    "cis": (3, ((121, 136),), 2 ** -29, True), "i0": (3, ((137, 144), (151, 174)), math.pi / 2 ** 31, True),
-    "crc": (3, ((181, 196),), 2 ** -5, True), "omega": (3, ((197, 204), (211, 234)), math.pi / 2 ** 31, True),
-    "omega_dot": (3, ((241, 264),), math.pi / 2 ** 43, True), "iode3": (3, ((271, 278),), 1, False),
-    "i_dot": (3, ((279, 292),), math.pi / 2 ** 43, True)}
-IONOSPHERE = ((69, 2 ** -30), (77, 2 ** -27), (91, 2 ** -24), (99, 2 ** -24), (107, 2 ** 11), (121, 2 ** 14), (129, 2 ** 16),
-              (137, 2 ** 16))
 # Two bits before them, and subframes 1 to 3 of G16 as they were received on 2025-01-17 at 17:41 UTC
 RECEIVED = int("8b04b4d285669004b50005e273a172ae7176de42abfd4a049e9274a1ad60000052ec2792d888b04b4d28568adc2d024c78de90dee7cc84c5008e41dd93b"
                "99fa030c287df29b3399e529f508b04b4d2856ab54ff6a58382930ac5ffa7d850724f6f2220d23a9a0f2080ffa3627f480423c", 16)
@@ -48,12 +29,6 @@ PUBLISHED_PAGE = (2.7940e-08, 2.2352e-08, -1.1921e-07, 5.9605e-08, 1.5155e+05, -
 NOT_IN_ORBIT = ("week", "health", "iodc", "iode2", "iode3")
 
 
-def put(bits: list, parts: tuple, value: int):
-    places = [n for first, last in parts for n in range(first, last + 1)]
-    for n, bit in zip(places, f"{value % (1 << len(places)):0{len(places)}b}"):
-        bits[n - 1] = int(bit)
-
-
 def numbers(rng, issue: int, **fixed) -> dict:
     """Any number of the message as it is sent, without its scale"""
     result = {}
@@ -61,33 +36,6 @@ def numbers(rng, issue: int, **fixed) -> dict:
         count = sum(last - first + 1 for first, last in parts)
         result[name] = int(rng.integers(-(1 << count - 1), 1 << count - 1) if signed else rng.integers(0, 1 << count))
     return result | {"iodc": 0x300 | issue, "iode2": issue, "iode3": issue, "health": 0} | fixed
-
-
-def subframe(kind: int, rng, values: dict = None, ionosphere: tuple = None, page: int = 56) -> list:
-    """300 bits. All that is not given is random. The time and the parity come in stream()"""
-    bits = rng.integers(0, 2, 300).tolist()
-    put(bits, ((1, 8),), 0b10001011)
-    put(bits, ((50, 52),), kind)
-    for name, value in (values or {}).items():
-        if PLACES[name][0] == kind:
-            put(bits, PLACES[name][1], value)
-    if ionosphere:
-        put(bits, ((61, 68),), 0b01 << 6 | page)
-        for (first, _), value in zip(IONOSPHERE, ionosphere):
-            put(bits, ((first, first + 7),), value)
-    return bits
-
-
-def stream(subframes: list, time: int) -> np.ndarray:
-    """What is sent, 0 or 1, with two bits before it. time: when the first subframe starts, which has to fit its number"""
-    sent = [0, 0]
-    for n, bits in enumerate(subframes):
-        put(bits, ((31, 47),), (time // 6 + n + 1) % 100800)
-        for word in range(0, 300, 30):
-            data, d29, d30 = bits[word:word + 24], *sent[-2:]
-            sent += [bit ^ d30 for bit in data]
-            sent += [({29: d29, 30: d30}[last] + sum(data[int(n) - 1] for n in used.split())) % 2 for last, used in PARITY]
-    return np.array(sent)
 
 
 def decode(bits: np.ndarray, prn: int = 7, noise: float = 0.0, signs=1.0):

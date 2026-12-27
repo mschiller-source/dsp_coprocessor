@@ -4,7 +4,7 @@
 
     python -m unittest dsp_coproc_python.gnss.test_d1_1_0
 
-The numbers of the ICD, BDS-SIS-ICD-B1I-3.0, are written here a second time and not taken from the decoder.
+The data comes from d1_sender_1_0, which has the numbers of the ICD a second time.
 """
 import hashlib
 import unittest
@@ -15,6 +15,7 @@ import numpy as np
 
 from dsp_coproc_python.gnss import codes_1_0 as codes
 from dsp_coproc_python.gnss import d1_1_0
+from dsp_coproc_python.gnss.d1_sender_1_0 import NH, SCALES, parity, subframe, with_code
 from dsp_coproc_python.gnss.navigation_1_0 import Message
 from dsp_coproc_python.gnss.orbits_1_0 import KeplerOrbit
 from dsp_coproc_python.gnss.receiver_1_0 import Receiver
@@ -23,23 +24,6 @@ from dsp_coproc_python.gnss.search_1_0 import Found, Search
 from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1I
 from dsp_coproc_python.gnss.tracking_1_0 import Track, follow
 
-NH = [0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 0]
-PI = 3.1415926535898
-# Figures 5-8 to 5-10: for each subframe name -> (first bit, number of bits) of each piece, where the first bit of the subframe is 1
-PLACES = {
-    1: {"SatH1": [(43, 1)], "AODC": [(44, 5)], "URAI": [(49, 4)], "WN": [(61, 13)], "toc": [(74, 9), (91, 8)], "TGD1": [(99, 10)],
-        "TGD2": [(109, 4), (121, 6)], "a2": [(215, 11)], "a0": [(226, 7), (241, 17)], "a1": [(258, 5), (271, 17)], "AODE": [(288, 5)]},
-    2: {"dn": [(43, 10), (61, 6)], "Cuc": [(67, 16), (91, 2)], "M0": [(93, 20), (121, 12)], "e": [(133, 10), (151, 22)],
-        "Cus": [(181, 18)], "Crc": [(199, 4), (211, 14)], "Crs": [(225, 8), (241, 10)], "rootA": [(251, 12), (271, 20)],
-        "toe": [(291, 2)]},
-    3: {"toe": [(43, 10), (61, 5)], "i0": [(66, 17), (91, 15)], "Cic": [(106, 7), (121, 11)], "OmegaDot": [(132, 11), (151, 13)],
-        "Cis": [(164, 9), (181, 9)], "IDOT": [(190, 13), (211, 1)], "Omega0": [(212, 21), (241, 11)], "omega": [(252, 11), (271, 21)]}}
-# Tables 5-7, 5-10 and 5.2.4.10: field of KeplerOrbit, name above, number of bits, unit
-SCALES = (("af0", "a0", 24, 2**-33), ("af1", "a1", 22, 2**-50), ("af2", "a2", 11, 2**-66), ("delay", "TGD1", 10, 0.1e-9),
-          ("root_a", "rootA", 32, 2**-19), ("e", "e", 32, 2**-33), ("m0", "M0", 32, PI * 2**-31), ("delta_n", "dn", 16, PI * 2**-43),
-          ("omega0", "Omega0", 32, PI * 2**-31), ("omega_dot", "OmegaDot", 24, PI * 2**-43), ("i0", "i0", 32, PI * 2**-31),
-          ("i_dot", "IDOT", 14, PI * 2**-43), ("omega", "omega", 32, PI * 2**-31), ("cuc", "Cuc", 18, 2**-31), ("cus", "Cus", 18, 2**-31),
-          ("crc", "Crc", 18, 2**-6), ("crs", "Crs", 18, 2**-6), ("cic", "Cic", 18, 2**-31), ("cis", "Cis", 18, 2**-31))
 # What the satellite of these tests says, as whole numbers: signs and highest bits of all kinds
 SAID = {"SatH1": 0, "AODC": 1, "URAI": 0, "WN": 991, "toc": 45000 // 8, "TGD1": -123, "TGD2": 77, "a2": -3, "a0": -3088123, "a1": 1234567,
         "AODE": 1, "dn": -9999, "Cuc": -100001, "M0": -2000000001, "e": 0x80000001 // 64, "Cus": 99999, "Crc": 130000, "Crs": -130001,
@@ -62,51 +46,9 @@ IN_THE_FILE = (-5.913117201999e-04, 2.533617760037e-11, 0.0,
                1.152e+05, 0.0)
 
 
-def parity(bits: list) -> list:
-    """The rest of a long division by x^4 + x + 1"""
-    rest = [*bits, 0, 0, 0, 0]
-    for n in range(11):
-        if rest[n]:
-            for place in (0, 3, 4):
-                rest[n + place] ^= 1
-    return rest[11:]
-
-
-def subframe(time: int, said: dict, rng) -> list:
-    """300 bits. time: seconds of the week of BeiDou. What this subframe does not know is random"""
-    kind = time // 6 % 5 + 1
-    bits = rng.integers(0, 2, 301).tolist()  # bits[1] is the first one
-
-    def put(value: int, pieces: list):
-        digits = [value >> n & 1 for n in range(sum(count for _, count in pieces) - 1, -1, -1)]
-        for first, count in pieces:
-            bits[first:first + count], digits = digits[:count], digits[count:]
-
-    put(0b11100010010, [(1, 11)])
-    put(kind, [(16, 3)])
-    put(time, [(19, 8), (31, 12)])
-    for name, pieces in PLACES.get(kind, {}).items():
-        value = said[name]
-        if name == "toe":  # 17 bits, of which the first two are in subframe 2
-            value = value >> 15 if kind == 2 else value & 0x7FFF
-        put(value, pieces)
-    bits = bits[1:]
-    bits[26:30] = parity(bits[15:26])
-    for start in range(30, 300, 30):
-        one, two = bits[start:start + 11], bits[start + 11:start + 22]
-        for n, block in enumerate((one, two)):
-            bits[start + n:start + 30:2] = block + parity(block)
-    return bits
-
-
 def message(time: int, count: int, said: dict = SAID, seed: int = 1) -> list:
     rng = np.random.default_rng(seed)
     return sum((subframe((time + 6 * n) % 604800, said, rng) for n in range(count)), [])
-
-
-def signs(bits: list) -> np.ndarray:
-    """One value for each period of the code"""
-    return (1.0 - 2 * np.array(bits)[:, None]) @ (1.0 - 2 * np.array([NH])) if len(bits) else np.zeros(0)
 
 
 def track(values, prn: int = 24) -> Track:
@@ -119,7 +61,7 @@ def track(values, prn: int = 24) -> Track:
 
 
 def decode(bits: list, prn: int = 24) -> Message:
-    return d1_1_0.decode(track(signs(bits).ravel(), prn))
+    return d1_1_0.decode(track(with_code(bits).ravel(), prn))
 
 
 class Codes(unittest.TestCase):
@@ -180,7 +122,7 @@ class Decoder(unittest.TestCase):
 
     def test_time(self):
         """In the middle of a bit and of a subframe, with noise, and with both signs"""
-        values = signs(message(345600, 3)).ravel()[1007:]
+        values = with_code(message(345600, 3)).ravel()[1007:]
         values = values + np.random.default_rng(3).normal(0, 1.0, len(values))
         for sign in (1, -1):
             result = d1_1_0.decode(track(sign * values))
