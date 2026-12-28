@@ -1,7 +1,10 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """The program for a drive, without the board: with the model of the tracking block, and simulated samples in a ring"""
+import contextlib
 import datetime
+import io
+import sys
 import tempfile
 import threading
 import time
@@ -19,6 +22,7 @@ from dsp_coproc_python.gnss.finder_1_0 import BackgroundFinder
 from dsp_coproc_python.gnss.front_end_1_0 import BANDS
 from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds
 from dsp_coproc_python.gnss.live_receiver_1_0 import FEWEST, LiveReceiver, Position
+from dsp_coproc_python.gnss.nmea_1_0 import sentence
 from dsp_coproc_python.gnss.orbits_1_0 import LEAP_SECONDS, WEEK
 from dsp_coproc_python.gnss.packets_1_0 import LEVEL, Model
 from dsp_coproc_python.gnss.position_1_0 import from_geodetic
@@ -274,7 +278,7 @@ class Board(Folder):
 
         def receive(receiver, writer, stopped, say):
             sources.update(receiver.sources)
-            self.assertEqual(receiver.most, 12)
+            self.assertEqual((receiver.most, receiver.measured()), (12, 7e-7))
             ring.write((np.random.default_rng(1).normal(0, 1000, 2 * 56 * 20000)).astype(np.int16) & -256)
             for source in receiver.sources.values():
                 values = source.read(0, 140000)
@@ -287,7 +291,7 @@ class Board(Folder):
         ending = threading.Timer(1.0, ring.end)
         ending.start()
         signals = [program.SIGNALS[name] for name in ("gps", "b1c")]
-        self.assertTrue(program.on_board(signals, Knowledge(), None, lambda: False, 12, 0.0))
+        self.assertTrue(program.on_board(signals, Knowledge(), None, lambda: False, 12, 0.0, lambda: 7e-7))
         ending.join()
         self.assertEqual((list(sources), len(rings), rings[0].rate, rings[0].ring), (signals, 1, 14e6, None))
 
@@ -369,6 +373,24 @@ class Board(Folder):
         for ring in rings:
             self.addCleanup(ring.close)
         return rings
+
+    def test_clock_of_the_radio(self):
+        """It is only used if somebody asks for that, and it is read again each time. Without the file or without an antenna there is nothing"""
+        clock, asked = Path(self.folder, "drive.nmea"), []
+
+        def on_board(*arguments):
+            measured = arguments[6]
+            asked.append(measured())
+            clock.write_text(sentence("PDSPC,101010.00,-0.6640,10"))
+            asked.append(measured())
+            clock.unlink()
+            return True
+
+        for options in ([], ["--clock", str(clock)]):
+            with mock.patch.multiple(program, on_board=on_board, on_signal=mock.Mock()), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(sys, "argv", ["drive_receiver", str(self.log), *options]):
+                self.assertEqual(program.main(), 0)
+        self.assertEqual(asked, [None, None, None, -0.6640 * 1e-6])
 
     def test_waits_for_the_radio(self):
         rings, lines = self.waiting(4)

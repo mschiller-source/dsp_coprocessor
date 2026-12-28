@@ -5,13 +5,17 @@
  *
  *     STAND_IN_REFUSE   the name of a function that fails, such as set_rx_rate
  *     STAND_IN_CHANGE   what the radio makes of a setting: "rate 1.5" or "freq -200", in Hz, is added
- *     STAND_IN_FPGA     none: the FPGA has no channelizer. size: one with other blocks. stuck: its registers do not keep what is written
+ *     STAND_IN_FPGA     none: the FPGA has no channelizer. size: one with other blocks. stuck: its registers do not keep what is written.
+ *                       old: it does not measure the oscillator
  *     STAND_IN_EVENTS   "8180 overflow 500,20000 jump 7": at sample 8180, or at the next packet after it, UHD says that there was an overflow, and
  *                       500 samples are missing. In their order. The others are
  *                       jump: the same without a word. bad: a bad packet. back: the time goes back. to: goes on with this sample.
  *                       short: this packet has only so many samples, and the next one comes in its time
  *                       timeout, ended and usb: nothing comes any more
  *                       notime: the samples have no time
+ *     STAND_IN_GPS      "100 FILE": there is a GPS receiver on the board, and each time that the program asks how much it has sent, there are 100 bytes
+ *                       more of this file. The oscillator is 0.7 ppm too fast, and each time that the program asks for it 5 more seconds were measured
+ *     STAND_IN_GPS_GONE after so many questions how much it has sent, reading a register fails
  *
  * Sample n is n * 2654435761 modulo 2^32, with the lowest bit set. The first one is taken 5.25 seconds after the radio has started its clock.
  * Each packet has the 4090 samples, or how many the program asks for with spp=. What does not fit comes with the next call, as with UHD.
@@ -21,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <vector>
 
 #include "uhd/exception.hpp"
 #include "uhd/usrp/multi_usrp.hpp"
@@ -78,6 +83,53 @@ void event(uhd::rx_metadata_t &metadata) {
         metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
     if (is("bad"))
         metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET;
+}
+
+/* The GPS receiver on the board. Its bytes and the seconds of its clock were counted before the program begins, and both counters begin again at 0 soon */
+struct {
+    bool there;
+    uint32_t step, questions, sent = 0xFFFFFF00;
+    uint16_t seconds = 0xFFF8;
+    uint64_t periods = 0xFFFF00000000;
+    size_t used;
+    std::vector<unsigned char> bytes;
+    unsigned char last[256];
+} gps;
+
+void find_gps() {
+    const char *text = environment("STAND_IN_GPS");
+    int length = 0;
+    if (std::sscanf(text, "%" SCNu32 " %n", &gps.step, &length) != 1)
+        return;
+    gps.there = true;
+    if (std::FILE *file = std::fopen(text + length, "rb")) {
+        for (int next; (next = std::fgetc(file)) != EOF;)
+            gps.bytes.push_back(static_cast<unsigned char>(next));
+        std::fclose(file);
+    }
+}
+
+uint64_t gps_register(uint32_t number) {
+    switch (number) {
+    case 0:
+        return uint64_t{0x4B374F50} << 32 | 1 << 16 | (std::strcmp(environment("STAND_IN_FPGA"), "old") ? 8 : 5);
+    case 9:
+        gps.questions++;
+        if (*environment("STAND_IN_GPS_GONE") && gps.questions > std::strtoul(environment("STAND_IN_GPS_GONE"), nullptr, 10))
+            throw uhd::exception("the radio does not answer");
+        for (uint32_t n = 0; gps.questions > 1 && n < gps.step && gps.used < gps.bytes.size(); n++)
+            gps.last[gps.sent++ % 256] = gps.bytes[gps.used++];
+        return gps.sent;
+    case 12:
+        gps.seconds = static_cast<uint16_t>(gps.seconds + 5);
+        gps.periods = (gps.periods + 500000350) & 0xFFFFFFFFFFFF;
+        return uint64_t{gps.seconds} << 48 | gps.periods;
+    default:
+        uint64_t eight = 0;
+        for (uint32_t n = 0; n < 8; n++)
+            eight |= uint64_t{gps.last[(number - 16) * 8 + n]} << 8 * n;
+        return eight;
+    }
 }
 
 }  // namespace
@@ -149,6 +201,8 @@ uint64_t wb_iface::peek64(uint32_t address) {
         return 1 | 2 << 8; /* band 1 was too large */
     if (number == 104)
         return uint64_t{7680} << 32 | (!std::strcmp(fpga, "size") ? 1920 : 3840);
+    if (gps.there && number < 48)
+        return gps_register(number);
     const uint64_t value = uint64_t{radio.registers[number + 1]} << 32 | radio.registers[number];
     std::printf("stand-in for UHD: register %" PRIu32 " is %012" PRIx64 "\n", number, value);
     return value;
@@ -159,6 +213,7 @@ namespace usrp {
 multi_usrp::sptr multi_usrp::make(const device_addr_t &arguments) {
     std::printf("stand-in for UHD: %s\n", arguments.to_string().c_str());
     answer("make");
+    find_gps();
     return std::make_shared<multi_usrp>();
 }
 

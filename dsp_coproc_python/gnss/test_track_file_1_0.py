@@ -6,6 +6,7 @@ import io
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 from xml.etree import ElementTree
@@ -14,7 +15,9 @@ import numpy as np
 
 from dsp_coproc_python.gnss import track_file_1_0
 from dsp_coproc_python.gnss.drive_1_0 import MPH, Drive, Leg
-from dsp_coproc_python.gnss.track_file_1_0 import APART, HEADER, Point, TrackLog, distance, pieces, read_log, simplified, to_earth, to_gpx, to_kml
+from dsp_coproc_python.gnss.nmea_1_0 import sentence
+from dsp_coproc_python.gnss.track_file_1_0 import (APART, EARTH, HEADER, Point, TrackLog, beside, distance, pieces, read_log, simplified, to_earth, to_gpx,
+                                                   to_kml)
 
 START = datetime.datetime(2026, 12, 31, 23, 59, 50, tzinfo=datetime.timezone.utc)  # over the end of the year
 DRIVE = Drive((40.0, -3.7, 700.0), [Leg(5, 0), Leg(12, 100 * MPH), Leg(20, 100 * MPH, 90), Leg(10, 12, -30), Leg(5, 0)])
@@ -25,6 +28,21 @@ def points(drive=DRIVE, rate=5, begin=0.0, end=None) -> list:
     times = np.arange(begin, drive.seconds if end is None else end, 1 / rate)
     return [Point(START + datetime.timedelta(seconds=float(t)), *place, speed=float(speed), heading=90.0, satellites=12, accuracy=1.5)
             for t, place, speed in zip(times, drive.geodetic(times).tolist(), drive.speed(times))]
+
+
+def nmea(drive: list, sea: float = 50.0) -> str:
+    """What a receiver would say in these places, with a time in steps of 0.01 s"""
+    def angle(value: float, digits: int, sides: str) -> str:
+        minutes = round(abs(value) * 60e5)
+        return f"{minutes // 6000000:0{digits}}{minutes % 6000000 / 1e5:08.5f},{sides[value < 0]}"
+
+    result = []
+    for point in drive:
+        place = f"{angle(point.latitude, 2, 'NS')},{angle(point.longitude, 3, 'EW')}"
+        clock = f"{point.time:%H%M%S}.{point.time.microsecond // 10000:02}"
+        result += [sentence(f"GPRMC,{clock},A,{place},{point.speed * 3600 / 1852:.3f},{point.heading:.2f},{point.time:%d%m%y},,"),
+                   sentence(f"GPGGA,{clock},{place},1,{point.satellites:02},0.90,{point.height - sea:.1f},M,{sea:.1f},M,,")]
+    return "".join(result)
 
 
 def numbers(text: str) -> np.ndarray:
@@ -164,9 +182,39 @@ class Files(unittest.TestCase):
         self.assertAlmostEqual(float(first.get("lat")), 40.0, places=7)
         self.assertEqual(first.find(GPX + "time").text, "2026-12-31T23:59:50.000Z")
 
+    def test_beside(self):
+        """Another way 3 m to the north and 4 m to the east, with times of its own, over the end of the longitudes, and with a gap"""
+        for longitude in (-3.7, 179.9999):
+            drive = Drive((40.0, longitude, 700.0), DRIVE.legs)
+            ours = points(drive)
+            other = [replace(point, latitude=point.latitude + np.degrees(3 / EARTH), longitude=(point.longitude + np.degrees(
+                4 / EARTH / np.cos(np.radians(40))) + 180) % 360 - 180) for point in points(drive, rate=10, begin=0.05)]
+            away = beside(ours, other)
+            self.assertEqual(len(away), len(ours) - 1)  # the first one of ours is earlier
+            np.testing.assert_allclose(away, 5.0, atol=0.05)
+        there = [point for point in other if not 10 < (point.time - START).total_seconds() < 13]
+        self.assertEqual(len(beside(ours, there)), len(ours) - 1 - 16)  # from 10.0 to 13.0 s
+        for nothing in (([], other), (ours, []), (ours, other[:1]), (ours[:1], other)):
+            self.assertEqual(len(beside(*nothing)), 0)
+
+    def test_reference(self):
+        """Its way is in all files, and ours is as without it"""
+        drive, reference = points(end=20) + points(begin=30), points(rate=2, end=25)
+        few = ElementTree.fromstring(to_kml(drive, "A", reference))
+        for make, tag in ((to_kml, KML + "coordinates"), (to_earth, KML + "coordinates")):
+            alone, both = ([line.text for line in ElementTree.fromstring(make(drive, "A", other)).iter(tag)] for other in ((), reference))
+            self.assertEqual((len(both), set(alone) <= set(both)), (len(alone) + 1, True))
+        self.assertEqual([name.text for name in few.iter(KML + "name")][1], "Reference")
+        for root in (few, ElementTree.fromstring(to_earth(drive, "A", reference))):
+            styles = {style.get("id") for style in root.iter(KML + "Style")}
+            self.assertTrue({style.text[1:] for style in root.iter(KML + "styleUrl")} <= styles)
+        tracks = ElementTree.fromstring(to_gpx(drive, "A", reference)).findall(GPX + "trk")
+        self.assertEqual([(track.find(GPX + "name").text, len(list(track.iter(GPX + "trkpt")))) for track in tracks], [("A", 210), ("Reference", 50)])
+
     def test_nothing(self):
         for make in (to_kml, to_earth, to_gpx):
             ElementTree.fromstring(make([]))
+            ElementTree.fromstring(make([], "A", points()))
             ElementTree.fromstring(make(points()[:1]))
 
     def test_program(self):
@@ -179,6 +227,15 @@ class Files(unittest.TestCase):
                 track_file_1_0.main()
             self.assertEqual({path.name for path in Path(folder).iterdir()}, {"drive.csv", "drive.kml", "drive_earth.kml", "drive.gpx"})
             self.assertIn("260 positions", output.getvalue())
+            self.assertNotIn("reference", output.getvalue())
+            for text, expected in ((nmea(points(rate=2)), "104 positions of the reference. Beside it: half of ours less than 0.1 m, 95 % less than 0.2 m"),
+                                   ("", "0 positions of the reference. None at the same time as ours")):
+                other = Path(folder, "drive.nmea")
+                other.write_text(text)
+                with mock.patch.object(sys, "argv", ["track_file", str(log), "--reference", str(other)]), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    track_file_1_0.main()
+                self.assertIn(expected, output.getvalue())
             log.write_text(HEADER)
             with mock.patch.object(sys, "argv", ["track_file", str(log)]), contextlib.redirect_stderr(io.StringIO()) as output:
                 self.assertRaises(SystemExit, track_file_1_0.main)

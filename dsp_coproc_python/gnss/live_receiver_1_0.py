@@ -113,7 +113,9 @@ class LiveReceiver:
     """sources, block, load: see LiveTracker. The first signal is looked for first, and has to be enough for a position
 
     knowledge: orbits from a file, if there are any
-    oscillator: by how much that of the receiver is wrong, if that is known, such as 2e-6
+    oscillator: by how much that of the receiver is wrong, if that is known, such as 2e-6 if it is too slow
+    measured: says by how much it is too fast, as somebody has just measured it, or None. It only makes the first search for a satellite shorter.
+        The next one is as wide as without it. So nothing is lost if it is wrong or there is none
     now: gps_seconds() of the first sample as the computer has it, for a warm start. It may be wrong by minutes
     finder: a BackgroundFinder if there is no time to wait
     most: satellites that are followed at the same time. It gets less when the computer is too slow for so many
@@ -122,10 +124,11 @@ class LiveReceiver:
 
     def __init__(self, sources: dict, block: Callable, load: Optional[Callable] = None, knowledge: Optional[Knowledge] = None,
                  oscillator: float = 0.0, bandwidth: float = BANDWIDTH, begin: float = 0.0, finder: Optional[Finder] = None,
-                 blind: bool = True, now: Optional[float] = None, most: int = 64):
+                 blind: bool = True, now: Optional[float] = None, most: int = 64, measured: Callable = lambda: None):
         self.sources, self.first, self.knowledge = sources, next(iter(sources)), knowledge or Knowledge()
         self.tracker = LiveTracker(sources, block, load, bandwidth=bandwidth, begin=begin)
         self.begin, self.oscillator, self.finder, self.blind = self.tracker.time, oscillator, finder or Finder(sources), blind
+        self.measured = measured
         self.guess = gps_seconds(datetime.datetime.now(datetime.timezone.utc)) if now is None else now
         self.followed = {}      # Key -> Followed
         self.absent = {signal.key(prn): Absent() for signal in sources for prn in signal.prns}
@@ -230,11 +233,15 @@ class LiveReceiver:
         """Where to look for a satellite: the Doppler shift, and how far to each side. None if it cannot be there or be of use"""
         carrier = signal.carrier_of(prn)
         if self.motion is None:
-            orbit = self._warm(signal.key(prn))
+            orbit, drift = self._warm(signal.key(prn)), self.measured()
             if orbit is not None:
                 rate, _ = self._rate(orbit, (self.guess + self.tracker.time - self.begin) % WEEK, self.knowledge.place)
-                return -(rate / SPEED_OF_LIGHT + self.knowledge.drift) * carrier, WARM_WIDTH
-            return (self.oscillator * carrier, WIDTH) if signal is self.first else None
+                return -(rate / SPEED_OF_LIGHT + (self.knowledge.drift if drift is None else drift)) * carrier, WARM_WIDTH
+            if signal is not self.first:
+                return None
+            if drift is not None and self.absent[signal.key(prn)].tried == -math.inf:
+                return -drift * carrier, CLOCK_KNOWN_WIDTH
+            return self.oscillator * carrier, WIDTH
         if (signal.system, prn) in self.knowledge.unhealthy:
             return None
         orbit = self._orbit(signal.key(prn))

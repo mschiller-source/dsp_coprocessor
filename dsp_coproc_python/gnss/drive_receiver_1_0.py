@@ -31,6 +31,7 @@ from dsp_coproc_python.gnss.front_end_1_0 import BANDS, FrontEnd, bands_for
 from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds, write_whole
 from dsp_coproc_python.gnss.live_front_end_1_0 import LiveFrontEnd, first_packet, make_rings
 from dsp_coproc_python.gnss.live_receiver_1_0 import LiveReceiver, Position
+from dsp_coproc_python.gnss.nmea_1_0 import clock_error
 from dsp_coproc_python.gnss.orbits_1_0 import Orbits
 from dsp_coproc_python.gnss.packets_1_0 import Model
 from dsp_coproc_python.gnss.recordings_1_0 import RECORDINGS
@@ -226,7 +227,8 @@ def with_front_end(dma: Sgdma, ring: SampleRing, signals: list):
             band.close()
 
 
-def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float, say: Callable = say_now) -> bool:
+def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float,
+             measured: Callable = lambda: None, say: Callable = say_now) -> bool:
     """Whether the samples have ended as they should"""
     found = wait_for_rings(stopped, say)
     if not found:
@@ -243,8 +245,8 @@ def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Calla
                 finder = BackgroundFinder(sources)  # before there are other threads that use the hardware
                 try:
                     with front_end, FastCoprocessor(dma) as block:
-                        receive(LiveReceiver(sources, lambda _: block, block.memory.load, knowledge, oscillator, finder=finder, most=most),
-                                writer, stopped, say)
+                        receive(LiveReceiver(sources, lambda _: block, block.memory.load, knowledge, oscillator, finder=finder, most=most,
+                                             measured=measured), writer, stopped, say)
                 finally:
                     finder.close()
         return all(ring.state != FAILED for ring in found)
@@ -270,7 +272,9 @@ def main() -> int:
     parser.add_argument("--most", type=int, default=24, help="satellites that are followed at the same time. Default: %(default)s")
     parser.add_argument("--state", type=Path, help="file with the orbits and the place for the next start. Default: receiver_state.json beside the log")
     parser.add_argument("--orbits", type=Path, help="file in the format RINEX 3 with orbits of this day, for a quick first position")
-    parser.add_argument("--oscillator", type=float, default=0.0, help="by how much that of the radio is wrong, such as 2e-6")
+    parser.add_argument("--oscillator", type=float, default=0.0, help="by how much that of the radio is wrong, such as 2e-6 if it is too slow")
+    parser.add_argument("--clock", type=Path, help="file of usrp_source --gps, which says how wrong the oscillator is now. The first search takes "
+                                                   "less time then. It works as without it if there is no such file, or nothing about that in it")
     parser.add_argument("--recording", nargs=2, metavar=("NAME", "FILE"), help=f"in place of live samples. NAME: {', '.join(RECORDINGS)}")
     parser.add_argument("--seconds", type=float, help="of the recording")
     arguments = parser.parse_args()
@@ -295,7 +299,8 @@ def main() -> int:
             name, path = arguments.recording
             from_recording(name, Path(path), arguments.seconds, signals, knowledge, writer, stop.is_set, arguments.most)
         else:
-            fine = on_board(signals, knowledge, writer, stop.is_set, arguments.most, arguments.oscillator)
+            fine = on_board(signals, knowledge, writer, stop.is_set, arguments.most, arguments.oscillator,
+                            partial(clock_error, arguments.clock) if arguments.clock else lambda: None)
     finally:
         writer.close()
         print(f"{writer.count} positions in {arguments.log}")

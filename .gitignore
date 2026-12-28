@@ -9,6 +9,12 @@ vunit_out/
 *.vcd
 *.fst
 *.ghw
+# Where somebody has been
+*.nmea
+*.kml
+*.gpx
+drive*.csv
+receiver_state.json
 # Vivado
 *.jou
 *.log

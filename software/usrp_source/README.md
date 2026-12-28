@@ -58,6 +58,28 @@ bands from where the radio really is, and switches it on before the stream begin
 
 Every 10 seconds the program says the level of each band, and if samples were too large for its filter.
 
+## The GPS receiver on the board of the radio
+
+Some radios have one, here a u-blox MAX-M10S. It cannot correct the oscillator of the radio, but the FPGA can measure how wrong it is. The program writes
+both down while it takes samples, if it is asked to:
+
+```
+build/software/usrp_source --channelizer --gps drive.nmea --memory /dev/dsp-coproc-bands --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin
+```
+
+- **What is in the file:** the NMEA sentences of the receiver as they come, twice a second, and every 10 seconds one about the oscillator:
+  `$PDSPC,123519.00,-0.6640,10*6D` says that at 12:35:19 UTC it was 0.664 ppm too slow. The other programs read it with
+  [nmea_1_0.py](../../dsp_coproc_python/gnss/nmea_1_0.py), and most programs for maps can too.
+- **It has your position in it.** Git ignores `*.nmea` here. What the program says on the screen has no position.
+- **What it is for:** a [reference](../../docs/live_samples.md#next-to-another-receiver) for our own positions, and a shorter first search.
+- **Nothing depends on it.** Without an antenna, or when the receiver says nothing, the samples come as always. The line every 10 seconds then ends with
+  `GPS: no position` or `GPS: silent`. If the disk is full or the FPGA does not answer any more, only this file ends. The samples themselves are never changed.
+- **It needs its own antenna and time:** about 5 minutes under the open sky after the radio was switched on, because it has no battery.
+- **It needs registers in the FPGA** that the B210 of Ettus does not have, with the bytes from the receiver and the measured clock. The program ends at once if
+  they are missing. It reads them itself, because UHD only finds a GPS receiver if that has already been set up when UHD begins.
+
+A thread of its own does this, without real-time priority, so an SD card that takes long to write does not hold the samples up.
+
 ## Without a KR260, on a PC
 
 A radio can be tested with a PC that has USB 3, and without an antenna for navigation satellites: 2.4 GHz is full of Wi-Fi and Bluetooth. The
@@ -108,5 +130,5 @@ It ends with the state "failed" if the radio sends nothing for a second, if UHD 
 
 ## Test
 
-`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, with the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp). To compile it for that:
+`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, with the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS receiver. To compile it for that:
 `make -C software/usrp_source UHD=stand_in`.

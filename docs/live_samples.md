@@ -30,6 +30,7 @@ flowchart LR
 | [live_tracking_1_0.py](../dsp_coproc_python/gnss/live_tracking_1_0.py) | Follows satellites that come and go |
 | [motion_1_0.py](../dsp_coproc_python/gnss/motion_1_0.py) | A Kalman filter over the position, the speed and the clock |
 | [track_file_1_0.py](../dsp_coproc_python/gnss/track_file_1_0.py) | Writes the way of a drive, and makes files for Google Earth, Google Maps and others from it |
+| [nmea_1_0.py](../dsp_coproc_python/gnss/nmea_1_0.py) | Reads what another GPS receiver says, such as the one on the board of the radio |
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B210 or one like it. Links to a library under the GPL, and can be removed |
 | [channelizer](../ip/channelizer/docs/channelizer_1_0.md) | The front end for the FPGA of the radio, so that USB carries only the bands |
@@ -113,6 +114,18 @@ python -m dsp_coproc_python.gnss.track_file_1_0 drive.csv
 
 makes `drive_earth.kml` for Google Earth, with colours for the speed and the time, `drive.kml` for Google Maps (in My Maps, "Import"), and `drive.gpx`.
 
+### Next to another receiver
+
+`usrp_source --gps drive.nmea` writes down what the [GPS receiver on the board of the radio](../software/usrp_source/README.md#the-gps-receiver-on-the-board-of-the-radio)
+says. Any other receiver that writes NMEA sentences will do too:
+
+```
+python -m dsp_coproc_python.gnss.track_file_1_0 drive.csv --reference drive.nmea
+```
+
+All three files then have its way as a thin line beside ours, and the program says how far ours was beside it: half of the positions less than so many metres, 95 %, and
+all. The reference is not the truth. It is wrong by some metres itself, and its antenna is in another place on the roof.
+
 ## The program for a drive
 
 ```
@@ -130,6 +143,9 @@ It waits for the samples, and ends with Ctrl+C or when they end. Every 5 s it sa
   1.2 s, with a clock that was wrong by a minute and a place that was 3.5 km off. The position comes when four of them have said the time, which each does every 6 s.
 - **If it is too slow,** samples are written over before they were used. Then it goes on with the newest ones, as after a tunnel, and from then on it follows a quarter
   fewer satellites, but at least 8. `--most` sets how many it begins with.
+- **`--clock drive.nmea`** takes from the same file how wrong the oscillator of the radio is, as its FPGA has just measured it. The first search for each satellite then
+  goes over ±5 kHz instead of ±9.5 kHz. Nothing depends on that: without the file, without an antenna at the other receiver, or if the number is wrong,
+  the next search is as wide as without it. Once there is a position the receiver knows its clock better than that.
 - **Dates:** a satellite says only every 30 s which week it is. Positions from before that get their date afterwards.
 
 **Without the board** it takes one of the [recordings](gnss_receiver.md), with the model of the FPGA, which is 5 to 13 times slower than real time:

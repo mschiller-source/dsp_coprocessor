@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -13,6 +14,8 @@ import numpy as np
 from dsp_coproc_python.channelizer_1_0 import gnss_channelizer
 from dsp_coproc_python.gnss import drive_receiver_1_0
 from dsp_coproc_python.gnss.front_end_1_0 import BANDS
+from dsp_coproc_python.gnss.nmea_1_0 import clock_error, read_positions, sentence
+from dsp_coproc_python.gnss.test_track_file_1_0 import nmea, points
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing
 
 FOLDER = Path(__file__).resolve().parent
@@ -149,6 +152,78 @@ class Source(unittest.TestCase):
                 self.assertIn("usrp_source", program.communicate(timeout=20)[1])
                 self.assertEqual(program.returncode, 2)
 
+    def test_gps(self):
+        """All good sentences of the receiver on the board are in the file, and by how much the oscillator is wrong. The samples are as without it"""
+        drive = nmea(points(rate=2)[:40])
+        noise = "\xff$GPGGA,1\r\n$GPRMC,101010.00,V*00\r\n\r\n$" + "x" * 300 + "\r\n"  # damaged, not whole, and much too long
+        text = noise + drive[:3000].replace("\n", "\r\n") + noise + drive[3000:].replace("\n", "\r\n")
+        sent, log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
+        sent.write_text(text, encoding="latin-1", newline="")
+        for step in (1500, 137, 256):  # bytes in 30 ms. With the first number most are written over before they can be read
+            with self.subTest(step=step):
+                log.write_text("before\n")
+                program = self.start("--gps", str(log), "--report", "1000", STAND_IN_GPS=f"{step} {sent}")
+                end = time.monotonic() + 15
+                while drive.splitlines()[-1] not in log.read_text() and time.monotonic() < end:
+                    self.assertIsNone(program.poll())
+                    time.sleep(0.02)
+                program.send_signal(signal.SIGTERM)
+                output, problems = program.communicate(timeout=20)
+                self.assertEqual((program.returncode, problems), (0, ""))
+                self.check([])
+                lines = log.read_text().splitlines()
+                self.assertEqual(lines[0], "before")
+                own = [line for line in lines if line.startswith("$PDSPC")]
+                if step == 1500:
+                    self.assertLess(set(lines[1:]) - set(own), set(drive.splitlines()))
+                    continue
+                cut = drive[:3000].splitlines()[-1] + drive[3000:].splitlines()[0]  # the noise is in the middle of this one
+                self.assertEqual([line for line in lines[1:] if line not in own], [line for line in drive.splitlines() if line != cut])
+                self.assertEqual(len(read_positions(log)), 39)
+                # The stand-in makes 5 seconds of its clock each time, and 0.7 ppm too many
+                self.assertEqual(len(own), sum("RMC" in line for line in lines) // 2)
+                self.assertTrue(all(",0.7000,10*" in line for line in own), own)
+                self.assertAlmostEqual(clock_error(log), 0.7e-6, places=12)
+                self.assertIn("dB; GPS: 12 satellites, oscillator +0.700 ppm\n", output)
+                self.assertIn("master_clock_rate=1000000,enable_user_regs=1\n", output)
+
+    def test_gps_without_a_position(self):
+        """As without an antenna, and with a receiver that says nothing: the samples come all the same, and it says so"""
+        sent, log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
+        for text, state in ((sentence("GPRMC,,V,,,,,,,,,") + sentence("GPGGA,,,,,,0,00,99.99,,,,,,"), "GPS: no position"), ("", "GPS: silent")):
+            with self.subTest(state=state):
+                sent.write_text(text)
+                log.unlink(missing_ok=True)
+                program = self.start("--gps", str(log), "--report", "1000", STAND_IN_GPS=f"100 {sent}")
+                while not log.exists() or len(log.read_text()) < len(text):
+                    self.assertIsNone(program.poll())
+                    time.sleep(0.02)
+                program.send_signal(signal.SIGTERM)
+                output, problems = program.communicate(timeout=20)
+                self.assertEqual((program.returncode, problems, log.read_text()), (0, "", text))
+                self.assertIn(f"dB; {state}\n", output)
+                self.check([])
+
+    def test_gps_fails(self):
+        """While samples come, that only ends the log. Before that it is a mistake in how the program was started"""
+        sent, log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
+        sent.write_text(nmea(points()[:9]))
+        for name, environment, message in ((log, dict(STAND_IN_GPS_GONE="4"), "the radio does not answer"), ("/dev/full", {}, "cannot write its file: No space")):
+            with self.subTest(message=message):
+                program = self.start("--gps", str(name), "--report", "1000", STAND_IN_GPS=f"200 {sent}", **environment)
+                self.assertIn(f"nothing more from the GPS receiver: {'' if name == '/dev/full' else 'cannot read a register of the radio: '}{message}",
+                              program.stderr.readline())
+                time.sleep(0.05)
+                self.assertIsNone(program.poll())
+                program.send_signal(signal.SIGTERM)
+                output, _ = program.communicate(timeout=20)
+                self.assertEqual(program.returncode, 0)
+                self.assertRegex(output, f"dB; GPS: .*{message}.*\n")
+                self.check([])
+        for path, environment, message in ((str(log), {}, "no registers for a GPS receiver"), (str(log), dict(STAND_IN_GPS=f"9 {sent}", STAND_IN_FPGA="old"),
+                                           "no registers for a GPS receiver"), ("/nowhere/x", dict(STAND_IN_GPS=f"9 {sent}"), "cannot write /nowhere/x: No such")):
+            self.assertIn(message, self.run_it("--gps", path, "--seconds", "0.1", code=1, **environment)[1])
+
     def test_stopped(self):
         program = self.start()
         while not program.stdout.readline().startswith("stand-in for UHD: streams"):
@@ -166,8 +241,9 @@ class Bands(Source):
     BLOCK = CHANNELIZER.samples
 
     # Those of the wide stream are not for this one
-    test_all_samples = test_other_formats = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
+    test_all_samples = test_gps = test_other_formats = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
     test_the_radio_fails = test_refused_settings = test_options = test_stopped = None
+    test_gps_without_a_position = test_gps_fails = None
 
     def start(self, *options, **environment) -> subprocess.Popen:
         command = [self.program, "--channelizer", "--ring", self.file, "--memory", self.memory, "--bytes", str(1 << 24), *options]
@@ -217,6 +293,20 @@ class Bands(Source):
             self.assertIn(f"stand-in for UHD: register {98 + 2 * number} is {step:012x}\n", output)
         self.assertLess(output.index("register 102 is"), output.index("channelizer on"))
         self.assertLess(output.index("channelizer on"), output.index("streams"))
+
+    def test_with_gps(self):
+        """Both use the registers of the radio, from two threads"""
+        sent, log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
+        sent.write_text(nmea(points()[:60]))
+        program = self.start("--gps", str(log), "--report", "0.001", STAND_IN_GPS=f"200 {sent}")
+        while not log.exists() or len(read_positions(log)) < 60:
+            self.assertIsNone(program.poll())
+            program.stdout.readline()  # there are so many that it would have to wait
+        program.send_signal(signal.SIGTERM)
+        output, problems = program.communicate(timeout=20)
+        self.assertEqual((program.returncode, problems), (0, ""))
+        self.check([])
+        self.assertRegex(output, r"levels -4.. dB -4.. dB .too large!. -4.. dB; GPS: 12 satellites, oscillator \+0.700 ppm\n")
 
     def test_same_bands_as_the_front_end(self):
         self.assertEqual([band.center for band in BANDS], [1582.5e6 + channel.frequency for channel in self.CHANNELIZER.channels])

@@ -9,18 +9,24 @@
  * It is C++, unlike the rest, because the C interface of UHD has no way to the registers of additions to the FPGA of a B210.
  */
 #include <getopt.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <uhd/exception.hpp>
@@ -56,6 +62,8 @@ void on_signal(int) {
                "  --clock SOURCE     internal if not given, or external for 10 MHz at the input REF\n"
                "  --device ARGS      for UHD, type=b200,num_recv_frames=1000,recv_frame_size=16360 if not given. fpga=FILE is the image of the FPGA\n"
                "  --stream ARGS      for UHD, spp=4090 for sc8 and nothing for the others if not given. Not with --channelizer\n"
+               "  --gps FILE         puts what the GPS receiver on the board of the radio says behind the end of this file: where it is, the time, and by how\n"
+               "                     much the oscillator of the radio is wrong. Only with an FPGA that has registers for it. It changes no samples\n"
                "  --seconds X        stop after so much time. Without it, it runs until SIGINT or SIGTERM\n"
                "  --report X         seconds between two lines about losses and level: 10 if not given\n",
                code ? stderr : stdout);
@@ -110,9 +118,22 @@ constexpr uint32_t name = 0x4348414E, major = 1;     /* "CHAN" */
 enum : uint32_t { ON = 96, SATURATED = 97, STEPS = 98, SIZE = 104 };
 }  // namespace channelizer
 
+/* The additions to the FPGA of the radio for its GPS receiver, a u-blox M10: docs/registers.md of the project with that FPGA. The receiver sends NMEA
+ * sentences, and the FPGA keeps the last bytes of them. So this needs nothing of UHD, which only looks for a GPS receiver when it begins */
+namespace gps {
+constexpr uint32_t name = 0x4B374F50, major = 1, least_minor = 6;   /* "K7OP". The clock is measured from 1.6 on */
+enum : uint32_t { NAME = 0, RECEIVED = 9, CLOCK = 12, BYTES = 16 };
+constexpr uint32_t kept = 256;                      /* bytes */
+constexpr double clock_rate = 100e6;                /* that is counted from one pulse to the next */
+constexpr auto pause = std::chrono::milliseconds(30);   /* The bytes would be written over after 67 ms, at 38400 baud without a break */
+constexpr uint32_t seconds_for_clock = 10;          /* That makes 0.001 ppm of the steps of 10 ns */
+constexpr auto silence = std::chrono::seconds(3);
+constexpr size_t longest = 120;                     /* characters in a sentence. The standard says 82 */
+}  // namespace gps
+
 struct settings {
     double rate = 61.44e6, center = channelizer::usual_center, gain = 50, seconds = INFINITY, report = 10, repeat = 65536, bytes = 0;
-    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring;
+    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring, gps;
     std::string device = "type=b200,num_recv_frames=1000,recv_frame_size=16360";
     uint32_t bits = 8;
     bool cached = false, channelizer = false, has_stream = false;
@@ -127,7 +148,7 @@ public:
     explicit radio(const settings &wanted) {
         /* Then a sample is one period of its clock, and nothing in the radio changes the rate */
         const std::string arguments = wanted.device + (wanted.device.empty() ? "" : ",") + text("master_clock_rate=%.0f", wanted.rate) +
-                                      (wanted.channelizer ? ",enable_user_regs=1" : "");
+                                      (wanted.channelizer || !wanted.gps.empty() ? ",enable_user_regs=1" : "");
         const double stream_rate = wanted.channelizer ? wanted.rate * channelizer::samples / channelizer::period : wanted.rate;
         usrp = doing("open the radio", [&] { return uhd::usrp::multi_usrp::make(uhd::device_addr_t(arguments)); });
         doing("set the clock", [&] { usrp->set_clock_source(wanted.clock, 0); });
@@ -147,6 +168,16 @@ public:
         const double gain = doing("read the gain", [&] { return usrp->get_rx_gain(0); });
         if (std::fabs(rate - wanted.rate) > 1e-3 || std::fabs(center - wanted.center) > 100)
             throw failure(text("the radio makes %.3f Hz at %.3f Hz of what was asked for", rate, center));
+        if (wanted.channelizer || !wanted.gps.empty()) {
+            registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
+            if (!registers)
+                throw failure("this version of UHD has no way to the registers of the radio");
+        }
+        if (!wanted.gps.empty()) {
+            const uint64_t found = read(gps::NAME);
+            if (found >> 32 != gps::name || (found >> 16 & 0xFFFF) != gps::major || (found & 0xFFFF) < gps::least_minor)
+                throw failure("the FPGA of this radio has no registers for a GPS receiver. The image of the FPGA is fpga= in --device");
+        }
         if (wanted.channelizer)
             switch_channelizer_on(wanted.center);
         uhd::stream_args_t stream("sc16", wanted.format);
@@ -170,13 +201,22 @@ public:
         started = true;
     }
 
+    /* A register that somebody added to the FPGA. From any thread */
+    uint64_t read(uint32_t number) {
+        const std::lock_guard<std::mutex> lock(registers_in_use);
+        return doing("read a register of the radio", [&] { return registers->peek64(number * 8); });
+    }
+
+    void write(uint32_t number, uint32_t value) {
+        const std::lock_guard<std::mutex> lock(registers_in_use);
+        doing("write a register of the radio", [&] { registers->poke32(number * 4, value); });
+    }
+
     /* Bit n: samples of band n were too large since the last time */
     uint32_t saturated() {
-        return doing("read a register of the radio", [&] {
-            const uint64_t state = registers->peek64(channelizer::SATURATED * 8);
-            registers->poke32(channelizer::SATURATED * 4, 0);
-            return static_cast<uint32_t>(state >> 8);
-        });
+        const uint64_t state = read(channelizer::SATURATED);
+        write(channelizer::SATURATED, 0);
+        return static_cast<uint32_t>(state >> 8);
     }
 
     ~radio() {
@@ -196,32 +236,188 @@ public:
 private:
     uhd::usrp::multi_usrp::sptr usrp;
     uhd::wb_iface::sptr registers;
+    std::mutex registers_in_use;
     bool started = false;
 
     void switch_channelizer_on(double wanted_center) {
         using namespace channelizer;
-        registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
-        if (!registers)
-            throw failure("this version of UHD has no way to the registers of the radio");
-        const uint64_t found = doing("read a register of the radio", [&] { return registers->peek64(ON * 8); });
+        const uint64_t found = read(ON);
         if (found >> 32 != name || (found >> 16 & 0xFFFF) != major)
             throw failure("the FPGA of this radio has no channelizer of version 1. The image of the FPGA is fpga= in --device");
-        const uint64_t size = doing("read a register of the radio", [&] { return registers->peek64(SIZE * 8); });
-        if (size != (static_cast<uint64_t>(period) << 32 | samples))
+        if (read(SIZE) != (static_cast<uint64_t>(period) << 32 | samples))
             throw failure("the channelizer of this radio has blocks of another size");
         for (uint32_t n = 0; n < number_of_bands; n++) {
             /* From where the radio really is. 48 bits are a full turn */
             const auto step = static_cast<uint64_t>(std::llround((center - bands[n].at(wanted_center)) / rate * 0x1p48)) & 0xFFFFFFFFFFFF;
-            const uint64_t back = doing("write a register of the radio", [&] {
-                registers->poke32((STEPS + 2 * n) * 4, static_cast<uint32_t>(step));
-                registers->poke32((STEPS + 2 * n + 1) * 4, static_cast<uint32_t>(step >> 32));
-                return registers->peek64((STEPS + 2 * n) * 8);
-            });
-            if (back != step)
+            write(STEPS + 2 * n, static_cast<uint32_t>(step));
+            write(STEPS + 2 * n + 1, static_cast<uint32_t>(step >> 32));
+            if (read(STEPS + 2 * n) != step)
                 throw failure("a register of the radio does not keep what was written");
         }
         /* The clock has its rate now, and the channelizer begins cleanly */
-        doing("switch the channelizer on", [&] { registers->poke32(ON * 4, 1); });
+        write(ON, 1);
+    }
+};
+
+/* What the GPS receiver on the board says, for a file, in a thread of its own. The file has its sentences, and for the clock of the radio one like them:
+ *
+ *     $PDSPC,123519.00,-0.6640,10*6D       at 12:35:19 UTC the oscillator was 0.664 ppm too slow, over 10 seconds
+ *
+ * It must never disturb the samples. So its problems do not end the program, and it waits for the disk alone. */
+class gps_log {
+public:
+    gps_log(radio &with, const std::string &path) : usrp(with), file(std::fopen(path.c_str(), "a")) {
+        if (!file)
+            throw failure(text("cannot write %s: %s", path.c_str(), std::strerror(errno)));
+        have = static_cast<uint32_t>(usrp.read(gps::RECEIVED));
+        clock = usrp.read(gps::CLOCK);
+        thread = std::thread([this] { work(); });
+    }
+
+    ~gps_log() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            ends = true;
+        }
+        wake.notify_all();
+        thread.join();
+        std::fclose(file);
+    }
+    gps_log(const gps_log &) = delete;
+    gps_log &operator=(const gps_log &) = delete;
+
+    /* For a line on the screen, which must not say where that is */
+    std::string state() const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!problem.empty())
+            return "GPS: " + problem;
+        if (std::chrono::steady_clock::now() - heard > gps::silence)
+            return "GPS: silent";
+        return (satellites ? text("GPS: %d satellites", satellites) : std::string("GPS: no position")) + ppm;
+    }
+
+private:
+    radio &usrp;
+    std::FILE *file;
+    uint32_t have;          /* bytes that were taken, modulo 2^32 */
+    uint64_t clock;         /* the register when the clock was written down */
+    std::string sentence, moment;
+    std::chrono::steady_clock::time_point synced;
+    std::thread thread;
+    mutable std::mutex mutex;   /* for all below */
+    std::condition_variable wake;
+    bool ends = false;
+    std::chrono::steady_clock::time_point heard;
+    int satellites = 0;     /* 0 without a position */
+    std::string ppm, problem;
+
+    void work() {
+        const sched_param ordinary = {};    /* It would have the priority of the samples */
+        pthread_setschedparam(pthread_self(), SCHED_OTHER, &ordinary);
+        try {
+            for (std::unique_lock<std::mutex> lock(mutex); !wake.wait_for(lock, gps::pause, [this] { return ends; });) {
+                lock.unlock();
+                take_bytes();
+                lock.lock();
+            }
+        } catch (const std::exception &what) {
+            std::fprintf(stderr, "usrp_source: nothing more from the GPS receiver: %s\n", what.what());
+            const std::lock_guard<std::mutex> lock(mutex);
+            problem = what.what();
+        }
+    }
+
+    void take_bytes() {
+        const auto received = static_cast<uint32_t>(usrp.read(gps::RECEIVED));
+        if (received - have > gps::kept) {  /* Some were written over */
+            have = received - gps::kept;
+            sentence.clear();
+        }
+        bool written = false;
+        while (have != received) {
+            const uint64_t eight = usrp.read(gps::BYTES + have % gps::kept / 8);
+            do {
+                written |= take(static_cast<char>(eight >> have % 8 * 8));
+                have++;
+            } while (have != received && have % 8);
+        }
+        if (!written)
+            return;
+        bool good = !std::fflush(file);
+        const auto now = std::chrono::steady_clock::now();
+        if (good && now - synced > std::chrono::seconds(1)) {
+            synced = now;
+            good = !fdatasync(fileno(file)) || errno == EINVAL; /* That is a file which is not on a disk */
+        }
+        if (!good)
+            throw failure(text("cannot write its file: %s", std::strerror(errno)));
+    }
+
+    /* Whether something was written */
+    bool take(char next) {
+        if (next == '$')
+            sentence.clear();
+        if (next != '\r' && next != '\n') {
+            if (sentence.size() < gps::longest)
+                sentence += next;
+            return false;
+        }
+        const bool good = is_right(sentence);
+        if (good) {
+            std::fprintf(file, "%s\n", sentence.c_str());
+            understand();
+        }
+        sentence.clear();
+        return good;
+    }
+
+    static unsigned sum(const std::string &characters) {
+        unsigned result = 0;
+        for (const char character : characters)
+            result ^= static_cast<unsigned char>(character);
+        return result;
+    }
+
+    static bool is_right(const std::string &line) {
+        const size_t star = line.size() - 3;
+        return line.size() > 8 && line[0] == '$' && line[star] == '*' && line.substr(star + 1) == text("%02X", sum(line.substr(1, star - 1)));
+    }
+
+    /* The satellites of GGA, and the time of RMC for the next line about the clock */
+    void understand() {
+        std::vector<std::string> fields(1);
+        for (const char character : sentence.substr(0, sentence.size() - 3)) {
+            if (character == ',')
+                fields.emplace_back();
+            else
+                fields.back() += character;
+        }
+        const std::string kind = fields[0].size() == 6 ? fields[0].substr(3) : "";
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            heard = std::chrono::steady_clock::now();
+            if (kind == "GGA" && fields.size() > 7)
+                satellites = fields[6].empty() || fields[6] == "0" ? 0 : std::max(1, std::atoi(fields[7].c_str()));
+        }
+        if (kind == "RMC" && fields.size() > 1 && !fields[1].empty()) {
+            moment = fields[1];
+            measure_clock();
+        }
+    }
+
+    /* The register counts the good seconds in its upper 16 bits, and the periods of the clock in them in the others. Both begin again at 0 */
+    void measure_clock() {
+        const uint64_t now = usrp.read(gps::CLOCK);
+        const auto seconds = static_cast<uint16_t>((now >> 48) - (clock >> 48));
+        if (seconds < gps::seconds_for_clock)
+            return;
+        const uint64_t periods = (now - clock) & 0xFFFFFFFFFFFF;
+        clock = now;
+        const double error = (static_cast<double>(periods) / (seconds * gps::clock_rate) - 1) * 1e6;
+        const std::string line = text("PDSPC,%s,%.4f,%u", moment.c_str(), error, static_cast<unsigned>(seconds));
+        std::fprintf(file, "$%s*%02X\n", line.c_str(), sum(line));
+        const std::lock_guard<std::mutex> lock(mutex);
+        ppm = text(", oscillator %+.3f ppm", error);
     }
 };
 
@@ -447,12 +643,13 @@ private:
     }
 };
 
-void report(const output &samples, const progress &state, radio &usrp) {
+void report(const output &samples, const progress &state, radio &usrp, const gps_log *gps) {
     uint64_t missing;
     const sample_ring *ring = samples.one();
     const uint64_t gaps = sample_ring_gaps(ring, &missing), written = sample_ring_written(ring);
-    std::printf("%.1f s: %" PRIu64 " gaps with %" PRIu64 " samples, %.2g of all; %" PRIu64 " overflows, %" PRIu64 " bad packets; %s\n", samples.seconds(), gaps,
-                missing, written ? static_cast<double>(missing) / static_cast<double>(written) : 0, state.overflows, state.bad, samples.levels(usrp).c_str());
+    std::printf("%.1f s: %" PRIu64 " gaps with %" PRIu64 " samples, %.2g of all; %" PRIu64 " overflows, %" PRIu64 " bad packets; %s%s\n", samples.seconds(), gaps,
+                missing, written ? static_cast<double>(missing) / static_cast<double>(written) : 0, state.overflows, state.bad, samples.levels(usrp).c_str(),
+                gps ? ("; " + gps->state()).c_str() : "");
     std::fflush(stdout);
 }
 
@@ -461,7 +658,7 @@ settings read_options(int argc, char **argv) {
                                      {"repeat", 1, nullptr, 'p'}, {"rate", 1, nullptr, 'R'},   {"center", 1, nullptr, 'C'},  {"gain", 1, nullptr, 'g'},
                                      {"format", 1, nullptr, 'f'}, {"antenna", 1, nullptr, 'a'}, {"clock", 1, nullptr, 'k'},  {"device", 1, nullptr, 'd'},
                                      {"stream", 1, nullptr, 's'}, {"seconds", 1, nullptr, 'S'}, {"report", 1, nullptr, 'e'}, {"channelizer", 0, nullptr, 'n'},
-                                     {"help", 0, nullptr, 'h'},   {nullptr, 0, nullptr, 0}};
+                                     {"gps", 1, nullptr, 'G'},    {"help", 0, nullptr, 'h'},    {nullptr, 0, nullptr, 0}};
     settings wanted;
     bool has_repeat = false;
     for (int found; (found = getopt_long(argc, argv, "", options, nullptr)) != -1;) {
@@ -482,6 +679,7 @@ settings read_options(int argc, char **argv) {
         case 's': wanted.stream = optarg; wanted.has_stream = true; break;
         case 'S': wanted.seconds = number(optarg, "seconds"); break;
         case 'e': wanted.report = number(optarg, "report"); break;
+        case 'G': wanted.gps = optarg; break;
         case 'h': usage(0);
         default: usage(2);
         }
@@ -515,17 +713,20 @@ void run(const settings &wanted, const sample_memory &memory) {
         samples = std::make_unique<band_streams>(usrp, wanted, memory);
     else
         samples = std::make_unique<wide_stream>(usrp, wanted, memory);
+    std::unique_ptr<gps_log> gps;
+    if (!wanted.gps.empty())
+        gps = std::make_unique<gps_log>(usrp, wanted.gps);
     progress state;
     try {
         usrp.start();
         for (double next = wanted.report; !stop && samples->seconds() < wanted.seconds;) {
             samples->take(usrp, state);
             if (samples->seconds() >= next) {
-                report(*samples, state, usrp);
+                report(*samples, state, usrp, gps.get());
                 next = samples->seconds() + wanted.report;
             }
         }
-        report(*samples, state, usrp);
+        report(*samples, state, usrp, gps.get());
     } catch (...) {
         samples->end(SAMPLE_RING_FAILED);
         throw;

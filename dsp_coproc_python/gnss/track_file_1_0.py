@@ -5,6 +5,7 @@
     with TrackLog("drive.csv") as log:
         log.add(Point(time, 40.0, -3.7, 700.0, speed=13.2, heading=81.0, satellites=17, accuracy=1.4))
     python -m dsp_coproc_python.gnss.track_file_1_0 drive.csv        makes drive.kml, drive_earth.kml and drive.gpx
+    ... drive.csv --reference drive.nmea                             the same, with the way of another receiver beside it
 
 The log is a text file with one line for each position. Each line is given to the system at once, and is on the disk after a second at the
 latest. So when the power of the car goes off, only the end is missing. A line that was not written completely is left out when it is read.
@@ -13,6 +14,9 @@ drive.kml is the way as plain lines, for Google Maps: in My Maps, "Import". It t
 of several parts and everything with a time (support.google.com/mymaps/answer/3024836). So there are few points where the way is straight.
 drive_earth.kml is for Google Earth: the way coloured by the speed, and with its time control the drive itself. drive.gpx is for all other
 programs. Both have every point.
+
+The reference is a file of NMEA sentences, such as usrp_source --gps writes with the receiver on the board of the radio. It is also only right to
+some metres, and has an antenna of its own.
 """
 import argparse
 import datetime
@@ -33,8 +37,10 @@ STRAIGHT = 0.5  # metres that the way in the KML may be beside the points
 KMH = 3.6
 MILE = 1609.344
 EARTH = 6371e3  # metres, good enough for that
+TOGETHER = 1.5  # seconds from one position of the reference to the next, between which its way is known
 # m/s up to which a colour is used, and the colour as in KML: opacity, blue, green, red
 COLOURS = ((1.0, "ffa0a0a0"), (10.0, "fff0a030"), (20.0, "ff50c050"), (30.0, "ff20c0f0"), (np.inf, "ff3040e0"))
+REFERENCE_STYLE = '<Style id="reference"><LineStyle><color>ffff00ff</color><width>2</width></LineStyle></Style>'
 
 
 @dataclass(frozen=True)
@@ -173,10 +179,32 @@ def summary(points: list) -> str:
             f"at most {fastest * KMH:.0f} km/h ({fastest * 3600 / MILE:.0f} mph)")
 
 
-def to_kml(points: list, name: str = "Drive") -> str:
+def beside(points: list, reference: list) -> np.ndarray:
+    """How many metres each point is beside where the reference was at this time. Only those for which it says so"""
+    reference = sorted(reference, key=lambda point: point.time)
+    if not points or len(reference) < 2:
+        return np.zeros(0)
+    begin = reference[0].time
+    now, then = (np.array([(point.time - begin).total_seconds() for point in some]) for some in (points, reference))
+    after = np.clip(np.searchsorted(then, now), 1, len(then) - 1)
+    known = (now >= then[after - 1]) & (now <= then[after]) & (then[after] - then[after - 1] <= TOGETHER)
+    here, there = (np.radians([[point.latitude, point.longitude] for point in some]) for some in (points, reference))
+    there[:, 1] = np.unwrap(there[:, 1])
+    way = here - np.stack([np.interp(now, then, angles) for angles in there.T], axis=1)
+    way[:, 1] = (way[:, 1] + np.pi) % (2 * np.pi) - np.pi
+    return EARTH * np.hypot(way[:, 0], way[:, 1] * np.cos(here[:, 0]))[known]
+
+
+def _reference_lines(reference: list) -> list:
+    return [f"<Placemark><name>Reference</name><styleUrl>#reference</styleUrl>{_line(simplified(part))}</Placemark>"
+            for part in pieces(reference) if len(part) > 1]
+
+
+def to_kml(points: list, name: str = "Drive", reference: Iterable[Point] = ()) -> str:
     """The way in one line for each part of it without a gap"""
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<kml xmlns="http://www.opengis.net/kml/2.2">', f"<Document><name>{escape(name)}</name>",
-             '<Style id="way"><LineStyle><color>ffe07020</color><width>4</width></LineStyle></Style>']
+             REFERENCE_STYLE, '<Style id="way"><LineStyle><color>ffe07020</color><width>4</width></LineStyle></Style>',
+             *_reference_lines(reference)]
     parts = [part for part in pieces(points) if len(part) > 1]
     for number, part in enumerate(parts, 1):
         title = escape(name) + (f", part {number}" if len(parts) > 1 else "")
@@ -185,13 +213,13 @@ def to_kml(points: list, name: str = "Drive") -> str:
     return "\n".join([*lines, "</Document></kml>", ""])
 
 
-def to_earth(points: list, name: str = "Drive") -> str:
+def to_earth(points: list, name: str = "Drive", reference: Iterable[Point] = ()) -> str:
     """The way coloured by the speed, and the drive with its times"""
     parts, name = pieces(points), escape(name)
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">', f"<Document><name>{name}</name>",
              "<Style id=\"car\"><IconStyle><Icon><href>http://maps.google.com/mapfiles/kml/shapes/cabs.png</href></Icon></IconStyle>"
-             "<LineStyle><color>00000000</color></LineStyle></Style>"]
+             "<LineStyle><color>00000000</color></LineStyle></Style>", REFERENCE_STYLE]
     lines += [f'<Style id="{colour}"><LineStyle><color>{colour}</color><width>5</width></LineStyle></Style>' for _, colour in COLOURS]
     if points:
         lines.append(f"<description>{summary(points)}</description><Folder><name>By speed</name>")
@@ -209,33 +237,46 @@ def to_earth(points: list, name: str = "Drive") -> str:
             lines.append("<gx:Track>" + "".join(f"<when>{_utc(point.time)}</when>" for point in part)
                          + "".join(f"<gx:coord>{_coordinates(point).replace(',', ' ')}</gx:coord>" for point in part) + "</gx:Track>")
         lines.append("</gx:MultiTrack></Placemark>")
+    lines += _reference_lines(reference)
     return "\n".join([*lines, "</Document></kml>", ""])
 
 
-def to_gpx(points: list, name: str = "Drive") -> str:
+def to_gpx(points: list, name: str = "Drive", reference: Iterable[Point] = ()) -> str:
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
-             '<gpx version="1.1" creator="dsp_coprocessor" xmlns="http://www.topografix.com/GPX/1/1">', f"<trk><name>{escape(name)}</name>"]
-    for part in pieces(points):
-        lines.append("<trkseg>")
-        lines += [f'<trkpt lat="{point.latitude:.8f}" lon="{point.longitude:.8f}"><ele>{point.height:.2f}</ele><time>{_utc(point.time)}</time>'
-                  f"<sat>{point.satellites}</sat></trkpt>" for point in part]
-        lines.append("</trkseg>")
-    return "\n".join([*lines, "</trk></gpx>", ""])
+             '<gpx version="1.1" creator="dsp_coprocessor" xmlns="http://www.topografix.com/GPX/1/1">']
+    for title, track in ((name, points), ("Reference", reference)):
+        if title != name and not track:
+            continue
+        lines.append(f"<trk><name>{escape(title)}</name>")
+        for part in pieces(track):
+            lines.append("<trkseg>")
+            lines += [f'<trkpt lat="{point.latitude:.8f}" lon="{point.longitude:.8f}"><ele>{point.height:.2f}</ele><time>{_utc(point.time)}</time>'
+                      f"<sat>{point.satellites}</sat></trkpt>" for point in part]
+            lines.append("</trkseg>")
+        lines.append("</trk>")
+    return "\n".join([*lines, "</gpx>", ""])
 
 
 def main():
+    from dsp_coproc_python.gnss.nmea_1_0 import read_positions  # pylint: disable=import-outside-toplevel  # which needs Point from here
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("log", type=Path)
     parser.add_argument("--name", help="for the files. The name of the log if left out")
+    parser.add_argument("--reference", type=Path, help="NMEA sentences of another receiver on the same drive")
     arguments = parser.parse_args()
-    points = read_log(arguments.log)
+    points, reference = read_log(arguments.log), read_positions(arguments.reference) if arguments.reference else []
     if not points:
         parser.error(f"there are no positions in {arguments.log}")
     for ending, make in ((".kml", to_kml), ("_earth.kml", to_earth), (".gpx", to_gpx)):
         path = arguments.log.with_name(arguments.log.stem + ending)
-        path.write_text(make(points, arguments.name or arguments.log.stem), encoding="utf-8")
+        path.write_text(make(points, arguments.name or arguments.log.stem, reference), encoding="utf-8")
         print(f"{path}: {path.stat().st_size / 1e6:.2f} MB")
     print(f"{len(points)} positions, {summary(points)}")
+    if arguments.reference:
+        away = beside(points, reference)
+        print(f"{len(reference)} positions of the reference. " + (
+            f"Beside it: half of ours less than {np.median(away):.1f} m, 95 % less than {np.percentile(away, 95):.1f} m, all less than "
+            f"{away.max():.1f} m, for {len(away)} positions" if len(away) else "None at the same time as ours"))
 
 
 if __name__ == "__main__":

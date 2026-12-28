@@ -14,6 +14,7 @@ from dsp_coproc_python.gnss.live_receiver_1_0 import FIRST_AGAIN, WARM_WIDTH, Li
 from dsp_coproc_python.gnss.orbits_1_0 import LEAP_SECONDS, Orbits
 from dsp_coproc_python.gnss.packets_1_0 import Model
 from dsp_coproc_python.gnss.position_1_0 import from_geodetic
+from dsp_coproc_python.gnss.receiver_1_0 import CLOCK_KNOWN_WIDTH, WIDTH
 from dsp_coproc_python.gnss.signal_generator_1_0 import Sky
 from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, GPS_L1CA, L1, SPEED_OF_LIGHT
 from dsp_coproc_python.gnss.test_drive_1_0 import PLACE
@@ -92,6 +93,33 @@ class Drives(unittest.TestCase):
         self.assertTrue(all(live.live.start < 1.2 * sky.rate for live in receiver.followed.values()))
         self.assertEqual(wide[:7], [WARM_WIDTH] * 7)
         self.assertLess(first.seconds, 3.5)
+
+    def test_measured_clock(self):
+        """An oscillator that is 6 ppm too fast moves all satellites by -9.5 kHz, to the edge of the usual search. If somebody has measured it,
+        they are found in the first search, which takes half as long. If that was measured wrong, they are found as without it in the next one"""
+        for real, measured, first, where in ((6e-6, 6e-6, CLOCK_KNOWN_WIDTH, -6e-6 * L1), (1e-6, 1e-5, WIDTH, 0.0), (1e-6, None, WIDTH, 0.0)):
+            with self.subTest(real=real, measured=measured):
+                sky = Sky(constellation(), START, PLACE, 6.0, rate=2.048e6, center=L1, signals=(GPS_L1CA,), oscillator=real)
+                receiver = LiveReceiver({GPS_L1CA: sky}, Model, measured=lambda value=measured: value)
+                looks, search = [], receiver.finder.look
+
+                def look(signal, windows, begin, looks=looks, search=search):
+                    looks.append(windows)
+                    search(signal, windows, begin)
+
+                receiver.finder.look, found = look, {}
+                for _ in receiver.each_step():
+                    for key, followed in receiver.followed.items():
+                        if followed.live.ever_good and key.prn not in found:
+                            found[key.prn] = next(windows[key.prn] for windows in reversed(looks) if key.prn in windows)
+                    if len(found) >= 3:
+                        break
+                self.assertGreaterEqual(len(found), 3)
+                for middle, width in found.values():
+                    self.assertEqual(width, first)
+                    self.assertAlmostEqual(middle, where, delta=1e-6)
+                if measured is not None:  # each is looked for this way only once
+                    self.assertEqual(looks[0], {1: (-measured * L1, CLOCK_KNOWN_WIDTH)})
 
     def test_nothing(self):
         """Only noise: no positions, and nothing is followed for long"""
