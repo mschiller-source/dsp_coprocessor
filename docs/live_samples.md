@@ -9,7 +9,8 @@ flowchart LR
   file["play_samples<br/>a recording"] --> ring
   ring -- "DMA" --> fpga["Front end in the FPGA"]
   fpga -- "DMA" --> bands[("A ring for each band<br/>64 MB, 0.5 s")]
-  bands -.-> receiver["Tracking block and receiver"]
+  bands -.-> receiver["Tracking block and<br/>live receiver"]
+  receiver -.-> log["A file for Google Earth"]
   ring --> others["Other programs"]
 ```
 
@@ -21,11 +22,15 @@ flowchart LR
 | [front_end](../software/front_end/front_end_1_0.h) | Sends the ring through the front end in the FPGA, into the rings of the bands |
 | [live_front_end_1_0.py](../dsp_coproc_python/gnss/live_front_end_1_0.py) | The same for Python, with the bands of the receiver |
 | [ring_samples_1_0.py](../dsp_coproc_python/gnss/ring_samples_1_0.py) | A part of a ring as samples for the receiver. The tracking block reads them where they are |
+| [live_receiver_1_0.py](../dsp_coproc_python/gnss/live_receiver_1_0.py) | Looks for satellites and gives a position every 0.2 s, for as long as there are samples |
+| [live_tracking_1_0.py](../dsp_coproc_python/gnss/live_tracking_1_0.py) | Follows satellites that come and go |
+| [motion_1_0.py](../dsp_coproc_python/gnss/motion_1_0.py) | A Kalman filter over the position, the speed and the clock |
+| [track_file_1_0.py](../dsp_coproc_python/gnss/track_file_1_0.py) | Writes the way of a drive, and makes files for Google Earth, Google Maps and others from it |
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B205mini. Links to a library under the GPL, and can be removed |
 
-**What is still missing:** a receiver that runs all the time. The one of today looks for its satellites once, at the beginning, and gives its positions at the end.
-Nothing of this has run on the board yet.
+**What is still missing:** the program that puts the last part together: it starts the live receiver on the rings, looks for satellites in a process of its own, and
+keeps the orbits for the next start. The live receiver itself has only had simulated samples, and nothing of this has run on the board yet.
 
 ## The ring
 
@@ -55,6 +60,48 @@ processor touches no sample: the DMA reads them out of the ring, and writes the 
 The test `live_front_end` of the [complete design](../ip/dsp_coproc/docs/dsp_coproc_1_0.md) takes a ring through the simulated VHDL this way. The bands are those of
 the model, bit for bit. In `live_front_end_too_late` the samples are written over again and again, before and while the DMA reads them. In
 `gps_followed_in_a_ring` the tracking block follows four satellites with samples out of a ring.
+
+## A receiver for a drive
+
+The [first receiver](gnss_receiver.md) looks for its satellites once, and its antenna must not move. The live one is for a car with up to 45 m/s (100 mph) that brakes
+with up to 10 m/s².
+
+1. **It looks for all satellites of GPS, one after the other.** The first position comes when four of them have said what time it is, which GPS does every 6 s, and when
+   their orbits are known. Without a file these come with the data, in 18 to 36 s.
+2. **From then on it knows where to look.** A search over some 100 Hz instead of 19 kHz takes little time. One that is found again counts at once, because
+   the position also says what time it must be sending.
+3. **A satellite counts only while its signal is there,** in both halves of each 0.1 s. After 0.5 s without it, it is given up and looked for again.
+4. **A Kalman filter makes the way.** It knows how a car moves and how steady the clock is, so it needs fewer than four satellites for some time. A new
+   position without the filter, from all satellites of the moment, shows if the filter is wrong, or which satellite is.
+
+**The carrier loops** have 18 Hz instead of 12. In a simulated drive that brakes with 8 m/s² and turns, each with three satellites:
+
+| Signal strength | Largest error with 12 Hz | With 18 Hz |
+| --- | --- | --- |
+| GPS, 45 dB-Hz | 0.10 turns | 0.05 turns |
+| GPS, 35 dB-Hz | 0.14 turns | 0.08 turns |
+| GPS, 30 dB-Hz | loses the phase of all three | loses that of two |
+| Galileo, 45 dB-Hz | 0.10 turns | 0.05 turns |
+| Galileo, 35 dB-Hz | 0.13 turns | 0.11 turns |
+| Galileo, 30 dB-Hz | 0.21 turns | 0.22 turns |
+
+**Hard places,** with 7 satellites of GPS alone, sampled with 2 MSPS:
+
+| | Position off by |
+| --- | --- |
+| Free view, up to 40 m/s | 1 to 5 m |
+| A street with high houses for 12 s, only 3 satellites, the car brakes and turns | up to 5 m |
+| A tunnel of 4 s, in which the car brakes from 30 to 12 m/s and turns | up to 30 m at its end, which the filter says itself. 8 m again 1.4 s after it |
+
+These numbers are from the simulator: it has no signals that come from walls, which are the largest error in a real street.
+
+**The file of a drive** has a line for each position, and is on the disk every second, so it can lose one second when the power goes off. Afterwards
+
+```
+python -m dsp_coproc_python.gnss.track_file_1_0 drive.csv
+```
+
+makes `drive_earth.kml` for Google Earth, with colours for the speed and the time, `drive.kml` for Google Maps (in My Maps, "Import"), and `drive.gpx`.
 
 ## With a recording
 

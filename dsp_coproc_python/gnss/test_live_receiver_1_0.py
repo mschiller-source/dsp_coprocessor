@@ -1,0 +1,80 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+import unittest
+from dataclasses import replace
+
+import numpy as np
+
+from dsp_coproc_python.gnss.drive_1_0 import Drive, Leg
+from dsp_coproc_python.gnss.live_receiver_1_0 import FIRST_AGAIN, Knowledge, LiveReceiver
+from dsp_coproc_python.gnss.orbits_1_0 import Orbits
+from dsp_coproc_python.gnss.packets_1_0 import Model
+from dsp_coproc_python.gnss.signal_generator_1_0 import Sky
+from dsp_coproc_python.gnss.signals_1_0 import GALILEO_E1, GPS_L1CA, L1, SPEED_OF_LIGHT
+from dsp_coproc_python.gnss.test_drive_1_0 import PLACE
+from dsp_coproc_python.gnss.test_signal_generator_1_0 import START, constellation
+
+
+class Drives(unittest.TestCase):
+    """The orbits are from a file: to read them out of the data takes half a minute. The time comes from the data"""
+
+    def follow(self, drive: Drive, positions) -> list:
+        """(seconds, metres away, how fast the speed is wrong, Position) for each one"""
+        rows = []
+        for position in positions:
+            now = position.seconds
+            speed = (drive.at(now) - drive.at(now - 0.1)) / 0.1
+            rows.append((now, np.linalg.norm(position.place - drive.at(now)), np.linalg.norm(position.velocity - speed), position))
+        self.assertTrue(rows)
+        return rows
+
+    def test_tunnel(self):
+        """GPS alone. After the tunnel, in which the car brakes, it is there again within 2.5 s, without waiting for the time in the data"""
+        drive = Drive(PLACE, [Leg(6, 30), Leg(2, 22), Leg(8, 22, 50)], heading=30, speed=30)
+        sky = Sky(constellation(), START, drive, 11.5, rate=2.048e6, center=L1, signals=(GPS_L1CA,),
+                  hidden=lambda sender, now: 100.0 if 5.5 <= now < 7.5 else 0.0)
+        receiver = LiveReceiver({GPS_L1CA: sky}, Model, knowledge=Knowledge(constellation()))
+        rows = self.follow(drive, receiver.positions())
+        used = np.array([row[3].satellites for row in rows])
+        now, away, slow = np.array([row[:3] for row in rows]).T
+        self.assertLess(now[0], 4.5)  # the time comes every 6 s, and it takes a moment to find all
+        self.assertTrue((used[(now > 5) & (now < 5.4)] == 7).all())
+        self.assertTrue((used[(now > 5.8) & (now < 7.5)] == 0).all())
+        self.assertLess(now[(now > 7.5) & (used >= 4)][0], 10)
+        self.assertLess(away[used > 0].max(), 12)
+        self.assertLess(away.max(), 25)
+        self.assertLess(slow[used == 7][2:].max(), 1.0)
+        for followed in receiver.followed.values():  # these times are from the position
+            self.assertFalse(followed.checked)
+
+    def test_two_systems(self):
+        """Galileo comes later, as its search needs the position. One of its satellites is wrong by 300 m, and is given up"""
+        drive = Drive(PLACE, [Leg(1, 40), Leg(9, 40)], heading=200, speed=40)
+        sky = Sky(constellation(count=5), START, drive, 6.8, rate=3.072e6, center=L1, signals=(GPS_L1CA, GALILEO_E1))
+        honest = sky.senders[6].late
+        wrong = sky.senders[6] = replace(sky.senders[6], late=lambda now: honest(now) + 300 / SPEED_OF_LIGHT)
+        self.assertEqual(wrong.signal, GALILEO_E1)
+        receiver = LiveReceiver({GPS_L1CA: sky, GALILEO_E1: sky}, Model, knowledge=Knowledge(constellation(count=5)), blind=False)
+        rows = self.follow(drive, receiver.positions())
+        now, away, slow = np.array([row[:3] for row in rows]).T
+        self.assertEqual(rows[0][3].satellites, 5)
+        self.assertGreaterEqual(rows[-1][3].satellites, 9)
+        self.assertLess(away[now > 6].max(), 10)
+        self.assertLess(slow[now > 6].max(), 0.5)
+        given_up = receiver.absent[wrong.key].wait > FIRST_AGAIN
+        self.assertTrue(given_up or receiver.followed[wrong.key].wrong > 0)
+        self.assertFalse([key for key, followed in receiver.followed.items() if followed.wrong and key != wrong.key])
+
+    def test_nothing(self):
+        """Only noise: no positions, and nothing is followed for long"""
+        sky = Sky(Orbits(), START, PLACE, 3.0, rate=2.048e6, center=L1, signals=(GPS_L1CA,))
+        receiver = LiveReceiver({GPS_L1CA: sky}, Model)
+        self.assertEqual(list(receiver.positions()), [])
+        self.assertLess(len(receiver.followed), 2)
+        tried = [absent for key, absent in receiver.absent.items() if absent.tried > 0 and key not in receiver.followed]
+        self.assertGreater(len(tried), 20)
+        self.assertTrue(all(absent.wait > FIRST_AGAIN for absent in tried))
+
+
+if __name__ == "__main__":
+    unittest.main()

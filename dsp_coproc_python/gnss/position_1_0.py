@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """The position of the antenna from the times at which the satellites sent what arrives at one moment"""
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import numpy as np
 
@@ -117,8 +117,9 @@ class Fix:
         return next(iter(self.times.values()))
 
 
-def solve(sent: list, numbers: tuple = (0,) * 8) -> Fix:
+def solve(sent: list, numbers: tuple = (0,) * 8, near: Optional[np.ndarray] = None) -> Fix:
     """sent: one Sent for each signal, all of one moment. Two signals of one satellite may be there side by side
+    near: a position within some kilometres, which saves half of the work
 
     Each system has a time of its own, because they differ by some nanoseconds, and so have signals with a Signal.clock.
     If no position fits these times, the residuals show it.
@@ -126,7 +127,7 @@ def solve(sent: list, numbers: tuple = (0,) * 8) -> Fix:
     clocks = list(dict.fromkeys(s.signal.clock_name for s in sorted(sent, key=lambda s: SYSTEMS.index(s.signal.system))))
     if len(sent) < 3 + len(clocks):
         raise ValueError(f"{len(sent)} satellites with {len(clocks)} clocks are not enough for a position")
-    position = np.zeros(3)
+    position = np.zeros(3) if near is None else np.array(near, float)
     # Times count from a moment near all of them: a second of the week as a number of 64 bits has steps of up to 35 mm
     base = sent[0].time
     offsets = np.array([week_difference(s.time, base) for s in sent])
