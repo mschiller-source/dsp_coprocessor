@@ -8,7 +8,8 @@ from cocotb.triggers import ClockCycles
 from dsp_coproc_python.blocks_1_0 import FirFilter, Nco, complex_mult_hop, fir_hop, nco_hop, route, to_software_hop
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused
 from dsp_coproc_python.coco_gps_1_0 import RECORDING, SAMPLE_RATE, SATELLITES
-from dsp_coproc_python.gnss.coprocessor_1_0 import Coprocessor
+from dsp_coproc_python.gnss.coprocessor_1_0 import FastCoprocessor
+from dsp_coproc_python.gnss.loops_1_0 import FastFollower
 from dsp_coproc_python.gnss.packets_1_0 import follow_all
 from dsp_coproc_python.gnss.samples_1_0 import Samples
 from dsp_coproc_python.gnss.search_1_0 import Search
@@ -142,16 +143,17 @@ def satellites_of_the_recording(milliseconds: int) -> tuple:
 async def recording_followed(dut, milliseconds, seconds):
     """The loops of the receiver with this design: four satellites of a recording, and what comes back sets the packets that follow
 
-    seconds: how long a packet is. Every number is the same as with the model of the block.
+    seconds: how long a packet is. The loops, and the work for each packet, are the C code for the processor, with three packets on their way.
+    Every number is the same as with the model of the block.
     """
     bench = await Bench(dut).start(latency=92)
     bench.registers.write_if.log.setLevel("WARNING")
 
     def run():
         samples, jobs = satellites_of_the_recording(milliseconds)
-        with Coprocessor(bench.dma) as coprocessor:
-            tracks = follow_all(samples, jobs, seconds=seconds, block=coprocessor.load)
-        for track, model in zip(tracks, follow_all(samples, jobs, seconds=seconds)):
+        with FastCoprocessor(bench.dma, most_samples=1 << 14, descriptors=8) as coprocessor:
+            tracks = follow_all(samples, jobs, seconds=seconds, block=coprocessor.load, loops=FastFollower)
+        for track, model in zip(tracks, follow_all(samples, jobs, seconds=seconds, loops=FastFollower)):
             early, prompt, late = np.abs(track.sums[:, [EARLY, PROMPT, LATE]]).mean(axis=0)
             dut._log.info(f"PRN {track.prn}: {len(track.first)} periods of the code, {track.doppler[-1]:.1f} Hz, sums {early:.0f} {prompt:.0f} {late:.0f}")
             for name in ("first", "code_phase", "doppler", "turns", "sums"):

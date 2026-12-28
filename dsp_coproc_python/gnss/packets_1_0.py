@@ -19,7 +19,7 @@ import numpy as np
 from dsp_coproc_python.gnss.correlator_1_0 import Settings
 from dsp_coproc_python.gnss.samples_1_0 import Source
 from dsp_coproc_python.gnss.signals_1_0 import Signal
-from dsp_coproc_python.gnss.tracking_1_0 import CARRIER_BANDWIDTH, LONG, Channel, Forecast
+from dsp_coproc_python.gnss.tracking_1_0 import CARRIER_BANDWIDTH, LONG, Channel, Forecast, Track
 from dsp_coproc_python.model_1_0 import Stream, tracker_records
 from dsp_coproc_python.packet_1_0 import Gain, Hop, MemoryFormat
 from dsp_coproc_python.tracker_1_0 import (BOC_1_1, CHANNELS, FULL, NO_SUBCARRIER, OFFSET_STEPS, ONE_CHIP, KIND_RECORD, Correlator, Tracker,
@@ -31,10 +31,37 @@ LEVEL = 2048    # of the samples in 16 bits, as the root of their mean power. So
 UNITY = 4 * (2 ** 17 - 1) / 2 ** 18 * FULL  # what the block makes of a sample of 16 bits with the value 1
 
 
-class Model:
-    """In the place of the block: takes a packet as it is in memory, and gives the bytes behind the header that comes back"""
+class Block:
+    """What takes pieces of the samples through the tracking block, each of them in as many packets as the satellites need"""
+
+    def __init__(self):
+        self.sent = deque()
+
+    def run(self, data: bytes, hop: Hop) -> bytes:
+        """Takes one packet as it is in memory, and gives the bytes behind the header that comes back"""
+        raise NotImplementedError
+
+    def send(self, followers: list, samples: np.ndarray, sum_shift: int) -> None:
+        """Sends a piece for these satellites. samples: I and Q in turn, with 16 bits. What comes back is kept for take()"""
+        data, packets = samples.tobytes(), []
+        for number in range(0, len(followers), CHANNELS):
+            group = followers[number:number + CHANNELS]
+            hop = tracker_hop(Tracker(tuple(follower.settings(len(samples) // 2) for follower in group), sum_shift))
+            packets.append((group, self.run(data, hop)))
+        self.sent.append(packets)
+
+    def take(self, scale: float) -> None:
+        """Gives the satellites what has come back of the oldest piece. scale: from a sum to that of the samples as they were"""
+        for group, data in self.sent.popleft():
+            for follower, records in zip(group, read_records(data)):
+                follower.take(records, scale)
+
+
+class Model(Block):
+    """The bit-exact model of the block"""
 
     def __init__(self, code_memory: np.ndarray):
+        super().__init__()
         self.code_memory = code_memory
 
     def run(self, data: bytes, hop: Hop) -> bytes:
@@ -122,6 +149,9 @@ class Follower:
                           kind == KIND_RECORD)
             start = end
 
+    def track(self) -> Track:
+        return self.channel.track()
+
     def _add(self, period: int, part: Part, complete: bool):
         # A correction of the code between two packets may move the edge of a period over that of the packet, by a sample or two
         if period < self.number:
@@ -142,39 +172,32 @@ class Follower:
 
 
 def follow_all(samples: Source, jobs: list, bandwidth: float = CARRIER_BANDWIDTH, seconds: float = PACKET, late: int = LATE,
-               block=Model) -> list:
+               block=Model, loops=Follower) -> list:
     """The Track of each satellite, as from follow_all() of tracking_1_0
 
     seconds: how long a packet is
-    block: makes what takes the packets, from the contents of the code memory
+    block: makes the Block, from the contents of the code memory
+    loops: the class for those of one satellite. FastFollower of loops_1_0 has them in C
     """
     codes, rate = Codes(), samples.rate
-    followers = [Follower(Channel(signal, prn, samples, found, bandwidth), codes.bases(signal, prn), samples.seconds > LONG)
+    followers = [loops(Channel(signal, prn, samples, found, bandwidth), codes.bases(signal, prn), samples.seconds > LONG)
                  for signal, prn, found in jobs]
     block = block(codes.memory)
     power = np.mean(np.abs(samples.read(0, round(rate))) ** 2)
     level = LEVEL / math.sqrt(power) if power else 1.0
     shift = Tracker.shift_for(1.001 * rate * min(seconds, max((signal.period for signal, _, _ in jobs), default=seconds)))
-    waiting = deque()
-
-    def take():
-        for group, data in waiting.popleft():
-            for follower, records in zip(group, read_records(data)):
-                follower.take(records, 2 ** shift / UNITY / level)
-
+    scale, waiting = 2 ** shift / UNITY / level, 0
     count = round(seconds * rate)
     for first in range(0, len(samples), count):
         values = samples.read(first, count)
-        data = np.clip(np.rint(values.view(np.float32) * level), -(1 << 15), (1 << 15) - 1).astype("<i2").tobytes()
         active = [follower for follower in followers if not follower.hopeless]
-        packets = []
-        for number in range(0, len(active), CHANNELS):
-            group = active[number:number + CHANNELS]
-            hop = tracker_hop(Tracker(tuple(follower.settings(len(values)) for follower in group), shift))
-            packets.append((group, block.run(data, hop)))
-        waiting.append(packets)
-        if len(waiting) > late:
-            take()
-    while waiting:
-        take()
-    return [follower.channel.track() for follower in followers]
+        if not active:
+            break
+        block.send(active, np.clip(np.rint(values.view(np.float32) * level), -(1 << 15), (1 << 15) - 1).astype("<i2"), shift)
+        waiting += 1
+        if waiting > late:
+            block.take(scale)
+            waiting -= 1
+    for _ in range(waiting):
+        block.take(scale)
+    return [follower.track() for follower in followers]

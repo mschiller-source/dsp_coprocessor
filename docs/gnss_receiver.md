@@ -52,10 +52,10 @@ flowchart LR
 - **The samples are scaled** so that their mean power is that of 2048 in 16 bits. So 16 times as much still fits.
 - It takes longer than with floating point.
 
-**With the FPGA in the place of the model:** `coprocessor_1_0` sends the packets through the block with the driver of the DMA. In the test `gps_followed` of the
-[complete design](../ip/dsp_coproc/docs/dsp_coproc_1_0.md#test) the loops follow 4 satellites of GPS that way, for 20 ms of the recording in this repository.
-What they get is the same as with the model, to the last bit. It takes 0.27 ms of the simulated time, so 4 satellites at 5.12 MSPS are 75 times as
-fast as real time. The software takes no time in this simulation, so on the board it is slower.
+**With the FPGA in the place of the model:** `coprocessor_1_0` sends the packets through the block with the DMA. In the test `gps_followed` of the
+[complete design](../ip/dsp_coproc/docs/dsp_coproc_1_0.md#test) the C code for the processor does that, and follows 4 satellites of GPS for 20 ms of the
+recording in this repository. What it gets is the same as with the model, to the last bit. It takes 0.25 ms of the simulated time, so 4 satellites at 5.12 MSPS
+are 80 times as fast as real time. The software takes no time in this simulation, so on the board it is slower.
 
 **How long a packet is does not matter for the results.** This is satellite G27 in 8 seconds of LINKS, whose oscillator wanders by some 10 Hz in a
 second, with a carrier loop of 40 Hz:
@@ -74,6 +74,33 @@ second, with a carrier loop of 40 Hz:
   block can send several sums for each period, and software could then turn each of them. That is not written yet.
 - **The length is a matter of the load on the processor:** with 5 ms the 24 satellites of 6 groups take 1200 packets a second, with 20 ms 300. What
   the processor of the board can do is not measured yet.
+
+### In C
+
+In Python a packet of 5 ms with 4 satellites takes 1.4 ms on a laptop. So 60 signals would take four times as long as real time. The loops need most of that, but the header,
+the DMA and the records alone are still too much for the processor of the board. So all that has to be done for each packet is also there in C:
+
+- **[gnss_loops](../software/gnss_loops/gnss_loops_1_0.h):** the settings of a satellite, and the measurements out of its records.
+- **[gnss_packets](../software/gnss_loops/gnss_packets_1_0.h):** takes a piece of the samples through the FPGA for all satellites, with as many packets as they need.
+  The samples are in the memory of the DMA only once.
+- **[dsp_dma](../software/dsp_dma/dsp_dma_1_0.h):** sends and receives packets. Any other program with many packets a second can use it too.
+
+| For a packet with 4 satellites | Python | C |
+| --- | --- | --- |
+| 5 ms, the loops | 1.1 ms | |
+| 5 ms, header, DMA and records | 0.36 ms | |
+| 5 ms, all of it | 1.4 ms, 29 % of real time | 0.005 ms, 0.1 % |
+| 20 ms, all of it | 3.3 ms, 16 % of real time | 0.016 ms, 0.08 % |
+
+This is on a laptop, with hardware that answers at once. On the board it is not measured yet. Its processor is slower, and what Linux does for interrupts and
+caches comes on top.
+
+- **Both give the same numbers.** The tests compare each word of the headers and each measurement, for all five signals.
+- **Python still opens the hardware, starts and stops the channels,** and says what is wrong when one has stopped.
+- **Each packet has a number, in the tag of its header.** So a packet that the FPGA has dropped is noticed. Without it the answers behind it would go to the wrong satellites.
+- **`follow_all(..., block=coprocessor.load, loops=FastFollower)`** uses all of it, with a `FastCoprocessor`. `FastFollower` alone also works with the model. The code is compiled when
+  it is needed for the first time, which takes `cc`.
+- **The secondary code of B1C has 1800 chips.** The search for the place in it makes 3 million products at a time, every 250 ms until it is found.
 
 ### Other recordings
 
@@ -183,7 +210,8 @@ certain system in them.
 | `search_1_0` | Finds code phase and frequency of a satellite |
 | `correlator_1_0` | The sums. **This is the part that the FPGA takes over**: `Settings` goes in, one sum for each correlator comes out. The sums may come some records late |
 | `packets_1_0` | The same with whole packets of samples, each for up to 4 satellites, and with the model of the tracking block |
-| `coprocessor_1_0` | The tracking block in the FPGA in the place of its model |
+| `coprocessor_1_0` | The tracking block in the FPGA in the place of its model: `Coprocessor` in Python, one packet at a time, and `FastCoprocessor` in C |
+| `loops_1_0` | The loops in C in the place of those in Python |
 | `tracking_1_0` | The loops of one satellite: carrier, code, secondary code, side peaks of BOC |
 | `navigation_1_0` | What a decoder gives: a `Message` with times, orbits, the ionosphere, the week and the health |
 | `lnav_1_0`, `inav_1_0`, `d1_1_0` | The decoders of GPS, Galileo and BeiDou B1I: time, orbit, clock, group delay, health and week. That of GPS also has the ionosphere |

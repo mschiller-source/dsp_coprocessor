@@ -22,7 +22,7 @@ processor; there is no ADC. The first application is a frequency domain correlat
 | D7 | Packet length | Long. A packet ends when the settings have to change |
 | D8 | Time and frequency | Encoded as in VITA 49.2. The packet itself is our own format |
 | D9 | CFAR output | Detections go to software through a DMA channel |
-| D10 | Software | Python in Linux user space first, a kernel driver later |
+| D10 | Software | Python in Linux user space first, a kernel driver later. What has to be done for each packet is also there in C, for programs with many packets a second |
 | D11 | Operating system | Ubuntu 24.04 on the KR260 |
 | D12 | Target | Xilinx DSPs, block RAM and UltraRAM. Intel is not a target for now |
 | D13 | Licence | BSD only. Anything else is written from scratch |
