@@ -141,7 +141,7 @@ struct settings {
 
 class radio {
 public:
-    double rate, center;     /* of the wide stream */
+    double rate, center;     /* of the wide stream. The rate is the one that UHD counts the time with. The rings get the one that was asked for */
     size_t most;             /* samples in a packet */
     uhd::rx_streamer::sptr streamer;
 
@@ -166,8 +166,10 @@ public:
         doing("switch the automatic gain off", [&] { usrp->set_rx_agc(false, 0); });
         doing("set the gain", [&] { usrp->set_rx_gain(wanted.gain, 0); });
         const double gain = doing("read the gain", [&] { return usrp->get_rx_gain(0); });
-        if (std::fabs(rate - wanted.rate) > 1e-3 || std::fabs(center - wanted.center) > 100)
-            throw failure(text("the radio makes %.3f Hz at %.3f Hz of what was asked for", rate, center));
+        /* The PLL of the AD9361 makes its clock in steps of 1.2 Hz: 61.44 MHz are 61440000.048 Hz. UHD counts the time with that.
+         * For the readers of the rings it is as if the oscillator was wrong by 0.0008 ppm more, and they get a whole number of samples in a millisecond */
+        if (std::fabs(rate - wanted.rate) > 1 || std::fabs(center - wanted.center) > 100)
+            throw failure(text("the radio has a rate of %.3f Hz and a frequency of %.3f Hz, and not what was asked for", rate, center));
         if (wanted.channelizer || !wanted.gps.empty()) {
             registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
             if (!registers)
@@ -462,7 +464,7 @@ double seconds_of(const uhd::rx_metadata_t &metadata, progress &state) {
         state.known = true;
         state.first = metadata.time_spec;
     }
-    /* Good for years: 53 bits, and the rate is a whole number */
+    /* Good for years: 53 bits, and the time comes in whole seconds and a rest */
     return static_cast<double>(metadata.time_spec.get_full_secs() - state.first.get_full_secs()) +
            (metadata.time_spec.get_frac_secs() - state.first.get_frac_secs());
 }
@@ -512,7 +514,7 @@ ring_pointer make_ring(const std::string &file, const sample_ring_memory &memory
 class wide_stream : public output {
 public:
     wide_stream(const radio &usrp, const settings &wanted, const sample_memory &memory)
-        : ring(make_ring(wanted.ring, memory.ring, {usrp.rate, usrp.center, static_cast<uint32_t>(wanted.repeat), wanted.bits, 0})), spare(2 * usrp.most) {}
+        : ring(make_ring(wanted.ring, memory.ring, {wanted.rate, usrp.center, static_cast<uint32_t>(wanted.repeat), wanted.bits, 0})), spare(2 * usrp.most) {}
 
     void take(radio &usrp, progress &state) override {
         uint32_t room;
@@ -559,7 +561,7 @@ public:
             const auto &band = channelizer::bands[n];
             const uint32_t count = channelizer::period / band.decimation;
             const uint64_t part = memory.ring.bytes * count / channelizer::samples / unit * unit;
-            const double band_rate = usrp.rate / band.decimation;
+            const double band_rate = wanted.rate / band.decimation;
             const auto repeat = static_cast<uint32_t>(std::ceil(band_rate * 0.020 / 64) * 64);
             const sample_ring_memory place = {static_cast<char *>(memory.ring.data) + offset, part, memory.ring.address + offset, nullptr, nullptr};
             rings.push_back(make_ring(wanted.ring + "-" + std::to_string(n), place, {band_rate, band.at(wanted.center), repeat, wanted.bits, 0}));

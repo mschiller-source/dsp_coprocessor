@@ -193,7 +193,7 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
 ## The radio
 
 A B210 has the AD9361 of Analog Devices, which takes all of L1 at once with 61.44 MSPS and filters of 56 MHz: GPS, Galileo, BeiDou and GLONASS, from 1559 to 1606 MHz.
-The channelizer needs this rate. The wide stream also works with 56 MSPS, if USB or the processor cannot take more:
+The channelizer needs this rate. [What has been tried](../software/usrp_source/README.md) with a real radio so far worked. The wide stream also works with 56 MSPS, if USB or the processor cannot take more:
 
 | | 61.44 MSPS | 56 MSPS |
 | --- | --- | --- |

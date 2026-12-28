@@ -8,8 +8,20 @@
 | Without an option | All 61.44 MSPS, as the radio has them | One, for the front end of the coprocessor |
 | `--channelizer` | The three bands that a GNSS receiver needs, 30.72 MSPS together | One for each band, for the receiver |
 
-**It has not run with a radio yet.** It compiles against UHD 4.6 of Ubuntu 24.04. Its tests use a stand-in for UHD, which shows what the program does with lost
-samples and errors, but not how fast it is and not that UHD behaves like the stand-in.
+It compiles against UHD 4.6 of Ubuntu 24.04. Its tests use a stand-in for UHD, which shows what the program does with lost samples and errors.
+
+**With a real radio** it has run on a PC, but not on the KR260 yet. The radio is a B210 with a Kintex-7 in place of the FPGA of Ettus, and the signals were Wi-Fi and
+Bluetooth at 2.4 GHz, from an antenna that takes in very little:
+
+| | Result |
+| --- | --- |
+| The wide stream, 61.44 MSPS with 16 bits | No sample lost in 14 s, also with the image that has the channelizer |
+| The three bands, 16 bits, and the GPS receiver on the board at the same time | No sample lost in 10 minutes |
+| Strength of the bands next to the wide stream | +6.3, +12.1 and +6.0 dB. It should be +6.0, +12.0 and +6.0 |
+| Bluetooth LE, packets with the right checksum | 18 in 20 s in band 0, 12 in 25 s in band 1, 16 in 20 s in band 2. About a third of those that it found |
+| The GPS receiver on the board | The right time at once, a position after 10 minutes in a bad place, and an oscillator that is 0.72 to 0.75 ppm too slow |
+
+Not tried yet: signals of navigation satellites, a radio that loses samples, and hours without a break.
 
 ## The license, and how to remove it
 

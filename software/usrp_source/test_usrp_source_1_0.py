@@ -137,13 +137,17 @@ class Source(unittest.TestCase):
                         self.assertEqual((ring.written, ring.state), (0, FAILED))
                 else:
                     self.assertFalse(Path(self.file).exists())
-        for change, message in (("rate 0.5", "the radio makes 1000000.500 Hz at"), ("freq -200", "at 1582499800.000 Hz of what was asked for")):
+        for change, message in (("rate 1.5", "the radio has a rate of 1000001.500 Hz"),
+                                ("freq -200", "a frequency of 1582499800.000 Hz, and not what was asked for")):
             with self.subTest(change=change):
                 self.assertIn(message, self.run_it(code=1, STAND_IN_CHANGE=change)[1])
         _, problems = self.run_it("--seconds", "0.1", STAND_IN_REFUSE="set_thread_priority")  # it only says so
         self.assertIn("no real-time priority", problems)
         self.assertEqual(self.run_it("--seconds", "0.1", STAND_IN_CHANGE="freq 1.5")[1], "")
         self.assertEqual(self.check([]).center, 1582.5e6 + 1.5)  # what the radio has really made
+        # The clock of a real B210 is 0.048 Hz too fast at 61.44 MHz. The ring has the rate that was asked for
+        self.assertEqual(self.run_it("--seconds", "0.1", STAND_IN_CHANGE="rate 0.048")[1], "")
+        self.assertEqual(self.check([]).rate, 1e6)
 
     def test_options(self):
         for options in (("--format", "sc32"), ("--rate", "1000000.5"), ("--rate", "0"), ("--gain", "x"), ("--repeat", "0"), ("more",)):
