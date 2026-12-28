@@ -161,8 +161,8 @@ The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part with 327 and 450 MHz, without the processor block, with 2 channels from software and 1 to software: 42,523 LUTs (36 %),
-71,247 registers (30 %), 39.5 of 144 block RAMs, 28 of 64 UltraRAMs and 317 of 1,248 DSPs. The timing is met with 0.001 to 0.02 ns to spare in the builds so far: Vivado stops when all paths fit. The
+Routed for the KR260 part with 327 and 450 MHz, without the processor block, with 2 channels from software and 1 to software: 42,671 LUTs (36 %),
+71,332 registers (30 %), 39.5 of 144 block RAMs, 28 of 64 UltraRAMs and 317 of 1,248 DSPs. The timing is met with 0.001 to 0.02 ns to spare in the builds so far: Vivado stops when all paths fit. The
 tightest ones are in nearly all blocks, and most of them are only long wires. So whoever adds something has to look at the timing again.
 
 ## Test

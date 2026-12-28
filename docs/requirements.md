@@ -349,7 +349,7 @@ What exists has been routed for the KR260 part, without the processor, with 327 
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 42,523 (36 %) | 39.5 | 28 | 317 | 0.006 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 42,671 (36 %) | 39.5 | 28 | 317 | 0.001 ns |
 | DMA and router alone, 2 + 1 channels, all with 350 MHz | 4,570 (3.9 %) | 6 | | | 0.37 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be, all with 350 MHz | 25,116 (21 %) | 32 | | | 0.09 ns |
 
