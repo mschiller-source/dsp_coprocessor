@@ -47,7 +47,17 @@ proc phys_opt_after_route {} {
 # The mean time until one of the synchronizers fails, see sync_bits_1_0.md. For that Vivado has to know how often the bits
 # change, and it leaves out those that it takes for constant. So each gets the most that a bit of a number in gray code can
 # have, a change in every second clock.
+#
+# It takes the time to settle from the slack. The limits in sync_bits_1_0.xdc for the ways between the registers make that smaller,
+# but a register still has the whole clock. So this gives the ways a whole clock again, behind all other reports.
 proc report_synchronizers {} {
+    foreach settled [get_cells -quiet -hierarchical -filter {NAME =~ */settled_reg[*]}] {
+        set meta   [get_cells [string map {settled_reg meta_reg} $settled]]
+        set stable [get_cells [string map {settled_reg stable_reg} $settled]]
+        set period [get_property -min PERIOD [get_clocks -of_objects [get_pins $settled/C]]]
+        set_max_delay -reset_path -from $meta -to $settled $period
+        set_max_delay -reset_path -from $settled -to $stable $period
+    }
     foreach cell [get_cells -quiet -hierarchical -filter {NAME =~ */source_reg[*]}] {
         set period [get_property -min PERIOD [get_clocks -of_objects [get_pins $cell/C]]]
         set_switching_activity -static_probability 0.5 -signal_rate [expr {500.0 / $period}] [get_nets -of_objects [get_pins $cell/Q]]

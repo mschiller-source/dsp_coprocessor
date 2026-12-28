@@ -18,3 +18,9 @@ set limit      [expr {min($period_in, $period_out)}]
 
 set_max_delay -datapath_only -from [get_cells {source_reg[*]}] -to [get_cells {meta_reg[*]}] $limit
 set_bus_skew -from [get_cells {source_reg[*]}] -to [get_cells {meta_reg[*]}] $limit
+
+# The first register behind the crossing can hang between 0 and 1 for a moment. What the way to the next one takes is missing for it to
+# settle. The registers are next to each other, but without a limit the router makes detours that just fit into a clock. The report of
+# the mean time until a failure must not see these limits: steps.tcl lifts them before it.
+set_max_delay -from [get_cells {meta_reg[*]}] -to [get_cells {settled_reg[*]}] [expr {$period_out / 3}]
+set_max_delay -from [get_cells {settled_reg[*]}] -to [get_cells {stable_reg[*]}] [expr {$period_out / 3}]
