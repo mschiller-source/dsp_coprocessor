@@ -65,7 +65,8 @@ class Follow(unittest.TestCase):
                 if satellite.good:
                     good[sender.key].append(step)
                     periods, metres = periods_and_metres(satellite, sender, tracker.time, tracker.sample(GPS_L1CA, tracker.time))
-                    self.assertEqual(numbers.setdefault(id(satellite), periods), periods)
+                    # With the satellite itself, or a later one could get the id of one that is gone
+                    self.assertEqual(numbers.setdefault(id(satellite), (periods, satellite))[0], periods)
                     self.assertLess(abs(metres), 12)  # with 2 MSPS and not much time to average
                     self.assertLess(abs(satellite.doppler - found(sender, tracker.time - STEP / 2).doppler), 1.5)
                     if len(satellite.steps) > 10:
