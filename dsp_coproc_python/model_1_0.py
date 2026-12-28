@@ -275,15 +275,25 @@ def resample(samples: Stream, settings: Resampler, gain: Gain) -> Stream:
     positions = [settings.start + number * settings.step for number in range(count)]  # too large for numpy
     whole = np.array([position // ONE_SAMPLE for position in positions])
     fraction = np.array([position % ONE_SAMPLE for position in positions])
-    half = fraction >> 55
-    nu = (fraction >> 37 & 0x3FFFF) - (1 << 17)
+    parts = []
+    for result in between_samples([part for part, _ in inputs], whole, fraction >> 37):
+        result, saturated_out = _scale_out(result, RESAMPLER_RESULT_WIDTH, RESAMPLER_RESULT_WIDTH - RESAMPLER_DATA_WIDTH, gain)
+        parts.append(result)
+        saturated = saturated or saturated_out
+    return Stream(*parts, saturated)
+
+
+def between_samples(inputs: list, whole: np.ndarray, fraction: np.ndarray) -> list:
+    """The two filters of pkt_resampler, for each array of 24 bits. Its results are at the positions Resampler.BEFORE + whole + fraction / 2**19"""
+    half = fraction >> 18
+    nu = (fraction & 0x3FFFF) - (1 << 17)
 
     def round_17(values):
         """To the nearest, and up from the middle"""
         return (values + (1 << 16)) >> 17
 
-    parts, pairs = [], len(HALF_BAND)
-    for part, _ in inputs:
+    results, pairs = [], len(HALF_BAND)
+    for part in inputs:
         # Twice the rate: sample 2 * k is input sample k + pairs - 1, and 2 * k + 1 the one in the middle behind it
         size = len(part) - 2 * pairs + 1
         doubled = np.empty(2 * size, np.int64)
@@ -298,10 +308,8 @@ def resample(samples: Stream, settings: Resampler, gain: Gain) -> Stream:
             sign = -1 if power % 2 else 1
             result = round_17(result * nu + sum(coefficient * (window[k] + sign * window[7 - k])
                                                 for k, coefficient in enumerate(FARROW[power])))
-        result, saturated_out = _scale_out(result, RESAMPLER_RESULT_WIDTH, RESAMPLER_RESULT_WIDTH - RESAMPLER_DATA_WIDTH, gain)
-        parts.append(result)
-        saturated = saturated or saturated_out
-    return Stream(*parts, saturated)
+        results.append(result)
+    return results
 
 
 # 10 * log10 in steps of 1/4096 dB, from tables as in ip/power_db: of 2**e, of 1 + (m + 1/2) / 2048, and of n
