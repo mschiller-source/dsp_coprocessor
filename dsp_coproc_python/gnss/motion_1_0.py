@@ -24,6 +24,8 @@ APART = 1e-4                    # m^2/s, of the times of two systems against eac
 CODE = 6.0                      # metres straight up: 1.5, but the mean over 4 s makes 20 of them in a row nearly the same
 CODE_NEW = 12.0                 # metres of a single step, before there is a mean
 RATE = 0.2                      # m/s. The noise is less, but the measurement is 0.05 s old
+STRONG = 45.0                   # dB-Hz: a signal that is weaker than this has something in its way, or comes from a wall. 10 dB less make its noise
+                                # sqrt(10) times as large, as is usual for receivers in cars
 STRANGE = 5.0                   # standard deviations from what is expected: not used
 POSITION, SPEED, FREQUENCY = slice(0, 3), slice(3, 6), 6
 
@@ -33,6 +35,7 @@ class Heard(NamedTuple):
     sent: Sent
     rate: float   # m/s by which the way gets longer, from the Doppler shift
     steps: int    # that the mean of its code has
+    strength: float = STRONG  # dB-Hz
 
 
 class Motion:
@@ -127,6 +130,7 @@ class Motion:
             delay = orbit.group_delay(signal)
             view = look(orbit, sent - orbit.at(sent)[1] + delay, self.x[POSITION], numbers, signal.carrier_of(orbit.prn))
             low = np.sin(max(view.elevation, 0.05))
+            weak = 10 ** (max(0.0, STRONG - entry.strength) / 10)
 
             def miss(name: str) -> float:
                 return SPEED_OF_LIGHT * (week_difference(self.time_of(name), sent) + view.clock - delay) - view.distance - view.delay
@@ -135,14 +139,14 @@ class Motion:
                 self._begin_clock(signal.clock_name, miss(self.names[0]))
             row = np.zeros(len(self.x))
             row[POSITION], row[7 + self.names.index(signal.clock_name)] = view.toward, 1.0
-            if not self._use(row, -miss(signal.clock_name), (CODE ** 2 + CODE_NEW ** 2 / entry.steps) / low ** 2):
+            if not self._use(row, -miss(signal.clock_name), (CODE ** 2 + CODE_NEW ** 2 / entry.steps) * weak / low ** 2):
                 strange.add(entry.sent.key)
                 continue
             before, after = (look(orbit, sent + side, self.x[POSITION], (0,) * 8) for side in (-0.5, 0.5))
             still = after.distance - before.distance - SPEED_OF_LIGHT * (after.clock - before.clock)
             row = np.zeros(len(self.x))
             row[SPEED], row[FREQUENCY] = -view.toward, 1.0
-            if not self._use(row, entry.rate - still - row @ self.x, RATE ** 2 / low):
+            if not self._use(row, entry.rate - still - row @ self.x, RATE ** 2 * weak / low):
                 strange.add(entry.sent.key)
         return strange
 

@@ -47,6 +47,11 @@ SAY, SAVE = 50, 600    # steps of 0.1 s from one line on the screen, and from on
 LONGEST = 30 * 86400.0  # seconds that a run may take
 
 
+def say_now(text: str) -> None:
+    """Python would keep it for later if it goes into a file, as it does without a screen"""
+    print(text, flush=True)
+
+
 class Writer:
     """Puts the way and the knowledge on the disk, in a thread of its own: an SD card may take longer than samples stay in memory"""
 
@@ -110,7 +115,7 @@ def describe(receiver: LiveReceiver, position: Position) -> str:
     return text
 
 
-def receive(receiver: LiveReceiver, writer: Writer, stopped: Callable = lambda: False, say: Callable = print) -> None:
+def receive(receiver: LiveReceiver, writer: Writer, stopped: Callable = lambda: False, say: Callable = say_now) -> None:
     """Until the samples end, or `stopped`"""
     last = None
     try:
@@ -161,7 +166,7 @@ def running(front_end: LiveFrontEnd, rings: list):
         raise problems[0]
 
 
-def wait_for_ring(stopped: Callable, say: Callable = print) -> SampleRing:
+def wait_for_ring(stopped: Callable, say: Callable = say_now) -> SampleRing:
     """Of the program that has the radio, which may begin later. None if `stopped` comes first"""
     said = False
     while not stopped():
@@ -178,7 +183,7 @@ def wait_for_ring(stopped: Callable, say: Callable = print) -> SampleRing:
     return None
 
 
-def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float, say: Callable = print) -> bool:
+def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float, say: Callable = say_now) -> bool:
     """Whether the samples have ended as they should"""
     ring = wait_for_ring(stopped, say)
     if ring is None:

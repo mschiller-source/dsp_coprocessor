@@ -106,26 +106,29 @@ class Run(Folder):
         """From a ring to the file, with the search in a process of its own. Then the samples end, and the next start has what it needs"""
         # The satellites say the time every 6 s. Here that begins at 4.0 s, when all of them are found
         begin = START + datetime.timedelta(seconds=3)
-        sky = Sky(constellation(), begin, Drive(PLACE, [Leg(9, 20)], speed=20), 6.6, rate=2.048e6, center=L1, signals=(GPS_L1CA,), oscillator=1e-6)
+        sky = Sky(constellation(), begin, Drive(PLACE, [Leg(9, 20)], speed=20), 7.6, rate=2.048e6, center=L1, signals=(GPS_L1CA,), oscillator=1e-6)
         ring = self.ring(sky.rate, len(sky) + 4096)
-        source, lines = RingSamples(ring, 100, 0), []
+        source, lines = RingSamples(ring, 100, 0, timeout=60), []
 
         def write():
             level = LEVEL / np.sqrt(np.mean(np.abs(sky.read(0, 1 << 16)) ** 2))
             for first in range(0, len(sky), 1 << 16):
+                # Without satellites it runs faster than real time. A slow computer would not have found them in time then
+                while finder.busy and len(receiver.followed) < 7:
+                    time.sleep(0.002)
                 ring.write(np.rint(sky.read(first, 1 << 16).view(np.float32) * level).astype(np.int16))
             ring.end()
 
         finder = BackgroundFinder({GPS_L1CA: source})
         self.addCleanup(finder.close)
+        block = type("Block", (RingModel,), {"ring": ring})
+        receiver = LiveReceiver({GPS_L1CA: source}, block, knowledge=Knowledge(constellation()), finder=finder)
         writing = threading.Thread(target=write)
         writing.start()
         self.addCleanup(writing.join)  # before the ring is closed
-        block = type("Block", (RingModel,), {"ring": ring})
-        receiver = LiveReceiver({GPS_L1CA: source}, block, knowledge=Knowledge(constellation()), finder=finder)
         receiver.weeks[WEEK_BEGIN] = 1  # as if a satellite had said it, which takes up to 30 s
         writer = program.Writer(self.log, self.state)
-        with mock.patch.object(program, "SAY", 32):
+        with mock.patch.object(program, "SAY", 36):
             program.receive(receiver, writer, say=lines.append)
         writer.close()
         points = read_log(self.log)
@@ -136,9 +139,9 @@ class Run(Folder):
             now = (point.time.replace(tzinfo=None) - begin).total_seconds() + LEAP_SECONDS
             found = from_geodetic(np.radians(point.latitude), np.radians(point.longitude), point.height)
             self.assertLess(np.linalg.norm(found - sky.place.at(now)), 25)
-        self.assertRegex(lines[0], r"^ +3 s: \d satellites, no position, \d\.\d\d s behind$")
-        self.assertRegex(lines[-2], r"^ +6 s: 7 satellites, -?\d+\.\d{6} -?\d+\.\d{6} \+-\d+ m, 4[4-6] mph, \d\.\d\d s behind$")
-        self.assertRegex(lines[-1], "ended at 6.6")
+        self.assertRegex(lines[0], r"^ +4 s: \d satellites, no position, \d\.\d\d s behind$")
+        self.assertRegex(lines[-2], r"^ +7 s: 7 satellites, -?\d+\.\d{6} -?\d+\.\d{6} \+-\d+ m, 4[4-6] mph, \d\.\d\d s behind$")
+        self.assertRegex(lines[-1], "ended at 7.6")
         known = Knowledge.load(self.state)
         self.assertLess(np.linalg.norm(known.place - receiver.motion.position), 1)
         self.assertAlmostEqual(known.drift, receiver.motion.drift, delta=1e-9)

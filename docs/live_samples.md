@@ -78,6 +78,9 @@ with up to 10 m/s².
 3. **A satellite counts only while its signal is there,** in both halves of each 0.1 s. After 0.5 s without it, it is given up and looked for again.
 4. **A Kalman filter makes the way.** It knows how a car moves and how steady the clock is, so it needs fewer than four satellites for some time. A new
    position without the filter, from all satellites of the moment, shows if the filter is wrong, or which satellite is.
+5. **It trusts weak signals less.** One that has something in its way, or comes from a wall, has gone a longer way. In the recording of real signals one satellite is
+   67 degrees up and 14 dB weaker than the others, and its distance is 7 to 11 m too long. By its elevation alone it counted as one of the best, and the last
+   position was 7.3 m off in place of 1.4 m.
 
 **The carrier loops** have 18 Hz instead of 12. In a simulated drive that brakes with 8 m/s² and turns, each with three satellites:
 
@@ -98,7 +101,8 @@ with up to 10 m/s².
 | A street with high houses for 12 s, only 3 satellites, the car brakes and turns | up to 5 m |
 | A tunnel of 4 s, in which the car brakes from 30 to 12 m/s and turns | up to 30 m at its end, which the filter says itself. 8 m again 1.4 s after it |
 
-These numbers are from the simulator: it has no signals that come from walls, which are the largest error in a real street.
+These numbers are from the simulator: it has no signals that come from walls, which are the largest error in a real street. How much less a weak signal counts is the
+usual rule for receivers in cars, tried with one recording of 15 s. A real drive has to show if it is right.
 
 **The file of a drive** has a line for each position, and is on the disk every second, so it can lose one second when the power goes off. Afterwards
 
@@ -132,6 +136,9 @@ It waits for the samples, and ends with Ctrl+C or when they end. Every 5 s it sa
 ```
 python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv --recording test-data test_data/GPS-L1-2022-03-27_15M36.sc16 --orbits build/gnss/BRDC00IGS_R_20220860000_01D_MN.rnx
 ```
+
+These are 15 s of real signals, and the place of the antenna is known. With GPS and Galileo there are 25 positions from 10 s on, when enough satellites have said the
+time. The first one is 7 m off, the last one 1.4 m, with 13 satellites.
 
 ## With a recording in the ring
 

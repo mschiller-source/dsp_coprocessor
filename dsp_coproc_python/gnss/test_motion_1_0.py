@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 import unittest
+from unittest import mock
 from dataclasses import replace
 
 import numpy as np
@@ -63,6 +64,23 @@ class Filter(unittest.TestCase):
             self.assertLess((error / says)[25:].max(), 3.5)
             self.assertLess(speed[25:].max(), 0.6)
             self.assertLess(np.sqrt(np.mean(speed[25:] ** 2)), 0.25)
+
+    def test_weak_satellite(self):
+        """High up, but 14 dB weaker than the others, and its signal comes a way that is 10 m longer. So it was in a real recording, G29 in
+        test-data. It must not pull the position as if it were one of the good ones"""
+        weak, errors = self.sky.senders[2].key, {}
+        clean = self.heard
+
+        for strength in (45.0, 31.0):
+            def heard(now, senders, rng, slow, strength=strength):
+                return [entry._replace(sent=entry.sent._replace(time=entry.sent.time - 10 / SPEED_OF_LIGHT), strength=strength)
+                        if entry.sent.key == weak and now > 20 else entry for entry in clean(now, senders, rng, slow)]
+
+            with mock.patch.object(self, "heard", heard):
+                (_, error, _, _), _ = self.drive(lambda now: self.sky.senders[:6], end=50)
+            errors[strength] = np.sqrt(np.mean(error[150:] ** 2))
+        self.assertGreater(errors[45.0], 2 * errors[31.0])
+        self.assertLess(errors[31.0], 3.5)
 
     def test_three_satellites(self):
         """For 40 s, in which the car turns and brakes: the clock and the height are known well enough. They are 50 to 60 degrees up, in

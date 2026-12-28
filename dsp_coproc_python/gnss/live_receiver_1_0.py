@@ -356,7 +356,7 @@ class LiveReceiver:
         else:
             self.motion.go_on(now)
             if sent:
-                strange = self.motion.take([Heard(entry, self._measured_rate(key), len(self.followed[key].live.steps))
+                strange = self.motion.take([Heard(entry, self._measured_rate(key), len(self.followed[key].live.steps), self.followed[key].live.strength)
                                             for key, entry in sent.items()], self.knowledge.ionosphere)
                 for key in sent:
                     followed = self.followed[key]
