@@ -20,6 +20,8 @@ from dsp_coproc_python.flow_1_0 import PICOSECONDS, Flow
 from dsp_coproc_python.model_1_0 import Stream
 from dsp_coproc_python.packet_1_0 import Destination, Gain, MemoryFormat, PacketHeader, Tsf, Tsi, hz_to_fixed
 from dsp_coproc_python.samples_1_0 import to_memory
+from dsp_coproc_python.tracker_1_0 import Correlator as Correlation
+from dsp_coproc_python.tracker_1_0 import Tracker, TrackerChannel, tracker_hop
 
 RATE = 122.88e6
 CENTER = 1.5e9
@@ -196,6 +198,11 @@ async def calculated_flows(dut):
     assert flow(cfar_hop(Cfar(1)), num_samples=0).output.count is None
     refused(ValueError, lambda: flow(cfar_hop(Cfar(1)), sample_rate=0).output.sample_rate)
     assert flow(cfar_hop(Cfar(1)), sample_rate=0).output.input_time(7) == 7
+
+    # The ends of the records of the tracking block count the samples at its input
+    satellite = TrackerChannel.tuned(1000, 0, 0.2e6, 0, 0.5e6, length=1023, base_a=0, base_b=0, correlators=(Correlation(0),))
+    stream = flow(resampler_hop(Resampler.between(2, 1)), tracker_hop(Tracker((satellite,)))).output
+    assert (stream.sample_rate, stream.step) == (0.5e6, 2) and stream.input_time(100) - stream.input_time(0) == 200
 
     # The oscillator behind a decimation turns more slowly at the input. A chirp has no center.
     slow = fir_hop(0, decimation=10, num_dsps=4), nco_hop(Nco.tuned(Fraction(1, 4), 1)), complex_mult_hop()

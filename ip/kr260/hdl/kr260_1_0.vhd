@@ -24,6 +24,8 @@ entity kr260_1_0 is
     g_coeff_set_log2    : positive := 13;
     g_fft_max_log2      : positive := 13;
     g_fir_num_dsps      : positive := 32;
+    g_tracker_channels  : positive range 1 to 4 := 4;
+    g_tracker_code_log2 : positive range 9 to 16 := 14;
     g_version_file      : string := ""  -- as in dsp_coproc. vivado/build_board.tcl writes it, and sets this
   );
   port (
@@ -253,6 +255,8 @@ begin
       g_coeff_set_log2    => g_coeff_set_log2,
       g_fft_max_log2      => g_fft_max_log2,
       g_fir_num_dsps      => g_fir_num_dsps,
+      g_tracker_channels  => g_tracker_channels,
+      g_tracker_code_log2 => g_tracker_code_log2,
       g_version_file      => g_version_file
     )
     port map (

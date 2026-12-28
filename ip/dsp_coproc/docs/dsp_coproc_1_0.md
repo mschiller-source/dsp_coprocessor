@@ -19,12 +19,14 @@ flowchart LR
   router <--> cfar["14: pkt_cfar"]
   router <--> resampler["15: pkt_resampler"]
   router <--> mult1["16: pkt_complex_mult"]
+  router <--> tracker["17: pkt_tracker"]
   axil(["s_axil<br/>registers"]) --> decoder["axil_decoder"]
   decoder --> dma
   decoder --> version["axil_fpga_version"]
   decoder --> async["axil_async<br/>axil_decoder"]
   async --> coeff
   async --> fir
+  async --> tracker
   dma --> irq(["o_irq"])
 ```
 
@@ -104,6 +106,7 @@ Both stay the same when a DMA channel or a block is added.
 | 14 | [CFAR detector](../../pkt_cfar/docs/pkt_cfar_1_0.md) | none |
 | 15 | [Resampler](../../pkt_resampler/docs/pkt_resampler_1_0.md) | none |
 | 16 | A second [complex multiplier](../../pkt_complex_mult/docs/pkt_complex_mult_1_0.md) | none |
+| 17 | [Correlators for navigation satellites](../../pkt_tracker/docs/pkt_tracker_1_0.md) | from 0x3000 |
 | | [Which bitstream this is](../../axil_fpga_version/docs/axil_fpga_version_1_0.md) | from 0xF000 |
 
 ## Adding a block
@@ -124,6 +127,8 @@ Both stay the same when a DMA channel or a block is added.
 | `g_coeff_set_log2` | `positive` | `13` | A set has 2\*\*g_coeff_set_log2 coefficients |
 | `g_fft_max_log2` | `positive` | `13` | The largest FFT has 2\*\*g_fft_max_log2 points |
 | `g_fir_num_dsps` | `positive` | `32` | DSPs of the FIR for I, and as many for Q. It has 2 \* g_fir_num_dsps taps for each step of decimation |
+| `g_tracker_channels` | `positive range 1 to 4` | `4` | Satellites that the [tracking block](../../pkt_tracker/docs/pkt_tracker_1_0.md) follows in one packet |
+| `g_tracker_code_log2` | `positive range 9 to 16` | `14` | Its code memory has 2\*\*g_tracker_code_log2 words of 64 chips |
 | `g_version_file` | `string` | `""` | The file that says [which bitstream this is](../../axil_fpga_version/docs/axil_fpga_version_1_0.md). Without one the registers from 0xF000 on are 0 |
 
 ## Inputs and outputs
@@ -149,16 +154,16 @@ Both stay the same when a DMA channel or a block is added.
 - **Set `i_reset` only while the memory port is idle**, see [axi_sgdma](../../axi_sgdma/docs/axi_sgdma_1_0.md#known-issues).
 - **After a reset by hardware load all coefficients again.** The memories keep their content, but a write can be repeated just before the reset gets to them.
 - **`i_reset_flow` alone takes some clocks to get to `i_clk`.** An access to a register that begins within 10 clocks after it can stay without an answer. `i_reset` works at once.
-- There is one NCO, one coefficient memory, one FIR, one resampler and one CFAR detector. So only one correlator and one down converter can run at a time. For both at once, `g_num_to_software` has to be at least 2.
+- There is one NCO, one coefficient memory, one FIR, one resampler, one CFAR detector and one tracking block. So only one correlator and one down converter can run at a time. For both at once, `g_num_to_software` has to be at least 2.
 - The AXI master has no ID, lock, QoS or region signals. The board design has to give the port constant values.
 
 The documents of the blocks have their own lists.
 
 ## Size
 
-Routed for the KR260 part with 327 and 450 MHz, without the processor block, with 2 channels from software and 1 to software: 35,275 LUTs (30 %),
-59,302 registers (25 %), 37.5 of 144 block RAMs, 24 of 64 UltraRAMs and 225 of 1,248 DSPs, with 0.03 ns to spare. That is between 0.01 and 0.06 ns
-from one build to the next, and the tightest paths are in other blocks each time.
+Routed for the KR260 part with 327 and 450 MHz, without the processor block, with 2 channels from software and 1 to software: 42,523 LUTs (36 %),
+71,247 registers (30 %), 39.5 of 144 block RAMs, 28 of 64 UltraRAMs and 317 of 1,248 DSPs. The timing is met with 0.001 ns to spare: Vivado stops when all paths fit. The
+tightest ones are in nearly all blocks, and most of them are only long wires. So whoever adds something has to look at the timing again.
 
 ## Test
 
@@ -167,5 +172,6 @@ clocks from 1:3 to 3:1. The tests `lfm_*` run the
 [correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
 behind it, `down_converter` the
 [down converter](../../../docs/requirements.md#10-the-down-converter), and `down_converter_new_rate` the same with the resampler behind it.
-The tests `gps_*` find the codes of [GPS satellites](../../../docs/requirements.md#down-converter-and-correlator-on-one-route-gps-satellites) in a
-recording, with all blocks on one route.
+The tests `tracker*` send samples to the tracking block, from memory and from the down converter on the same route. The tests `gps_*` find the codes of [GPS satellites](../../../docs/requirements.md#down-converter-and-correlator-on-one-route-gps-satellites) in a
+recording, with all blocks on one route. `gps_followed` closes the loops of the [GNSS receiver](../../../docs/gnss_receiver.md#with-the-tracking-block)
+around the tracking block, with four of these satellites.

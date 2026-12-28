@@ -3,8 +3,8 @@
 
 The aim is to receive GPS, Galileo, BeiDou and GLONASS on L1 at the same time, with the correlators in the FPGA and the loops in
 software. So far there is a receiver in Python, in `dsp_coproc_python/gnss`. It works with sums in floating point, which gives the numbers to
-compare with, or with the bit-exact model of the [tracking block](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) that is to make them.
-Nothing of it runs in the FPGA yet.
+compare with, or with the bit-exact model of the [tracking block](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) that makes them in the FPGA.
+The block is in the [coprocessor](../ip/dsp_coproc/docs/dsp_coproc_1_0.md), and the loops have worked with the simulated FPGA. No board yet.
 
 ## Running it
 
@@ -51,6 +51,11 @@ flowchart LR
   all periods before it. Then sums and errors are as if the replica had been corrected after every period.
 - **The samples are scaled** so that their mean power is that of 2048 in 16 bits. So 16 times as much still fits.
 - It takes longer than with floating point.
+
+**With the FPGA in the place of the model:** `coprocessor_1_0` sends the packets through the block with the driver of the DMA. In the test `gps_followed` of the
+[complete design](../ip/dsp_coproc/docs/dsp_coproc_1_0.md#test) the loops follow 4 satellites of GPS that way, for 20 ms of the recording in this repository.
+What they get is the same as with the model, to the last bit. It takes 0.27 ms of the simulated time, so 4 satellites at 5.12 MSPS are 75 times as
+fast as real time. The software takes no time in this simulation, so on the board it is slower.
 
 **How long a packet is does not matter for the results.** This is satellite G27 in 8 seconds of LINKS, whose oscillator wanders by some 10 Hz in a
 second, with a carrier loop of 40 Hz:
@@ -178,6 +183,7 @@ certain system in them.
 | `search_1_0` | Finds code phase and frequency of a satellite |
 | `correlator_1_0` | The sums. **This is the part that the FPGA takes over**: `Settings` goes in, one sum for each correlator comes out. The sums may come some records late |
 | `packets_1_0` | The same with whole packets of samples, each for up to 4 satellites, and with the model of the tracking block |
+| `coprocessor_1_0` | The tracking block in the FPGA in the place of its model |
 | `tracking_1_0` | The loops of one satellite: carrier, code, secondary code, side peaks of BOC |
 | `navigation_1_0` | What a decoder gives: a `Message` with times, orbits, the ionosphere, the week and the health |
 | `lnav_1_0`, `inav_1_0`, `d1_1_0` | The decoders of GPS, Galileo and BeiDou B1I: time, orbit, clock, group delay, health and week. That of GPS also has the ionosphere |

@@ -28,11 +28,12 @@ FIR = 13
 CFAR = 14
 RESAMPLER = 15
 COMPLEX_MULT_1 = 16
-TRACKER = 17  # its settings are in tracker_1_0. Not in the FPGA yet
+TRACKER = 17  # its settings are in tracker_1_0
 TWO_OUTPUTS = (COEFF_MEMORY, NCO)
 
 COEFF_MEMORY_WINDOW = 0x1000
 FIR_WINDOW = 0x2000
+TRACKER_WINDOW = 0x3000
 
 
 def exact(value) -> Fraction:

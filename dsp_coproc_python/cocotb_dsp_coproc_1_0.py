@@ -14,8 +14,8 @@ from cocotb.utils import get_sim_time
 from cocotbext.axi import AxiResp
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, COMPLEX_MULT_0, COMPLEX_MULT_1, FFT_0, FFT_1, Cfar, CoeffMemory, Fft, FirFilter, Nco,
-                                          cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
+from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, COMPLEX_MULT_0, COMPLEX_MULT_1, FFT_0, FFT_1, TRACKER, Cfar, CoeffMemory, Fft, FirFilter,
+                                          Nco, cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
 from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused, with_clocks
@@ -27,6 +27,7 @@ from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
 from dsp_coproc_python.coco_meeting_1_0 import routes_that_hang, streams_meet
+from dsp_coproc_python.coco_tracker_1_0 import packets_with_records, recording_followed, reset_of_the_tracker
 from dsp_coproc_python.detections_1_0 import DetectionReader, Detections
 from dsp_coproc_python.model_1_0 import Stream, cfar, coeff_memory, complex_mult, fft, nco, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
@@ -189,7 +190,7 @@ async def bad_packets(dut):
             from_software.send(header + data)
             check(to_software.receive(), header + bytes(8), error=True)
             good()
-        for number, block in enumerate((2, 7, COMPLEX_MULT_1 + 1, 255)):  # no block has them: between others, and after the last
+        for number, block in enumerate((2, 7, TRACKER + 1, 255)):  # no block has them: between others, and after the last
             from_software.send(packet(block=block) + data)
             from_software.flush()
             assert from_software.dropped == number + 1
@@ -485,7 +486,7 @@ async def throughput(dut, memory_format):
 async def real_sizes(dut):
     """The sizes of the real design: the last coefficients of the last set, and what the registers say"""
     bench = await Bench(dut).start()
-    assert (await bench.registers.read(0x3000, 4)).resp == AxiResp.DECERR
+    assert (await bench.registers.read(0x4000, 4)).resp == AxiResp.DECERR
     assert (await bench.registers.read(COEFF_MEMORY_WINDOW, 4)).resp == AxiResp.OKAY
 
     def run():
@@ -547,6 +548,8 @@ parameterize_test(streams_meet, "streams_that_meet", slowly=False)
 parameterize_test(streams_meet, "slow_streams_that_meet", slowly=True)
 parameterize_test(routes_that_hang, "refused_routes")
 parameterize_test(detections_to_software, "detections")
+parameterize_test(packets_with_records, "tracker")
+parameterize_test(reset_of_the_tracker, "tracker_software_reset")
 parameterize_test(detections_on_the_way, "detections_of_a_long_packet")
 # Clocks of any ratio, new ones in every run: data, registers, drops, detections and resets cross between them
 for name, (test, settings) in {
@@ -555,6 +558,7 @@ for name, (test, settings) in {
         "unusable_packets": (bad_packets, {}),
         "down_converter_packets": (packets_without_gap, {}),
         "detections": (detections_to_software, {}),
+        "tracker": (packets_with_records, {}),
         "late_software": (every_block_waits, dict(reset=None)),
         "reset_while_full": (every_block_waits, dict(reset="hardware")),
         "software_reset_while_full": (every_block_waits, dict(reset="software")),
@@ -572,4 +576,5 @@ parameterize_test(echoes_to_detections, "detected_echoes")
 for number, (prn, _) in enumerate(SATELLITES):
     parameterize_test(one_satellite, f"gps_prn_{prn}", coeff_set=number, milliseconds=5)
 parameterize_test(absent_satellite, "gps_not_there", milliseconds=5)
+parameterize_test(recording_followed, "gps_followed", milliseconds=20, seconds=0.002)
 parameterize_test(whole_recording, "gps_one_second", milliseconds=1000, others=50, limit_ms=100)

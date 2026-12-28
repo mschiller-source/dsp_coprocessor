@@ -102,7 +102,7 @@ async def software(dut):
         SelfTest(board.hardware, seed=cocotb.RANDOM_SEED, fft_log2=int(dut.g_fft_max_log2.value), samples=400,
                  descriptors=4, buffer_bytes=2048, report=dut._log.info).run()
 
-    for offset in (0x0C0, 0x3000, 0xE000):  # no block has these windows
+    for offset in (0x0C0, 0x4000, 0xE000):  # no block has these windows
         await board.registers.write_dword(offset, 0xFFFFFFFF)
         assert await board.registers.read_dword(offset) == 0xFFFFFFFF
     for number, word in enumerate(VERSION):  # as in the file, and nobody can change it

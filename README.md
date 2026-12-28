@@ -27,18 +27,19 @@ flowchart LR
 | [FIR filter](ip/pkt_fir/docs/pkt_fir_1_0.md) | 1 | 1 | Decimates by 1 to 16, with 64 to 1024 taps |
 | [Resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | 1 | 1 | Lowers the sample rate by any ratio, such as from 30.72 to 20.46 MSPS |
 | [CFAR detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | 1 | 1 | Finds peaks above the noise around them, and sends a list of detections instead of samples |
+| [Tracking block](ip/pkt_tracker/docs/pkt_tracker_1_0.md) | 1 | 1 | Correlates with the codes of up to 4 navigation satellites at once, and sends the sums instead of samples |
 | [Complex multiplier](ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md), two of them | 2 | 1 | Multiplies two streams, sample by sample |
 | [NCO](ip/pkt_nco/docs/pkt_nco_1_0.md) | 1 | 2 | Passes the samples on, with an oscillator next to them |
 | [Coefficient memory](ip/pkt_coeff_memory/docs/pkt_coeff_memory_1_0.md) | 1 | 2 | Passes the samples on, with stored coefficients next to them |
 
 ## Status
 
-The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 327 MHz for the DMA and 450 MHz for everything else, and takes about a third of the LUTs. There is a [top level with a bitstream for the KR260](ip/kr260/docs/kr260_1_0.md), and what Ubuntu needs for it. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
+The complete design works in simulation, from memory to memory, and matches a Python model bit for bit. It is placed and routed for the KR260, with 327 MHz for the DMA and 450 MHz for everything else, and takes 36 % of the LUTs. There is a [top level with a bitstream for the KR260](ip/kr260/docs/kr260_1_0.md), and what Ubuntu needs for it. **It has not run on a board yet.** These chains have a test at full size and a Python driver:
 
 - [Correlator](docs/requirements.md#9-the-correlator), with a reference of up to 4096 samples, and with the [detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) behind it
 - [Down converter](docs/requirements.md#10-the-down-converter), to any lower sample rate
 
-A [receiver for GPS, Galileo, BeiDou and GLONASS](docs/gnss_receiver.md) is in development. So far it is in Python only: from a recording to the position, with all four of them, and with the orbits from the signal.
+A [receiver for GPS, Galileo, BeiDou and GLONASS](docs/gnss_receiver.md) is in development. From a recording to the position it works in Python, with all four of them, and with the orbits from the signal. Its correlators are a block of the coprocessor, and the loops around the simulated design give the same numbers.
 
 The [requirements](docs/requirements.md) have all details, including the format of the packets. Each block has a document of its own, see [Blocks](#blocks).
 
@@ -207,7 +208,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 24 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |
-| [pkt_tracker](ip/pkt_tracker/docs/pkt_tracker_1_0.md) | Processing block: correlators that follow up to 4 navigation satellites, for the [GNSS receiver](docs/gnss_receiver.md). Not in the coprocessor yet. [Registers](ip/pkt_tracker/docs/pkt_tracker_regs_1_0.md) | 18 |
+| [pkt_tracker](ip/pkt_tracker/docs/pkt_tracker_1_0.md) | Processing block: correlators that follow up to 4 navigation satellites, for the [GNSS receiver](docs/gnss_receiver.md). [Registers](ip/pkt_tracker/docs/pkt_tracker_regs_1_0.md) | 18 |
 | [shift_round](ip/shift_round/docs/shift_round_1_0.md) | Shifts, rounds to even and saturates | 9 |
 | [sync_bits](ip/sync_bits/docs/sync_bits_1_0.md) | Takes single bits from one clock to another one, and resets two clocks together | 2, and in `fifo_async` |
 

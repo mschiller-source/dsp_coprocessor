@@ -30,7 +30,7 @@ from typing import NamedTuple, Optional
 import numpy as np
 
 from dsp_coproc_python.blocks_1_0 import (CFAR, COEFF_MEMORY, COMPLEX_MULT_0, COMPLEX_MULT_1, FFT_0, FFT_1, FIR, NCO, ONE_SAMPLE,
-                                          RESAMPLER, TURN, Fft, Nco, Resampler)
+                                          RESAMPLER, TRACKER, TURN, Fft, Nco, Resampler)
 from dsp_coproc_python.packet_1_0 import FREQUENCY_FRACTION_BITS, Destination, PacketHeader, Tsf, Tsi, get_bits
 
 PICOSECONDS = 10 ** 12
@@ -191,7 +191,9 @@ class Flow:
 
     @property
     def output(self):
-        """What comes back to software. Behind a CFAR detector: the samples that the numbers in its detections count."""
+        """What comes back to software. Behind a CFAR detector: the samples that the numbers in its detections count.
+
+        The same behind the tracking block, for the ends of its records."""
         if len(self.outputs) != 1:
             raise ValueError(f"the route has {len(self.outputs)} ends: use outputs")
         return next(iter(self.outputs.values()))
@@ -210,7 +212,7 @@ class Flow:
             return first, (stream, _Factor(oscillator=Nco.from_words(settings[1:])))
         if block == COEFF_MEMORY:
             return first, (stream, _Factor(delay=get_bits(settings[1], 16, 16)))
-        if block == CFAR:
+        if block in (CFAR, TRACKER):  # their results have the numbers of samples at their input
             return (first,)
         if block in (FFT_0, FFT_1):
             fft = Fft.from_words(settings[1:])

@@ -202,7 +202,7 @@ satellites of the four systems together need 40,000 words.
 
 ## Known issues
 
-- **It is not in [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md) yet**, so software cannot use it.
+- **It has not run on a board yet**, only in simulation.
 - **Nothing protects a code that is in use.** If software writes over it the sums are wrong until the packet ends. Load the codes of a new
   satellite into a place that no waiting packet uses.
 - The codes cannot be read back. They are 0 after the FPGA is configured, and stay through a reset.

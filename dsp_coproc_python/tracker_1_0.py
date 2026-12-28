@@ -20,7 +20,7 @@ from typing import NamedTuple, Optional
 
 import numpy as np
 
-from dsp_coproc_python.blocks_1_0 import TRACKER, TURN, RegisterWindow, exact
+from dsp_coproc_python.blocks_1_0 import TRACKER, TRACKER_WINDOW, TURN, RegisterWindow, exact
 from dsp_coproc_python.packet_1_0 import Gain, Hop, get_bits, put_bits
 from dsp_coproc_python.registers import pkt_tracker_regs_1_0 as regs
 
@@ -238,7 +238,7 @@ def code_words(chips) -> np.ndarray:
 class CodeMemory(RegisterWindow):
     """Loads the codes into the block, which reads them while it works. Nothing stops software from changing one that is in use"""
 
-    def __init__(self, hardware, window: int):
+    def __init__(self, hardware, window: int = TRACKER_WINDOW):
         super().__init__(hardware, window)
         info = self.read(regs.ADDR_INFO)
         self.channels = (info & regs.INFO_CHANNELS) >> regs.INFO_CHANNELS_OFFSET

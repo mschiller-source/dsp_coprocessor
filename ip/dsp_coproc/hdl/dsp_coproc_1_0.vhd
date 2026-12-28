@@ -17,11 +17,13 @@
 --   13      decimating FIR filter
 --   14      CFAR detector
 --   15      resampler
+--   17      correlators for navigation satellites
 --
 -- Registers, in windows of 4 KB:
 --   0x0000  DMA, see axi_sgdma
 --   0x1000  coefficient memory, see pkt_coeff_memory_regs
 --   0x2000  FIR filter, see pkt_fir_regs
+--   0x3000  codes of the navigation satellites, see pkt_tracker_regs
 --   0xF000  which bitstream this is, see axil_fpga_version_regs. It is the last window, and stays there for good
 --------------------------------------------------------------------------------
 -- Copyright (c) 2026, Matthew Schiller
@@ -45,6 +47,8 @@ entity dsp_coproc_1_0 is
     g_coeff_set_log2    : positive := 13;
     g_fft_max_log2      : positive := 13;
     g_fir_num_dsps      : positive := 32;  -- for I, and as many for Q
+    g_tracker_channels  : positive range 1 to 4 := 4;    -- satellites in a packet
+    g_tracker_code_log2 : positive range 9 to 16 := 14;  -- words of 64 chips for their codes
     g_version_file      : string := ""     -- which vivado/fpga_version.tcl has written, or "" if nobody has to know
   );
   port (
@@ -118,7 +122,8 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_block_fir          : natural := 13;
   constant c_block_cfar         : natural := 14;
   constant c_block_resampler    : natural := 15;
-  constant c_num_blocks         : natural := 17;
+  constant c_block_tracker      : natural := 17;  -- 16 is the second multiplier
+  constant c_num_blocks         : natural := 18;
   type t_blocks is array (natural range <>) of natural;
   constant c_block_complex_mult : t_blocks(0 to c_num_complex_mults-1) := (9, 16);
 
@@ -130,7 +135,8 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_to_fir             : natural := c_to_nco + 1;
   constant c_to_cfar            : natural := c_to_fir + 1;
   constant c_to_resampler       : natural := c_to_cfar + 1;
-  constant c_num_to_blocks      : natural := c_to_resampler + 1;
+  constant c_to_tracker         : natural := c_to_resampler + 1;
+  constant c_num_to_blocks      : natural := c_to_tracker + 1;
   constant c_from_coeff_1       : natural := 0;
   constant c_from_coeff_2       : natural := 1;
   constant c_from_complex_mult  : natural := 2;
@@ -140,7 +146,8 @@ architecture rtl of dsp_coproc_1_0 is
   constant c_from_fir           : natural := c_from_nco_2 + 1;
   constant c_from_cfar          : natural := c_from_fir + 1;
   constant c_from_resampler     : natural := c_from_cfar + 1;
-  constant c_num_from_blocks    : natural := c_from_resampler + 1;
+  constant c_from_tracker       : natural := c_from_resampler + 1;
+  constant c_num_from_blocks    : natural := c_from_tracker + 1;
 
   function f_blocks return t_block_ports_array is
     variable blocks : t_block_ports_array(0 to c_num_blocks-1) := (others => c_no_block);
@@ -163,6 +170,7 @@ architecture rtl of dsp_coproc_1_0 is
     blocks(c_block_cfar) := (in_1 => c_to_cfar, in_2 => c_no_port, out_1 => c_from_cfar, out_2 => c_no_port);
     blocks(c_block_resampler) := (in_1  => c_to_resampler, in_2 => c_no_port,
                                   out_1 => c_from_resampler, out_2 => c_no_port);
+    blocks(c_block_tracker) := (in_1 => c_to_tracker, in_2 => c_no_port, out_1 => c_from_tracker, out_2 => c_no_port);
     return blocks;
   end function;
   constant c_blocks : t_block_ports_array(0 to c_num_blocks-1) := f_blocks;
@@ -177,7 +185,7 @@ architecture rtl of dsp_coproc_1_0 is
   signal reset_blocks        : std_logic;  -- by software
   signal reset_router        : std_logic := '1';
   signal reset_block         : std_logic_vector(c_block_coeff_memory to c_num_blocks-1) := (others => '1');
-  signal reset_axil          : std_logic_vector(0 to 1) := (others => '1');  -- as axil_to_blocks
+  signal reset_axil          : std_logic_vector(0 to 2) := (others => '1');  -- as axil_to_blocks
   attribute keep             : string;
   attribute keep of reset_router : signal is "true";  -- or synthesis makes one register of them
   attribute keep of reset_block  : signal is "true";
@@ -191,8 +199,8 @@ architecture rtl of dsp_coproc_1_0 is
   -- From here on all signals are with i_clk_flow
   signal axil_to_flow        : t_axil_to_slave;
   signal axil_from_flow      : t_axil_from_slave;
-  signal axil_to_blocks      : t_axil_to_slave_array(0 to 1);
-  signal axil_from_blocks    : t_axil_from_slave_array(0 to 1);
+  signal axil_to_blocks      : t_axil_to_slave_array(0 to 2);
+  signal axil_from_blocks    : t_axil_from_slave_array(0 to 2);
 
   signal packets             : t_stream_array(0 to g_num_from_software-1);
   signal packets_ready       : std_logic_vector(0 to g_num_from_software-1);
@@ -286,7 +294,7 @@ begin
     );
 
   decoder_flow : entity dsp_coproc.axil_decoder_1_0
-    generic map (g_windows => (1, 2), g_window_log2 => 12)
+    generic map (g_windows => (1, 2, 3), g_window_log2 => 12)
     port map (
       i_clk    => i_clk_flow,
       i_reset  => reset_flow,
@@ -446,6 +454,20 @@ begin
       o_in_ready  => to_blocks_ready(c_to_resampler),
       o_out       => from_blocks(c_from_resampler),
       i_out_ready => from_blocks_ready(c_from_resampler)
+    );
+
+  tracker : entity dsp_coproc.pkt_tracker_1_0
+    generic map (g_block_id => c_block_tracker, g_channels => g_tracker_channels, g_code_words_log2 => g_tracker_code_log2)
+    port map (
+      i_clk        => i_clk_flow,
+      i_reset      => reset_block(c_block_tracker),
+      i_reset_axil => reset_axil(2),
+      i_axil       => axil_to_blocks(2),
+      o_axil       => axil_from_blocks(2),
+      i_in         => to_blocks(c_to_tracker),
+      o_in_ready   => to_blocks_ready(c_to_tracker),
+      o_out        => from_blocks(c_from_tracker),
+      i_out_ready  => from_blocks_ready(c_from_tracker)
     );
 
 end architecture;

@@ -4,7 +4,7 @@
 LFM_TESTS = ("lfm_matched", "lfm_hamming", "lfm_echoes_in_noise")
 FULL_SIZE = ("default_sizes", "down_converter", "down_converter_new_rate", "detected_echoes", "lfm_packed_samples", *LFM_TESTS)
 LONG = ("gps_one_second",)  # more than 45 minutes
-SMALL = dict(g_coeff_sets=3, g_coeff_set_log2=7, g_fft_max_log2=7, g_fir_num_dsps=4)
+SMALL = dict(g_coeff_sets=3, g_coeff_set_log2=7, g_fft_max_log2=7, g_fir_num_dsps=4, g_tracker_channels=2, g_tracker_code_log2=9)
 
 
 def setup(library) -> None:

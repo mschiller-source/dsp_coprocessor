@@ -290,7 +290,7 @@ The document of each block has its settings, inputs and outputs, timing, known i
 | [pkt_fir](../ip/pkt_fir/docs/pkt_fir_1_0.md) | down converter | Decimating FIR filter, by 1 to 16, with symmetric 18-bit coefficients. 64 to 1024 taps with 32 DSPs each for I and Q. The header chooses one of up to 8 sets of coefficients |
 | [pkt_resampler](../ip/pkt_resampler/docs/pkt_resampler_1_0.md) | down converter | Arbitrary resampler, D31. The header has the ratio, to 2^-56, and the position of the first result. Its error is -85 dB up to 1/3 of the input rate, and -77 dB up to 0.4 |
 | [pkt_cfar](../ip/pkt_cfar/docs/pkt_cfar_1_0.md) | detector | CFAR detector, D29. Detections go as a packet to a DMA channel |
-| [pkt_tracker](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) | [GNSS receiver](gnss_receiver.md) | Correlators for 4 satellites, D34, and a memory for the codes of 128. **Not in the complete design yet** |
+| [pkt_tracker](../ip/pkt_tracker/docs/pkt_tracker_1_0.md) | [GNSS receiver](gnss_receiver.md) | Correlators for 4 satellites, D34, and a memory for the codes of 128. |
 
 All of them come together in [dsp_coproc](../ip/dsp_coproc/docs/dsp_coproc_1_0.md). The numbers that packet headers use for the blocks, and the
 registers, stay where they are when a DMA channel or a block is added:
@@ -306,7 +306,7 @@ registers, stay where they are when a DMA channel or a block is added:
 | 14 | CFAR | none |
 | 15 | Resampler | none |
 | 16 | Second complex multiplier | none |
-| 17 | Kept for the tracking block | |
+| 17 | Correlators for navigation satellites | [0x3000](../ip/pkt_tracker/docs/pkt_tracker_regs_1_0.md) |
 | none | [Which bitstream this is](../ip/axil_fpga_version/docs/axil_fpga_version_1_0.md) | [0xF000](../ip/axil_fpga_version/docs/axil_fpga_version_regs_1_0.md) |
 
 ## 9. The correlator
@@ -348,7 +348,7 @@ What exists has been routed for the KR260 part, without the processor, with 327 
 
 | | LUT | Block RAM | UltraRAM | DSP | Slack |
 | --- | --- | --- | --- | --- | --- |
-| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 35,275 (30 %) | 37.5 | 24 | 225 | 0.03 ns |
+| `dsp_coproc`: the complete coprocessor, 2 + 1 channels from + to software | 42,523 (36 %) | 39.5 | 28 | 317 | 0.001 ns |
 | DMA and router alone, 2 + 1 channels, all with 350 MHz | 4,570 (3.9 %) | 6 | | | 0.37 ns |
 | DMA and router alone, 8 + 8 channels, the most there can be, all with 350 MHz | 25,116 (21 %) | 32 | | | 0.09 ns |
 
