@@ -8,9 +8,10 @@ flowchart LR
   radio["usrp_source<br/>a USRP over USB"] --> ring[("Ring of samples<br/>64 MB, 0.3 s")]
   file["play_samples<br/>a recording"] --> ring
   ring -- "DMA" --> fpga["Front end in the FPGA"]
-  fpga -- "DMA" --> bands[("A ring for each band<br/>64 MB, 0.5 s")]
-  bands -.-> receiver["Tracking block and<br/>live receiver"]
-  receiver -.-> log["A file for Google Earth"]
+  fpga -- "DMA" --> bands[("A ring for each band<br/>192 MB, 1.6 s or more")]
+  bands -- "DMA" --> receiver["Tracking block and<br/>live receiver"]
+  bands --> finder["Search for satellites"] --> receiver
+  receiver --> log["A file for Google Earth"]
   ring --> others["Other programs"]
 ```
 
@@ -23,14 +24,17 @@ flowchart LR
 | [live_front_end_1_0.py](../dsp_coproc_python/gnss/live_front_end_1_0.py) | The same for Python, with the bands of the receiver |
 | [ring_samples_1_0.py](../dsp_coproc_python/gnss/ring_samples_1_0.py) | A part of a ring as samples for the receiver. The tracking block reads them where they are |
 | [live_receiver_1_0.py](../dsp_coproc_python/gnss/live_receiver_1_0.py) | Looks for satellites and gives a position every 0.2 s, for as long as there are samples |
+| [drive_receiver_1_0.py](../dsp_coproc_python/gnss/drive_receiver_1_0.py) | The program for a drive, with all of these parts |
+| [finder_1_0.py](../dsp_coproc_python/gnss/finder_1_0.py) | The search, in a process of its own |
+| [knowledge_1_0.py](../dsp_coproc_python/gnss/knowledge_1_0.py) | Orbits, place and oscillator, on the disk for the next start |
 | [live_tracking_1_0.py](../dsp_coproc_python/gnss/live_tracking_1_0.py) | Follows satellites that come and go |
 | [motion_1_0.py](../dsp_coproc_python/gnss/motion_1_0.py) | A Kalman filter over the position, the speed and the clock |
 | [track_file_1_0.py](../dsp_coproc_python/gnss/track_file_1_0.py) | Writes the way of a drive, and makes files for Google Earth, Google Maps and others from it |
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B205mini. Links to a library under the GPL, and can be removed |
 
-**What is still missing:** the program that puts the last part together: it starts the live receiver on the rings, looks for satellites in a process of its own, and
-keeps the orbits for the next start. The live receiver itself has only had simulated samples, and nothing of this has run on the board yet.
+**Nothing of this has run on the board yet.** The program for a drive has had simulated samples in a ring, with the model of the tracking block, and a recording of
+real signals from a file. In its tests stand-ins take the place of the DMA. If the processor of the board is fast enough is not known.
 
 ## The ring
 
@@ -55,6 +59,7 @@ processor touches no sample: the DMA reads them out of the ring, and writes the 
   2 samples of the wide stream apart. Each ring says at which time its sample 0 was taken, and the receiver counts with that.
 - **What came too late is missing.** If samples were written over before the DMA has read them, the bands have zeros there, and their lists of gaps say so.
   The numbers of the samples go on. Gaps that the radio has left are only in the list of the first ring.
+- **All bands together reach back 1.6 s,** GPS, Galileo and B1C alone 3.6 s. A search needs up to 0.52 s of samples from before it begins.
 - **The rings of the bands are not in the cache,** because the FPGA writes them all the time. A processor reads them slowly, so only what the search needs.
 
 The test `live_front_end` of the [complete design](../ip/dsp_coproc/docs/dsp_coproc_1_0.md) takes a ring through the simulated VHDL this way. The bands are those of
@@ -103,7 +108,32 @@ python -m dsp_coproc_python.gnss.track_file_1_0 drive.csv
 
 makes `drive_earth.kml` for Google Earth, with colours for the speed and the time, `drive.kml` for Google Maps (in My Maps, "Import"), and `drive.gpx`.
 
-## With a recording
+## The program for a drive
+
+```
+build/software/usrp_source --memory /dev/dsp-coproc-samples &
+python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
+```
+
+It waits for the samples, and ends with Ctrl+C or when they end. Every 5 s it says how many satellites it has, where it is, and how far it is behind the samples.
+`--signals gps,galileo,b1c,b1i,glonass` takes more than the first two. `--orbits` reads a file with the orbits of the day.
+
+- **One process has the FPGA:** the front end is a thread in C, and the receiver another one. The search is a process of its own, and only reads the rings.
+- **The disk is a third thread.** An SD card may need longer for a write than the samples stay in memory.
+- **The next start is a warm one.** `receiver_state.json` has the orbits, the last place and what the oscillator was off by, as it was up to a minute before the power
+  went off. If they are less than 6 hours old, the satellites that must be up are looked for first, within 1 kHz. In a simulation all seven were followed after
+  1.2 s, with a clock that was wrong by a minute and a place that was 3.5 km off. The position comes when four of them have said the time, which each does every 6 s.
+- **If it is too slow,** samples are written over before they were used. Then it goes on with the newest ones, as after a tunnel, and from then on it follows a quarter
+  fewer satellites, but at least 8. `--most` sets how many it begins with.
+- **Dates:** a satellite says only every 30 s which week it is. Positions from before that get their date afterwards.
+
+**Without the board** it takes one of the [recordings](gnss_receiver.md), with the model of the FPGA, which is 5 to 13 times slower than real time:
+
+```
+python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv --recording test-data test_data/GPS-L1-2022-03-27_15M36.sc16 --orbits build/gnss/BRDC00IGS_R_20220860000_01D_MN.rnx
+```
+
+## With a recording in the ring
 
 ```
 make -C software/sample_ring

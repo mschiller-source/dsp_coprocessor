@@ -1,0 +1,259 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""The program for a drive: from live samples to a file with the way
+
+    python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
+
+On the KR260, while usrp_source or play_samples writes into the ring of samples. Ctrl+C ends it. Without the board it can take one of the
+recordings of recordings_1_0, which is far from real time:
+
+    python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv --recording links recording.sc8 --seconds 60
+
+Afterwards track_file_1_0 makes files for Google Earth and Google Maps from drive.csv. If there is a drive.csv, the new positions go behind it.
+"""
+import argparse
+import datetime
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+from queue import SimpleQueue
+from signal import SIG_DFL, SIGINT, SIGTERM
+from signal import signal as on_signal
+from typing import Callable
+
+from dsp_coproc_python.gnss.coprocessor_1_0 import FastCoprocessor
+from dsp_coproc_python.gnss.finder_1_0 import BackgroundFinder
+from dsp_coproc_python.gnss.front_end_1_0 import FrontEnd, bands_for
+from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds, write_whole
+from dsp_coproc_python.gnss.live_front_end_1_0 import LiveFrontEnd, first_packet, make_rings
+from dsp_coproc_python.gnss.live_receiver_1_0 import LiveReceiver, Position
+from dsp_coproc_python.gnss.orbits_1_0 import Orbits
+from dsp_coproc_python.gnss.packets_1_0 import Model
+from dsp_coproc_python.gnss.recordings_1_0 import RECORDINGS
+from dsp_coproc_python.gnss.ring_samples_1_0 import RingSamples
+from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, BEIDOU_B1I, GALILEO_E1, GLONASS_L1OF, GPS_L1CA
+from dsp_coproc_python.gnss.track_file_1_0 import MILE, TrackLog
+from dsp_coproc_python.kr260_1_0 import Kr260Hardware
+from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, RUNS, SampleRing
+from dsp_coproc_python.sgdma_1_0 import Sgdma
+
+RING, BANDS = "/dev/shm/dsp-coproc-samples", "/dev/shm/dsp-coproc-band"  # what the programs share, besides the memory
+RING_MEMORY, BANDS_MEMORY = "/dev/dsp-coproc-samples", "/dev/dsp-coproc-bands"
+SIGNALS = {"gps": GPS_L1CA, "galileo": GALILEO_E1, "b1c": BEIDOU_B1C, "b1i": BEIDOU_B1I, "glonass": GLONASS_L1OF}
+SAY, SAVE = 50, 600    # steps of 0.1 s from one line on the screen, and from one file with the knowledge, to the next
+LONGEST = 30 * 86400.0  # seconds that a run may take
+
+
+class Writer:
+    """Puts the way and the knowledge on the disk, in a thread of its own: an SD card may take longer than samples stay in memory"""
+
+    def __init__(self, log: Path, state: Path):
+        self.log, self.state = TrackLog(log), state
+        self.early = []  # positions from before a satellite has said which week it is
+        self.count, self.problem, self.jobs = 0, None, SimpleQueue()
+        self.thread = threading.Thread(target=self._work)
+        self.thread.start()
+
+    def _work(self) -> None:
+        while (job := self.jobs.get()) is not None:
+            try:
+                job()
+            except Exception as problem:  # pylint: disable=broad-exception-caught
+                self.problem = self.problem or problem
+
+    def _check(self) -> None:
+        if self.problem is not None:
+            problem, self.problem = self.problem, None
+            raise problem
+
+    def add(self, position: Position) -> None:
+        self._check()
+        self.early.append(position)
+        if position.moment is not None:
+            self.date_early(lambda seconds: position.moment - datetime.timedelta(seconds=position.seconds - seconds))
+
+    def date_early(self, moment: Callable) -> None:
+        for entry in self.early:
+            self.jobs.put(partial(self.log.add, entry._replace(moment=moment(entry.seconds)).point))
+        self.count += len(self.early)
+        self.early = []
+
+    def save(self, knowledge: Knowledge) -> None:
+        self._check()
+        if knowledge.time is not None:  # else there is nothing new in it
+            self.jobs.put(partial(write_whole, self.state, knowledge.to_text()))
+
+    def close(self) -> None:
+        self.jobs.put(None)
+        self.thread.join()
+        self.log.close()
+        self._check()
+
+
+def describe(receiver: LiveReceiver, position: Position) -> str:
+    """position: the last one, or None"""
+    good = sum(followed.live.good for followed in receiver.followed.values())
+    text = f"{receiver.tracker.time - receiver.begin:6.0f} s: {good} satellites"
+    if position is None or receiver.tracker.time - position.seconds > 1:
+        text += ", no position"
+    else:
+        point = position.point
+        text += f", {point.latitude:.6f} {point.longitude:.6f} +-{point.accuracy:.0f} m, {point.speed * 3600 / MILE:.0f} mph"
+    behind = [source.newest - receiver.tracker.time for source in receiver.sources.values() if isinstance(source, RingSamples)]
+    if behind:
+        text += f", {max(behind):.2f} s behind"
+    if receiver.jumps:
+        text += f", {receiver.jumps} times too slow, so at most {receiver.most} satellites"
+    return text
+
+
+def receive(receiver: LiveReceiver, writer: Writer, stopped: Callable = lambda: False, say: Callable = print) -> None:
+    """Until the samples end, or `stopped`"""
+    last = None
+    try:
+        for position in receiver.each_step():
+            if position is not None:
+                writer.add(position)
+                last = position
+            if receiver.steps % SAVE == 0:
+                writer.save(receiver.knowledge)
+            if receiver.steps % SAY == 0:
+                say(describe(receiver, last))
+            if stopped():
+                break
+    except EOFError as end:  # of a ring
+        say(str(end))
+    finally:
+        if writer.early:
+            say("no satellite has said the date, so it is that of this computer")
+            writer.date_early(receiver.guessed_moment)
+        writer.save(receiver.knowledge)
+
+
+@contextmanager
+def running(front_end: LiveFrontEnd, rings: list):
+    """The front end in a thread of its own, which is in the C code nearly all of the time. When it ends, so do the rings"""
+    stop, problems = threading.Event(), []
+
+    def work():
+        try:
+            while not stop.is_set() and front_end.run(0.1):
+                pass
+        except Exception as problem:  # pylint: disable=broad-exception-caught
+            problems.append(problem)
+        finally:
+            for ring in rings:
+                if ring.state == RUNS:
+                    ring.end(FAILED if problems else ENDED)
+
+    with front_end:
+        thread = threading.Thread(target=work)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+    if problems:
+        raise problems[0]
+
+
+def wait_for_ring(stopped: Callable, say: Callable = print) -> SampleRing:
+    """Of the program that has the radio, which may begin later. None if `stopped` comes first"""
+    said = False
+    while not stopped():
+        try:
+            ring = SampleRing.open(RING, RING_MEMORY, cached=False)
+            if ring.state == RUNS:
+                return ring
+            ring.close()
+        except OSError as problem:
+            if not said:
+                say(f"waiting for samples: {problem}")
+        said = True
+        time.sleep(0.5)
+    return None
+
+
+def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float, say: Callable = print) -> bool:
+    """Whether the samples have ended as they should"""
+    ring = wait_for_ring(stopped, say)
+    if ring is None:
+        return True
+    with ring, Kr260Hardware() as hardware:
+        dma = Sgdma(hardware)
+        bands = tuple(band for band in bands_for(ring.rate, ring.center) if set(band.signals) & set(signals))
+        front_end = FrontEnd(ring.rate, ring.center, bands, ring.bits)
+        first = first_packet(front_end, ring)
+        rings = make_rings(front_end, ring, BANDS, BANDS_MEMORY, first)
+        try:
+            of_band = [RingSamples(band, LONGEST, 0) for band in rings]
+            sources = {signal: source for signal in signals for band, source in zip(bands, of_band) if signal in band.signals}
+            finder = BackgroundFinder(sources)  # before there are other threads that use the hardware
+            try:
+                with running(LiveFrontEnd(dma, front_end, ring, rings, first), rings), FastCoprocessor(dma) as block:
+                    receive(LiveReceiver(sources, lambda _: block, block.memory.load, knowledge, oscillator, finder=finder, most=most), writer, stopped, say)
+            finally:
+                finder.close()
+        finally:
+            for band in rings:
+                band.close()
+        return ring.state != FAILED
+
+
+def from_recording(name: str, path: Path, seconds: float, signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int) -> None:
+    known = RECORDINGS[name]
+    sources = known.sources(path, seconds)
+    sources = {signal: sources[signal] for signal in signals if signal in sources}
+    if not sources:
+        raise SystemExit(f"none of these signals is in {name}")
+    noon = datetime.datetime.combine(known.day, datetime.time(12), datetime.timezone.utc)
+    receive(LiveReceiver(sources, Model, None, knowledge, known.oscillator, max(18.0, known.bandwidth), most=most, now=gps_seconds(noon)), writer, stopped)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("log", type=Path)
+    parser.add_argument("--signals", default="gps,galileo", help=f"of {', '.join(SIGNALS)}, gps first. Default: %(default)s")
+    parser.add_argument("--most", type=int, default=24, help="satellites that are followed at the same time. Default: %(default)s")
+    parser.add_argument("--state", type=Path, help="file with the orbits and the place for the next start. Default: receiver_state.json beside the log")
+    parser.add_argument("--orbits", type=Path, help="file in the format RINEX 3 with orbits of this day, for a quick first position")
+    parser.add_argument("--oscillator", type=float, default=0.0, help="by how much that of the radio is wrong, such as 2e-6")
+    parser.add_argument("--recording", nargs=2, metavar=("NAME", "FILE"), help=f"in place of live samples. NAME: {', '.join(RECORDINGS)}")
+    parser.add_argument("--seconds", type=float, help="of the recording")
+    arguments = parser.parse_args()
+    names = arguments.signals.split(",")
+    if names[0] != "gps" or not set(names) <= set(SIGNALS):
+        parser.error("--signals: gps comes first, as it gives the first position")
+    state = arguments.state or arguments.log.with_name("receiver_state.json")
+    knowledge = Knowledge.load(state)
+    if arguments.orbits:
+        knowledge.orbits = Orbits.read(arguments.orbits)
+    stop = threading.Event()
+
+    def end(number, _):
+        stop.set()
+        on_signal(number, SIG_DFL)  # the second time it ends at once
+
+    for number in (SIGINT, SIGTERM):
+        on_signal(number, end)
+    signals, writer, fine = [SIGNALS[name] for name in names], Writer(arguments.log, state), True
+    try:
+        if arguments.recording:
+            name, path = arguments.recording
+            from_recording(name, Path(path), arguments.seconds, signals, knowledge, writer, stop.is_set, arguments.most)
+        else:
+            fine = on_board(signals, knowledge, writer, stop.is_set, arguments.most, arguments.oscillator)
+    finally:
+        writer.close()
+        print(f"{writer.count} positions in {arguments.log}")
+    if not fine:
+        print("the program with the radio has ended with an error")
+    return 0 if fine else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

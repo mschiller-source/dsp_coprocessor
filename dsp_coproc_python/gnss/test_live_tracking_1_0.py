@@ -1,5 +1,6 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
+import tempfile
 import unittest
 
 import numpy as np
@@ -7,11 +8,13 @@ import numpy as np
 from dsp_coproc_python.gnss.drive_1_0 import Drive, Leg
 from dsp_coproc_python.gnss.live_tracking_1_0 import CODE_WORDS, GIVE_UP, STEP, CodeMemory, LiveTracker
 from dsp_coproc_python.gnss.packets_1_0 import Model
+from dsp_coproc_python.gnss.ring_samples_1_0 import RingSamples
 from dsp_coproc_python.gnss.search_1_0 import Found
 from dsp_coproc_python.gnss.signal_generator_1_0 import Sky
 from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, BEIDOU_B1I, GLONASS_L1OF, GPS_L1CA, L1
 from dsp_coproc_python.gnss.test_drive_1_0 import PLACE
 from dsp_coproc_python.gnss.test_signal_generator_1_0 import START, constellation
+from dsp_coproc_python.sample_ring_1_0 import SampleRing
 
 
 def found(sender, time: float, wrong: float = 0.0) -> Found:
@@ -148,6 +151,21 @@ class Codes(unittest.TestCase):
             codes.take(GPS_L1CA, 4)
         codes.release(GPS_L1CA, 2)
         self.assertEqual(codes.take(GPS_L1CA, 4), (16, 16))
+
+
+class Ring(unittest.TestCase):
+    def test_waits_without_satellites(self):
+        """Its time must not run ahead of the samples, also while it follows nobody"""
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as folder, \
+                SampleRing.create(f"{folder}/ring", f"{folder}/memory", 2.048e6, GPS_L1CA.carrier, 1 << 14, size=1 << 22) as ring:
+            tracker = LiveTracker({GPS_L1CA: RingSamples(ring, 100, 0, timeout=0.05)}, Model)
+            ring.write(np.zeros(2 * 204800, np.int16))
+            self.assertTrue(tracker.step())
+            with self.assertRaises(TimeoutError):
+                tracker.step()
+            ring.end()
+            with self.assertRaises(EOFError):
+                tracker.step()
 
 
 if __name__ == "__main__":

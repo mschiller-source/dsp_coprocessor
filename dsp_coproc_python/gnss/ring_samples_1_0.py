@@ -31,6 +31,11 @@ class RingSamples(Source):
     def seconds(self) -> float:
         return self.count / self.rate
 
+    @property
+    def newest(self) -> float:
+        """The time of the next sample that comes, in seconds"""
+        return self.ring.begin + self.ring.written / self.rate
+
     def _wait(self, first: int, count: int) -> int:
         """The number of the first one in the ring"""
         if not self.ring.wait(self.first + first + count, self.timeout):

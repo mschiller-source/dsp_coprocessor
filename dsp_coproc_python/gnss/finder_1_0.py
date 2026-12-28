@@ -8,6 +8,8 @@ and the means of some samples in a row make a lower rate, which is still enough 
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
+from signal import SIG_IGN, SIGINT, SIGTERM
+from signal import signal as on_signal
 from typing import Optional
 
 import numpy as np
@@ -60,13 +62,17 @@ class Finder:
     def __init__(self, sources: dict):
         """sources: Signal -> Source"""
         self.sources, self.done = sources, []
+        self.late = 0  # searches whose samples were written over before they could be read
 
     @property
     def busy(self) -> bool:
         return False
 
     def look(self, signal: Signal, windows: dict, first: int) -> None:
-        self.done += search(self.sources[signal], signal, windows, first)
+        try:
+            self.done += search(self.sources[signal], signal, windows, first)
+        except SamplesOverwritten:
+            self.late += 1
 
     def results(self) -> list:
         """What was found since the last time, and what was not"""
@@ -82,6 +88,8 @@ _sources = {}  # of the process that searches
 
 def _share(sources: dict) -> None:
     _sources.update({signal.name: source for signal, source in sources.items()})
+    for number in (SIGINT, SIGTERM):  # both go to all processes of a program, but the receiver ends this one
+        on_signal(number, SIG_IGN)
     os.nice(10)  # the receiver goes first
 
 
@@ -99,7 +107,7 @@ class BackgroundFinder(Finder):
         super().__init__(sources)
         self.pool = ProcessPoolExecutor(1, multiprocessing.get_context("fork"), _share, (sources,))
         self.pool.submit(int).result()  # begin now, before this process has much memory of its own
-        self.running, self.late = None, 0  # searches whose samples were written over before they could be read
+        self.running = None
 
     @property
     def busy(self) -> bool:

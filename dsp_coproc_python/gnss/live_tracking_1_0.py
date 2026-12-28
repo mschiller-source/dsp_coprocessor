@@ -301,6 +301,16 @@ class LiveTracker:
         self.of_signal[satellite.signal].satellites.remove(satellite)
         self.finished.append(satellite)
 
+    def jump(self, seconds: float) -> None:
+        """Goes on with the samples of this time, after some were written over. It gives up all satellites"""
+        for key in list(self.satellites):
+            self.drop(key)
+        while self.waiting:
+            self._take(check=False)
+        for band in self.bands:
+            band.sample = -(-round((seconds - band.source.begin) * band.source.rate) // band.count) * band.count
+        self.time = max(self._time(band) for band in self.bands)
+
     def step(self) -> bool:
         """The next STEP of all bands. Afterwards all satellites have their measurements up to `time`. False if a source has ended"""
         for _ in range(round(STEP / self.seconds)):
@@ -318,9 +328,11 @@ class LiveTracker:
 
     def _send(self, band: Band, level: float) -> None:
         satellites = list(band.satellites)
+        # Also without satellites: this waits until the samples are there, and time must not run ahead of them
+        address = band.source.address(band.sample, band.count) if isinstance(band.source, RingSamples) else None
         if satellites:
-            if isinstance(band.source, RingSamples):
-                self.block.send_from(satellites, band.source.address(band.sample, band.count), band.count, self.shift)
+            if address is not None:
+                self.block.send_from(satellites, address, band.count, self.shift)
             else:
                 values = band.source.read(band.sample, band.count)
                 values = np.clip(np.rint(values.view(np.float32) * level), -(1 << 15), (1 << 15) - 1).astype("<i2")
@@ -328,17 +340,17 @@ class LiveTracker:
         self.waiting.append((band, band.sample, satellites, level))
         band.sample += band.count
 
-    def _take(self) -> None:
+    def _take(self, check: bool = True) -> None:
         band, first, satellites, level = self.waiting.popleft()
         if satellites:
             self.block.take(2 ** self.shift / UNITY / level)
-            if isinstance(band.source, RingSamples):
-                band.source.check(first)
         if self.finished:
             busy = {id(satellite) for _, _, others, _ in self.waiting for satellite in others}
             for satellite in [satellite for satellite in self.finished if id(satellite) not in busy]:
                 self.finished.remove(satellite)
                 self.codes.release(satellite.signal, satellite.prn)
+        if check and satellites and isinstance(band.source, RingSamples):
+            band.source.check(first)
 
     def _take_all(self) -> None:
         while self.waiting:

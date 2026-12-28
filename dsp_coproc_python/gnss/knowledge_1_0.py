@@ -28,6 +28,16 @@ def gps_seconds(moment: datetime.datetime) -> float:
     return (moment - GPS_BEGIN).total_seconds() + LEAP_SECONDS
 
 
+def write_whole(path: Path, text: str) -> None:
+    """Whenever the power goes off, the file is either the old one or the new one"""
+    new = Path(f"{path}.new")
+    with open(new, "w", encoding="ascii") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(new, path)
+
+
 @dataclass
 class Knowledge:
     orbits: Orbits = field(default_factory=Orbits)   # from a file, or an earlier run
@@ -53,8 +63,8 @@ class Knowledge:
         if self.time is not None and not -OLDEST < now - self.time < OLDEST:
             self.orbits = Orbits()
 
-    def save(self, path: Path) -> None:
-        """The newest orbit of each satellite. Whenever the power goes off, the file is either the old one or the new one"""
+    def to_text(self) -> str:
+        """With the newest orbit of each satellite"""
         orbits = {}
         for source in (self.orbits, self.decoded):
             for satellite, entries in source.entries.items():
@@ -63,12 +73,10 @@ class Knowledge:
                 orbits[satellite] = {"kind": kind, **asdict(newest)}
         content = {"time": self.time, "drift": self.drift, "place": None if self.place is None else list(map(float, self.place)),
                    "ionosphere": list(self.ionosphere), "orbits": orbits}
-        new = Path(f"{path}.new")
-        with open(new, "w", encoding="ascii") as file:
-            json.dump(content, file, default=float)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(new, path)
+        return json.dumps(content, default=float)
+
+    def save(self, path: Path) -> None:
+        write_whole(path, self.to_text())
 
     @classmethod
     def load(cls, path: Path) -> "Knowledge":

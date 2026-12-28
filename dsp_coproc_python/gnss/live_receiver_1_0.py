@@ -33,6 +33,7 @@ from dsp_coproc_python.gnss.position_1_0 import Fix, Sent, geodetic, look, solve
 from dsp_coproc_python.gnss.receiver_1_0 import CLOCK_KNOWN_WIDTH, DECODERS, LOWEST, SAME_TIME, WIDTH
 from dsp_coproc_python.gnss.signals_1_0 import GPS_L1CA, SPEED_OF_LIGHT, Key, Signal
 from dsp_coproc_python.gnss.track_file_1_0 import Point
+from dsp_coproc_python.sample_ring_1_0 import SamplesOverwritten
 
 EVERY = 2                 # steps for a position
 BANDWIDTH = 18.0          # Hz, of the carrier loops. 12 lose weak satellites when a car brakes in a turn, see docs/live_samples.md
@@ -48,6 +49,7 @@ RANGE_ERROR = 5.0         # metres, of a distance: a guess that turns the diluti
 LEAST_ACCURATE = 25.0     # metres: the filter goes on alone in a tunnel, but this is where its positions are not given out any more
 FORGOTTEN = 300.0         # seconds without any satellite until the filter begins again
 AGREE = 6                 # times the accuracy of both: if they are farther apart, the filter is wrong and not the new position
+FEWEST = 8                # satellites that are followed at least, however slow the computer is
 FEW = 6                   # with fewer satellites than this, those that should be there are looked for every second
 
 
@@ -114,12 +116,13 @@ class LiveReceiver:
     oscillator: by how much that of the receiver is wrong, if that is known, such as 2e-6
     now: gps_seconds() of the first sample as the computer has it, for a warm start. It may be wrong by minutes
     finder: a BackgroundFinder if there is no time to wait
+    most: satellites that are followed at the same time. It gets less when the computer is too slow for so many
     blind: look also for satellites whose orbits nobody knows. That takes long, and is not needed when there are orbits of all
     """
 
     def __init__(self, sources: dict, block: Callable, load: Optional[Callable] = None, knowledge: Optional[Knowledge] = None,
                  oscillator: float = 0.0, bandwidth: float = BANDWIDTH, begin: float = 0.0, finder: Optional[Finder] = None,
-                 blind: bool = True, now: Optional[float] = None):
+                 blind: bool = True, now: Optional[float] = None, most: int = 64):
         self.sources, self.first, self.knowledge = sources, next(iter(sources)), knowledge or Knowledge()
         self.tracker = LiveTracker(sources, block, load, bandwidth=bandwidth, begin=begin)
         self.begin, self.oscillator, self.finder, self.blind = self.tracker.time, oscillator, finder or Finder(sources), blind
@@ -131,20 +134,40 @@ class LiveReceiver:
         self.weeks = Counter()  # datetime of GPS time 0, by that count -> how many satellites have said so. Those of GPS count less
         self.motion = None      # from the first position on
         self.used = -math.inf   # when the filter had a satellite
-        self.steps = 0
+        self.steps, self.most = 0, most
+        self.jumps = 0          # how often samples were written over before they were used
 
     # ------------------------------------------------------------ one step ------------------------------------------------------------
 
     def positions(self) -> Iterator[Position]:
         """Until the samples end"""
-        while self.tracker.step():
+        return (position for position in self.each_step() if position is not None)
+
+    def each_step(self) -> Iterator[Optional[Position]]:
+        """Every 0.1 s of the samples. A position is there every second time, if it is known"""
+        while True:
             self.steps += 1
+            try:
+                if not self.tracker.step():
+                    return
+            except SamplesOverwritten:
+                self._jump()
+                yield None
+                continue
             self._begin_with_found()
             self._drop_lost()
             self._decode()
-            if self.steps % EVERY == 0 and (position := self._position()) is not None:
-                yield position
+            position = self._position() if self.steps % EVERY == 0 else None
             self._look_for_more()
+            yield position
+
+    def _jump(self) -> None:
+        """Too slow: it goes on with the newest samples, and with fewer satellites. For the filter this is like a tunnel"""
+        self.most = min(self.most, max(FEWEST, len(self.followed) * 3 // 4))
+        self.jumps += 1
+        for key in list(self.followed):
+            self._drop(key)
+        self.tracker.jump(max(source.newest for source in self.sources.values()))
 
     def _drop_lost(self) -> None:
         for key, followed in list(self.followed.items()):
@@ -168,12 +191,12 @@ class LiveReceiver:
             absent.tried = self.tracker.time
             if found is None:
                 absent.again, absent.wait = self.tracker.time + absent.wait, min(2 * absent.wait, LAST_AGAIN)
-            elif key not in self.followed:
+            elif key not in self.followed and len(self.followed) < self.most:
                 self.followed[key] = Followed(self.tracker.follow(signal, prn, found, first))
 
     def _look_for_more(self) -> None:
         """One signal at a time. First those with a known orbit, and of these the ones that were followed a moment ago"""
-        if self.finder.busy:
+        if self.finder.busy or len(self.followed) >= self.most:
             return
         now = self.tracker.time
         few = self.motion is not None and sum(followed.live.good for followed in self.followed.values()) < FEW
@@ -356,6 +379,12 @@ class LiveReceiver:
         if not self.weeks:
             return None
         return self.weeks.most_common(1)[0][0] + datetime.timedelta(seconds=time - LEAP_SECONDS)
+
+    def guessed_moment(self, seconds: float) -> datetime.datetime:
+        """In UTC, once there was a position. If no satellite has said the week, it is the one of the computer's clock"""
+        time = self.motion.time + seconds - self.motion.seconds
+        weeks = round((self.guess + seconds - self.begin - time) / WEEK)
+        return self._moment(time) or GPS_BEGIN + datetime.timedelta(weeks=weeks, seconds=time - LEAP_SECONDS)
 
     def _solve(self, sent: dict) -> Optional[Fix]:
         try:

@@ -41,7 +41,7 @@ FIRMWARE_NAME = Path("/sys/firmware/devicetree/base/fpga-region/firmware-name") 
 OVERLAYS = Path("/sys/kernel/config/device-tree/overlays")
 VERSION_FILE = Path(__file__).resolve().parent.parent / "version.mem"  # of the bitstream that is installed
 MEMORY_INFO = Path("/proc/meminfo")
-CONTIGUOUS_MB = 398  # 4, 256, 64 and 64 for the devices of the overlay, and the bitstream, which stays there while it is loaded
+CONTIGUOUS_MB = 526  # 4, 256, 64 and 192 for the devices of the overlay, and the bitstream, which stays there while it is loaded
 COMMAND_LINE = Path("/proc/cmdline")
 UIO_PARAMETER = "uio_pdrv_genirq.of_id=generic-uio"  # which devices this driver takes: those that the overlay calls generic-uio
 SET_PARAMETERS = (f'Put LINUX_KERNEL_CMDLINE="cma=800M {UIO_PARAMETER}" into /etc/default/flash-kernel, '
