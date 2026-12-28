@@ -163,7 +163,7 @@ saturate, use an output shift of 1 or 2.
 ## Size
 
 As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size):
-2,204 LUTs, 6,595 registers and 84 DSPs, 2 of them for the gain. 874 of the LUTs are shift registers.
+2,346 LUTs, 6,818 registers and 84 DSPs, 2 of them for the gain. 875 of the LUTs are shift registers.
 
 ## Test
 

@@ -371,7 +371,7 @@ The blocks of the complete coprocessor:
 | NCO | 1,282 | 0.5 | | 5 |
 | FIR, 32 DSPs each for I and Q | 3,553 | 8 | | 66 |
 | CFAR detector | 2,751 | 4.5 | | 4 |
-| Resampler | 2,204 | | | 84 |
+| Resampler | 2,346 | | | 84 |
 | Which bitstream this is | 4 | 0.5 | | |
 
 The part has 144 block RAMs, 64 UltraRAMs and 1,248 DSPs. Both FFTs are fully pipelined; there is
