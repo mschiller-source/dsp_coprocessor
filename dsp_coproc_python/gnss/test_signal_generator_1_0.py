@@ -12,7 +12,7 @@ import numpy as np
 
 from dsp_coproc_python.gnss import codes_1_0 as codes
 from dsp_coproc_python.gnss import d1_1_0, glonass_1_0, inav_1_0, lnav_1_0
-from dsp_coproc_python.gnss.front_end_1_0 import BANDS, FrontEnd
+from dsp_coproc_python.gnss.front_end_1_0 import BANDS, RADIO_BANDS, FrontEnd
 from dsp_coproc_python.gnss.glonass_1_0 import GlonassOrbit
 from dsp_coproc_python.gnss.orbits_1_0 import Orbits
 from dsp_coproc_python.gnss.position_1_0 import look
@@ -184,28 +184,57 @@ class Generator(unittest.TestCase):
 class Front(unittest.TestCase):
     def test_time_and_frequency(self):
         """One tone in each band. Its phase says at which time a result is"""
-        front_end = FrontEnd(RATE, CENTER)
-        count = np.arange(200000)
-        tones = [(band.center - CENTER + offset, offset) for band, offset in zip(BANDS, (1.1e6, -0.7e6, 2.3e6))]
-        wide = sum(np.exp(2j * np.pi * (tone / RATE * count % 1)) for tone, _ in tones)
-        sources = front_end.run(Samples(wide, RATE, CENTER))
-        for band, (_, offset) in zip(BANDS, tones):
-            with self.subTest(band=band.signals[0].name):
-                samples = sources[band.signals[0]]
-                self.assertEqual((samples.rate, samples.center), (RATE / band.decimation, band.center))
-                times = front_end.first_time + np.arange(len(samples)) / samples.rate
-                rest = samples.values * np.exp(-2j * np.pi * offset * times)
-                np.testing.assert_allclose(rest / abs(rest[0]), 1, atol=2e-3)
+        for rate, bands in ((RATE, BANDS), (56e6, RADIO_BANDS)):
+            front_end = FrontEnd(rate, CENTER)
+            count = np.arange(200000)
+            tones = [(band.center - CENTER + offset, offset) for band, offset in zip(bands, (1.1e6, -0.7e6, 2.3e6))]
+            wide = sum(np.exp(2j * np.pi * (tone / rate * count % 1)) for tone, _ in tones)
+            sources = front_end.run(Samples(wide, rate, CENTER))
+            for band, (_, offset) in zip(bands, tones):
+                with self.subTest(rate=rate, band=band.signals[0].name):
+                    samples = sources[band.signals[0]]
+                    self.assertEqual((samples.rate, samples.center), (rate / band.decimation, band.center))
+                    self.assertTrue((samples.rate / 1000).is_integer())
+                    times = front_end.first_time + np.arange(len(samples)) / samples.rate
+                    rest = samples.values * np.exp(-2j * np.pi * offset * times)
+                    np.testing.assert_allclose(rest / abs(rest[0]), 1, atol=2e-3)
+
+    def test_rates(self):
+        self.assertEqual(FrontEnd(RATE, CENTER).bands, BANDS)
+        self.assertEqual(FrontEnd(56e6, CENTER).bands, RADIO_BANDS)
+        for rate, center in ((56.001e6, CENTER), (40e6, CENTER), (56e6, 1575.42e6)):  # no whole numbers, too narrow, and GLONASS is outside
+            with self.subTest(rate=rate, center=center), self.assertRaisesRegex(ValueError, "no bands"):
+                FrontEnd(rate, center)
+        self.assertEqual(len(FrontEnd(56.001e6, CENTER, RADIO_BANDS).bands), 3)
+
+    def test_few_bits(self):
+        """What a radio with 8 bits sends is a multiple of 256 in 16 bits, and the results change by little more than that adds as noise"""
+        parts = np.random.default_rng(1).standard_normal((2, 100000))
+        samples = Samples(parts[0] + 1j * parts[1], 56e6, CENTER)
+        seen = []
+
+        class Watched(FrontEnd):
+            def packet(self, samples, start):
+                seen.append(samples)
+                return super().packet(samples, start)
+
+        few, all_bits = Watched(56e6, CENTER, bits=8).run(samples), FrontEnd(56e6, CENTER).run(samples)
+        self.assertTrue(all(((part % 256) == 0).all() for samples in seen for part in (samples.real, samples.imag)))
+        for band in RADIO_BANDS:
+            a, b = (sources[band.signals[0]].values for sources in (few, all_bits))
+            noise = np.mean(np.abs(a - b) ** 2) / np.mean(np.abs(b) ** 2)  # calculated: 256 ** 2 / 12 / 1000 ** 2 = 0.0055
+            self.assertAlmostEqual(noise, 0.0055, delta=0.0015)
 
     def test_packets(self):
         """The packets of the stream make the same as one long one"""
         parts = np.random.default_rng(1).integers(-3000, 3000, (2, 120000))
         samples = parts[0] + 1j * parts[1]
-        front_end = FrontEnd(RATE, CENTER)
-        whole = front_end.packet(samples, 0)
-        first, second = front_end.packet(samples[:60000 + front_end.longest], 0), front_end.packet(samples[60000:], 60000)
-        for one, a, b in zip(whole, first, second):
-            np.testing.assert_array_equal(one, np.concatenate([a, b]))
+        for rate in (RATE, 56e6):
+            front_end = FrontEnd(rate, CENTER)
+            whole = front_end.packet(samples, 0)
+            first, second = front_end.packet(samples[:60000 + front_end.longest], 0), front_end.packet(samples[60000:], 60000)
+            for one, a, b in zip(whole, first, second):
+                np.testing.assert_array_equal(one, np.concatenate([a, b]))
 
     def test_too_large(self):
         with self.assertRaisesRegex(ValueError, "16 bits"):

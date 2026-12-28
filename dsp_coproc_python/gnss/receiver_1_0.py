@@ -45,7 +45,7 @@ from dsp_coproc_python.gnss.tracking_1_0 import CARRIER_BANDWIDTH, Track, follow
 # What reads the data of a signal, and its name. Without an entry here the secondary code has to give the time, and a file the orbits
 DECODERS = {GPS_L1CA.name: ("LNAV", lnav_1_0.decode), GALILEO_E1.name: ("I/NAV", inav_1_0.decode),
             BEIDOU_B1I.name: ("D1", d1_1_0.decode), GLONASS_L1OF.name: ("strings", glonass_1_0.decode)}
-WIDTH = 6000.0              # Hz to each side in a search without a position
+WIDTH = 9500.0              # Hz to each side in a search without a position: 5 kHz of Doppler shift, and an oscillator with an error of 2.8e-6
 CLOCK_KNOWN_WIDTH = 5000.0  # the same when the error of the receiver's clock is known, but not where the satellite is
 AIDED_WIDTH = 50.0          # and to each side of the expected frequency
 LOWEST = np.radians(5)      # satellites below this are not looked for

@@ -21,8 +21,8 @@ from dsp_coproc_python.fpga_version_1_0 import WINDOW
 from dsp_coproc_python.sgdma_1_0 import DmaError
 from dsp_coproc_python.tb_kr260_1_0 import TEXT, VERSION
 
-ADDRESSES = {kr260.RINGS: 0x1010_0000, kr260.DATA: 0x2000_1000}
-SIZES = {kr260.RINGS: 0x1_0000, kr260.DATA: 0x10_0000}
+ADDRESSES = {kr260.RINGS: 0x1010_0000, kr260.DATA: 0x2000_1000, kr260.SAMPLES: 0x3000_0000}
+SIZES = {kr260.RINGS: 0x1_0000, kr260.DATA: 0x10_0000, kr260.SAMPLES: 0x1000}
 NO_BLOCK = [0xFFFFFFFF] * len(VERSION)  # how a bitstream without the block axil_fpga_version answers
 
 
@@ -105,7 +105,7 @@ class Files(unittest.TestCase):
             (self.system / "uio" / f"uio{number}").mkdir(parents=True)
             (self.system / "uio" / f"uio{number}" / "name").write_text(name + "\n")
             (self.devices / f"uio{number}").write_bytes(bytes(kr260.REGISTER_BYTES))
-        for name in (kr260.RINGS, kr260.DATA):
+        for name in ADDRESSES:
             (self.system / "u-dma-buf" / name).mkdir(parents=True)
             (self.system / "u-dma-buf" / name / "phys_addr").write_text(f"{ADDRESSES[name]:#018x}\n")
             (self.system / "u-dma-buf" / name / "size").write_text(f"{SIZES[name]}\n")
@@ -423,7 +423,7 @@ class LoadTest(Files):
 
     def test_devices_missing(self):
         """An overlay of which only a part works is taken away again, by both commands"""
-        for name, shown in ((kr260.RINGS, kr260.RINGS), (kr260.DATA, kr260.DATA), ("uio1", r"dsp-coproc \(the registers\)")):
+        for name, shown in ((kr260.RINGS, kr260.RINGS), (kr260.DATA, kr260.DATA), (kr260.SAMPLES, kr260.SAMPLES), ("uio1", r"dsp-coproc \(the registers\)")):
             with self.subTest(name):
                 self.missing = None
                 self.start_without()
@@ -473,10 +473,10 @@ class LoadTest(Files):
         """It has the names that the driver looks for, and no more memory than load() asks for"""
         overlay = (Path(__file__).parents[1] / "board" / "kr260" / "dsp-coproc.dtso").read_text()
         self.assertEqual(re.findall(r'(?:device|firmware|uio)-name = "([^"]+)"', overlay),
-                         [f"{kr260.NAME}.bit.bin", kr260.NAME, kr260.RINGS, kr260.DATA])
+                         [f"{kr260.NAME}.bit.bin", kr260.NAME, kr260.RINGS, kr260.DATA, kr260.SAMPLES])
         self.assertIn(f'compatible = "{kr260.UIO_PARAMETER.partition("=")[2]}";', overlay)
         sizes = [int(size, 16) for size in re.findall(r"\bsize = <(0x[0-9a-fA-F]+)>", overlay)]
-        self.assertEqual(len(sizes), 2)
+        self.assertEqual(len(sizes), 3)
         self.assertLessEqual(sum(sizes) + (8 << 20), kr260.CONTIGUOUS_MB << 20)  # and a bitstream of 6.6 MB
 
     def test_other_logic(self):

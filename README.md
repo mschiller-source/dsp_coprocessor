@@ -57,7 +57,7 @@ dsp_coproc_python/ Python package: testbench configurations (tb_*.py), cocotb te
                    fixed point models, register map constants, code that can be run in either simulation or for hardware testing.
                    gnss/: the GNSS receiver
 test_data/         recordings that tests use, with their sources and licences, in Git LFS
-software/          C code for the processor, for many packets a second: the DMA, and the loops of the GNSS receiver
+software/          C code for the processor: the DMA, the loops of the GNSS receiver, and live samples from a recording or a radio
 board/             what a board needs apart from the bitstream: device tree overlay, install script
 scripts/           helper scripts: virtual environment, checks used by CI, Vivado builds
 vivado/            Vivado build scripts and constraints
@@ -216,3 +216,5 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute. DSP_COPROCESSOR is licensed under the 2-Clause BSD License, see [LICENSE](LICENSE). Two things in it are not: the recordings in [test_data](test_data/README.md) (CC BY 4.0), and what two Python files have from SiriusHDL ([3-Clause BSD License](licenses/siriushdl-BSD-3-Clause.txt)).
+
+One optional program, [usrp_source](software/usrp_source/README.md), links to a library under the GPL: UHD, the driver of the USRP radios. Its source is under the same license as the rest, but the compiled program may only be passed on under the GPL. Nothing else needs it, and it can be removed by deleting its folder.

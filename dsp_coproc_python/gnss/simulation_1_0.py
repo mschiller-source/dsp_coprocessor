@@ -81,9 +81,9 @@ class Comparison:
         return "\n".join(lines)
 
 
-def simulate(sky: Sky, orbits: Optional[Orbits] = None, processes: int = 1, tracker: bool = False) -> Comparison:
+def simulate(sky: Sky, orbits: Optional[Orbits] = None, processes: int = 1, tracker: bool = False, bits: int = 16) -> Comparison:
     """All of it. orbits: what the receiver knows at the beginning, None if it has to find all of it in the signals"""
-    front_end = FrontEnd(sky.rate, sky.center)
+    front_end = FrontEnd(sky.rate, sky.center, bits=bits)
     receiver = Receiver(front_end.run(sky, processes), orbits, processes, tracker=tracker)
     receiver.run()
     return Comparison(sky, receiver, front_end.first_time)
@@ -97,6 +97,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=12.0, help="with less than 40 the receiver needs --orbits file")
     parser.add_argument("--orbits", choices=("signal", "file"), default="file", help="signal: the receiver only gets what is sent")
     parser.add_argument("--oscillator", type=float, default=0.0, help="error of that of the receiver, such as 1e-7")
+    parser.add_argument("--rate", type=float, choices=(61.44, 56.0), default=61.44, metavar="MSPS", help="of the radio: 61.44 or 56")
+    parser.add_argument("--bits", type=int, choices=(16, 12, 8), default=16, help="that it sends for I and for Q each")
     parser.add_argument("--tracker", action="store_true", help="with the bit-exact model of the tracking block")
     parser.add_argument("--processes", type=int, default=4)
     parser.add_argument("--seed", type=int, default=1)
@@ -107,8 +109,9 @@ def main():
     orbits = Orbits.read(file)
     latitude, longitude, height = arguments.place
     place = from_geodetic(np.radians(latitude), np.radians(longitude), height)
-    sky = Sky(orbits, arguments.start, place, arguments.seconds, oscillator=arguments.oscillator, seed=arguments.seed)
-    print(simulate(sky, orbits if arguments.orbits == "file" else None, arguments.processes, arguments.tracker).report())
+    sky = Sky(orbits, arguments.start, place, arguments.seconds, rate=arguments.rate * 1e6, oscillator=arguments.oscillator, seed=arguments.seed)
+    print(simulate(sky, orbits if arguments.orbits == "file" else None, arguments.processes, arguments.tracker,
+                   arguments.bits).report())
 
 
 if __name__ == "__main__":

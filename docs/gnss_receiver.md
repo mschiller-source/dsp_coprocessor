@@ -154,6 +154,7 @@ flowchart LR
 - **`--start` is in GPS time.** Best is second 17 or 47 of a minute: a second later a frame of GLONASS begins, and its strings 1, 4 and 5 are
   needed for the time.
 - **`--oscillator`** is by how much the oscillator of the receiver is wrong.
+- **`--rate 56 --bits 8`** is what a USRP B205mini would send, see [live samples](live_samples.md#a-radio-with-56-msps).
 - 12 seconds take about 3 minutes with 16 processes, and 6 GB of memory. With `--tracker` it takes longer.
 
 **What this cannot show:** the receiver has the same model of the air and the same formulas for the orbits as the generator, so an error in them

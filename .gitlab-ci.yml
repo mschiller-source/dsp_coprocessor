@@ -46,6 +46,7 @@ lint:
   script:
     - ruff check .
     - python -m unittest discover -s dsp_coproc_python -t . -p "test_*.py"
+    - find software -name "test_*.py" -print0 | xargs -0 -r python -m unittest
     - python scripts/check_testbenches.py
     - python scripts/generate_vhdl_ls.py --check
     - python scripts/generate_registers.py --check
