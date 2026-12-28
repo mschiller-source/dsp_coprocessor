@@ -50,6 +50,7 @@ lint:
     - python scripts/check_testbenches.py
     - python scripts/generate_vhdl_ls.py --check
     - python scripts/generate_registers.py --check
+    - python scripts/generate_channelizer.py --check
     - python scripts/check_docs.py
     - python scripts/check_licences.py
     - python scripts/generate_timing.py --check

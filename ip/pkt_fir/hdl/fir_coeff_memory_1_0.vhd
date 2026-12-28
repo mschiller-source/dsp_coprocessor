@@ -14,7 +14,9 @@ use ieee.numeric_std.all;
 
 entity fir_coeff_memory_1_0 is
   generic (
-    g_columns       : positive
+    g_columns       : positive;
+    -- What set 0 has from the beginning: element phase*g_columns + column. What is missing is 0
+    g_init          : integer_vector := (0 => 0)
   );
   port (
     i_clk           : in  std_logic;
@@ -30,7 +32,18 @@ architecture rtl of fir_coeff_memory_1_0 is
 
   -- Always 8 sets: the smallest block RAM has room for more than that
   type t_ram is array (0 to 127) of std_logic_vector(18*g_columns-1 downto 0);
-  signal ram           : t_ram := (others => (others => '0'));
+
+  function f_init return t_ram is
+    variable result : t_ram := (others => (others => '0'));
+  begin
+    for k in 0 to g_init'length-1 loop
+      result(k/g_columns)(18*(k mod g_columns)+17 downto 18*(k mod g_columns)) :=
+        std_logic_vector(to_signed(g_init(g_init'low + k), 18));
+    end loop;
+    return result;
+  end function;
+
+  signal ram           : t_ram := f_init;
   attribute ram_style  : string;
   attribute ram_style of ram : signal is "block";
   signal data          : std_logic_vector(18*g_columns-1 downto 0);

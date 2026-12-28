@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="525.7" height="293" viewBox="0 0 525.7 293" font-family="Helvetica, Arial, sans-serif" fill="#1f2933" role="img">
+<!-- Drawn by scripts/generate_timing.py, do not edit. Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
+<title>The beginning of a block</title>
+<rect width="525.7" height="293" fill="#ffffff"/>
+<text x="12" y="22" font-size="14" font-weight="bold">The beginning of a block</text>
+<text x="79.7" y="46" font-size="11" text-anchor="end" fill="#667085">clock</text>
+<line x1="89.7" y1="54" x2="89.7" y2="287" stroke="#e4e7ec"/>
+<text x="104.7" y="46" font-size="11" text-anchor="middle" fill="#667085">0</text>
+<line x1="119.7" y1="54" x2="119.7" y2="287" stroke="#e4e7ec"/>
+<text x="134.7" y="46" font-size="11" text-anchor="middle" fill="#667085">1</text>
+<line x1="149.7" y1="54" x2="149.7" y2="287" stroke="#e4e7ec"/>
+<text x="164.7" y="46" font-size="11" text-anchor="middle" fill="#667085">2</text>
+<line x1="179.7" y1="54" x2="179.7" y2="287" stroke="#e4e7ec"/>
+<text x="194.7" y="46" font-size="11" text-anchor="middle" fill="#667085">3</text>
+<line x1="209.7" y1="54" x2="209.7" y2="287" stroke="#e4e7ec"/>
+<text x="224.7" y="46" font-size="11" text-anchor="middle" fill="#667085">4</text>
+<line x1="239.7" y1="54" x2="239.7" y2="287" stroke="#e4e7ec"/>
+<text x="254.7" y="46" font-size="11" text-anchor="middle" fill="#667085">5</text>
+<line x1="269.7" y1="54" x2="269.7" y2="287" stroke="#e4e7ec"/>
+<text x="284.7" y="46" font-size="11" text-anchor="middle" fill="#667085">6</text>
+<line x1="299.7" y1="54" x2="299.7" y2="287" stroke="#e4e7ec"/>
+<text x="314.7" y="46" font-size="11" text-anchor="middle" fill="#667085">7</text>
+<line x1="329.7" y1="54" x2="329.7" y2="287" stroke="#e4e7ec"/>
+<text x="344.7" y="46" font-size="11" text-anchor="middle" fill="#667085">8</text>
+<line x1="359.7" y1="54" x2="359.7" y2="287" stroke="#e4e7ec"/>
+<text x="374.7" y="46" font-size="11" text-anchor="middle" fill="#667085">9</text>
+<line x1="389.7" y1="54" x2="389.7" y2="287" stroke="#e4e7ec"/>
+<text x="404.7" y="46" font-size="11" text-anchor="middle" fill="#667085">10</text>
+<line x1="419.7" y1="54" x2="419.7" y2="287" stroke="#e4e7ec"/>
+<text x="434.7" y="46" font-size="11" text-anchor="middle" fill="#667085">11</text>
+<line x1="449.7" y1="54" x2="449.7" y2="287" stroke="#e4e7ec"/>
+<text x="464.7" y="46" font-size="11" text-anchor="middle" fill="#667085">12</text>
+<line x1="479.7" y1="54" x2="479.7" y2="287" stroke="#e4e7ec"/>
+<text x="494.7" y="46" font-size="11" text-anchor="middle" fill="#667085">13</text>
+<text x="79.7" y="76" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_clk</text>
+<polyline points="89.7,80 89.7,62 104.7,62 104.7,80 119.7,80 119.7,80 119.7,62 134.7,62 134.7,80 149.7,80 149.7,80 149.7,62 164.7,62 164.7,80 179.7,80 179.7,80 179.7,62 194.7,62 194.7,80 209.7,80 209.7,80 209.7,62 224.7,62 224.7,80 239.7,80 239.7,80 239.7,62 254.7,62 254.7,80 269.7,80 269.7,80 269.7,62 284.7,62 284.7,80 299.7,80 299.7,80 299.7,62 314.7,62 314.7,80 329.7,80 329.7,80 329.7,62 344.7,62 344.7,80 359.7,80 359.7,80 359.7,62 374.7,62 374.7,80 389.7,80 389.7,80 389.7,62 404.7,62 404.7,80 419.7,80 419.7,80 419.7,62 434.7,62 434.7,80 449.7,80 449.7,80 449.7,62 464.7,62 464.7,80 479.7,80 479.7,80 479.7,62 494.7,62 494.7,80 509.7,80" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="106" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_run</text>
+<polyline points="89.7,110 119.7,110 119.7,92 509.7,92" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="151" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_valid</text>
+<polyline points="89.7,155 299.7,155 299.7,137 329.7,137 329.7,155 359.7,155 359.7,137 389.7,137 389.7,155 419.7,155 419.7,137 449.7,137 449.7,155 479.7,155 479.7,137 509.7,137" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="181" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_first</text>
+<rect x="90.7" y="167" width="208" height="18" fill="#eef0f3"/>
+<polyline points="299.7,167 329.7,167" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<rect x="330.7" y="167" width="28" height="18" fill="#eef0f3"/>
+<polyline points="359.7,185 389.7,185" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<rect x="390.7" y="167" width="28" height="18" fill="#eef0f3"/>
+<polyline points="419.7,185 449.7,185" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<rect x="450.7" y="167" width="28" height="18" fill="#eef0f3"/>
+<polyline points="479.7,185 509.7,185" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="211" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_channel</text>
+<rect x="90.7" y="197" width="208" height="18" fill="#eef0f3"/>
+<polygon points="302.7,197 326.7,197 329.7,206 326.7,215 302.7,215 299.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="314.7" y="210" font-size="11" text-anchor="middle">0</text>
+<rect x="330.7" y="197" width="28" height="18" fill="#eef0f3"/>
+<polygon points="362.7,197 386.7,197 389.7,206 386.7,215 362.7,215 359.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="374.7" y="210" font-size="11" text-anchor="middle">0</text>
+<rect x="390.7" y="197" width="28" height="18" fill="#eef0f3"/>
+<polygon points="422.7,197 446.7,197 449.7,206 446.7,215 422.7,215 419.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="434.7" y="210" font-size="11" text-anchor="middle">0</text>
+<rect x="450.7" y="197" width="28" height="18" fill="#eef0f3"/>
+<polygon points="482.7,197 506.7,197 509.7,206 506.7,215 482.7,215 479.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="494.7" y="210" font-size="11" text-anchor="middle">0</text>
+<text x="79.7" y="241" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_i</text>
+<rect x="90.7" y="227" width="208" height="18" fill="#eef0f3"/>
+<polygon points="302.7,227 326.7,227 329.7,236 326.7,245 302.7,245 299.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="314.7" y="240" font-size="11" text-anchor="middle">14910</text>
+<rect x="330.7" y="227" width="28" height="18" fill="#eef0f3"/>
+<polygon points="362.7,227 386.7,227 389.7,236 386.7,245 362.7,245 359.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="374.7" y="240" font-size="11" text-anchor="middle">-13091</text>
+<rect x="390.7" y="227" width="28" height="18" fill="#eef0f3"/>
+<polygon points="422.7,227 446.7,227 449.7,236 446.7,245 422.7,245 419.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="434.7" y="240" font-size="11" text-anchor="middle">10488</text>
+<rect x="450.7" y="227" width="28" height="18" fill="#eef0f3"/>
+<polygon points="482.7,227 506.7,227 509.7,236 506.7,245 482.7,245 479.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="494.7" y="240" font-size="11" text-anchor="middle">-7255</text>
+<text x="79.7" y="271" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_q</text>
+<rect x="90.7" y="257" width="208" height="18" fill="#eef0f3"/>
+<polygon points="302.7,257 326.7,257 329.7,266 326.7,275 302.7,275 299.7,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="314.7" y="270" font-size="11" text-anchor="middle">-5646</text>
+<rect x="330.7" y="257" width="28" height="18" fill="#eef0f3"/>
+<polygon points="362.7,257 386.7,257 389.7,266 386.7,275 362.7,275 359.7,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="374.7" y="270" font-size="11" text-anchor="middle">9100</text>
+<rect x="390.7" y="257" width="28" height="18" fill="#eef0f3"/>
+<polygon points="422.7,257 446.7,257 449.7,266 446.7,275 422.7,275 419.7,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="434.7" y="270" font-size="11" text-anchor="middle">-12008</text>
+<rect x="450.7" y="257" width="28" height="18" fill="#eef0f3"/>
+<polygon points="482.7,257 506.7,257 509.7,266 506.7,275 482.7,275 479.7,266" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="494.7" y="270" font-size="11" text-anchor="middle">14197</text>
+</svg>

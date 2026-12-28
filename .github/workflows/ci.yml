@@ -63,6 +63,7 @@ jobs:
       - run: python scripts/check_testbenches.py
       - run: python scripts/generate_vhdl_ls.py --check
       - run: python scripts/generate_registers.py --check
+      - run: python scripts/generate_channelizer.py --check
       - run: python scripts/check_docs.py
       - run: python scripts/check_licences.py
       - run: python scripts/generate_timing.py --check

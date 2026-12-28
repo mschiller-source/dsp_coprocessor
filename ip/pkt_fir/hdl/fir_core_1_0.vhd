@@ -38,7 +38,10 @@ use dsp_coproc.pkg_pkt_shell_1_0.all;
 
 entity fir_core_1_0 is
   generic (
-    g_num_dsps    : positive range 1 to 256 := 32  -- for I, and the same number for Q
+    g_num_dsps    : positive range 1 to 256 := 32; -- for I, and the same number for Q
+    g_data_width  : positive := 26;                -- of the samples
+    -- What set 0 has from the beginning, for filters that software does not change: h(0) to h(N*D-1). It needs i_decimation = D-1
+    g_coefficients : integer_vector := (0 => 0)
   );
   port (
     i_clk         : in  std_logic;
@@ -59,8 +62,8 @@ entity fir_core_1_0 is
     i_start       : in  std_logic;             -- before the first sample of a packet, after o_last
     i_valid       : in  std_logic;
     i_last        : in  std_logic;             -- with i_valid
-    i_i           : in  signed(25 downto 0);
-    i_q           : in  signed(25 downto 0);
+    i_i           : in  signed(g_data_width-1 downto 0);
+    i_q           : in  signed(g_data_width-1 downto 0);
 
     o_valid       : out std_logic;
     o_last        : out std_logic;             -- one for each i_last
@@ -124,12 +127,31 @@ architecture rtl of fir_core_1_0 is
   signal blocks_to_drop   : natural range 0 to 2*g_num_dsps := 0;
 
   -- I is in the lower half
-  subtype t_sample is std_logic_vector(51 downto 0);
+  subtype t_sample is std_logic_vector(2*g_data_width-1 downto 0);
   type t_samples is array (0 to g_num_dsps-1) of t_sample;
   signal forward          : t_samples;
   signal backward         : t_samples;
   signal forward_dsp      : t_samples;  -- a clock later
   signal backward_dsp     : t_samples;
+
+  -- The part of g_coefficients for the taps of a row, as fir_coeff_memory_1_0 needs it
+  function f_init(row : natural) return integer_vector is
+    constant c_phases : positive := maximum(1, g_coefficients'length/g_num_dsps);
+    variable result   : integer_vector(0 to c_phases*c_columns-1) := (others => 0);
+    variable tap      : integer;
+  begin
+    if g_coefficients'length >= g_num_dsps then
+      for column in 0 to c_columns-1 loop
+        tap := g_num_dsps - 1 - (c_rows - 1 - row)*c_columns - column;
+        for phase in 0 to c_phases-1 loop
+          if tap >= 0 then
+            result(phase*c_columns + column) := g_coefficients(g_coefficients'low + tap*c_phases + phase);
+          end if;
+        end loop;
+      end loop;
+    end if;
+    return result;
+  end function;
 
   type t_coefficients is array (0 to g_num_dsps-1) of signed(17 downto 0);
   signal coefficient      : t_coefficients;
@@ -299,7 +321,7 @@ begin
   begin
 
     memory : entity dsp_coproc.fir_coeff_memory_1_0
-      generic map (g_columns => c_columns)
+      generic map (g_columns => c_columns, g_init => f_init(row))
       port map (
         i_clk           => i_clk,
         i_write         => write,
@@ -354,10 +376,11 @@ begin
       end generate;
 
       dsp : entity dsp_coproc.fir_tap_1_0
+        generic map (g_data_width => g_data_width)
         port map (
           i_clk         => i_clk,
-          i_forward     => signed(forward_dsp(tap)(26*part+25 downto 26*part)),
-          i_backward    => signed(backward_dsp(tap)(26*part+25 downto 26*part)),
+          i_forward     => signed(forward_dsp(tap)(g_data_width*(part+1)-1 downto g_data_width*part)),
+          i_backward    => signed(backward_dsp(tap)(g_data_width*(part+1)-1 downto g_data_width*part)),
           i_coefficient => coefficient(tap),
           i_sum         => sum_before,
           o_sum         => sum(tap)

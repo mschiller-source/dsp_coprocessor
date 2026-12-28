@@ -17,10 +17,13 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity fir_tap_1_0 is
+  generic (
+    g_data_width  : positive := 26  -- 24 fits into the DSP48E1 of the 7 series too
+  );
   port (
     i_clk         : in  std_logic;
-    i_forward     : in  signed(25 downto 0);
-    i_backward    : in  signed(25 downto 0);
+    i_forward     : in  signed(g_data_width-1 downto 0);
+    i_backward    : in  signed(g_data_width-1 downto 0);
     i_coefficient : in  signed(17 downto 0);
     i_sum         : in  signed(47 downto 0);  -- from the DSP before this one
     o_sum         : out signed(47 downto 0)
@@ -29,11 +32,11 @@ end entity;
 
 architecture rtl of fir_tap_1_0 is
 
-  signal forward     : signed(26 downto 0);
-  signal backward    : signed(26 downto 0);
-  signal pair        : signed(26 downto 0);
+  signal forward     : signed(g_data_width downto 0);
+  signal backward    : signed(g_data_width downto 0);
+  signal pair        : signed(g_data_width downto 0);
   signal coefficient : signed(17 downto 0);
-  signal product     : signed(44 downto 0);
+  signal product     : signed(g_data_width+18 downto 0);
   signal sum         : signed(47 downto 0) := (others => '0');
 
 begin
@@ -41,8 +44,8 @@ begin
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      forward     <= resize(i_forward, 27);
-      backward    <= resize(i_backward, 27);
+      forward     <= resize(i_forward, g_data_width + 1);
+      backward    <= resize(i_backward, g_data_width + 1);
       pair        <= forward + backward;
       coefficient <= i_coefficient;
       product     <= pair * coefficient;

@@ -25,6 +25,7 @@ SOURCES = [
     "ip/pkt_fft/hdl/*.vhd",
     "ip/pkt_nco/hdl/*.vhd",
     "ip/pkt_fir/hdl/*.vhd",
+    "ip/channelizer/hdl/*.vhd",
     "ip/pkt_cfar/hdl/*.vhd",
     "ip/pkt_resampler/hdl/*.vhd",
     "ip/pkt_tracker/hdl/*.vhd",

@@ -148,6 +148,8 @@ After adding, renaming or removing a VHDL file run `python scripts/generate_vhdl
 
 After changing a register map in `ip/<block>/cheby/` run `python scripts/generate_registers.py`. It writes the VHDL, the documentation and the Python constants.
 
+After changing the channels in `dsp_coproc_python/channelizer_1_0.py` run `python scripts/generate_channelizer.py`. It writes the filters into `ip/channelizer/hdl/pkg_channelizer_1_0.vhd`.
+
 ## Documenting a block
 
 Every block has `ip/<block>/docs/<block>_<major>_<minor>.md` with at least these sections: "Block diagram" (in [Mermaid](https://mermaid.js.org), which GitHub, GitLab and VS Code draw), "Inputs and outputs" and "Known issues". `python scripts/check_docs.py` checks that they are there, that the tables of generics and ports match the VHDL, and that links to other files work.
@@ -193,6 +195,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
 | [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 52, and a long one |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 44 |
+| [channelizer](ip/channelizer/docs/channelizer_1_0.md) | For the FPGA of a radio, not for the coprocessor: three narrow bands of a wide stream, one block after the other, so that USB carries less. With registers | 10 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 16 |
 | [kr260](ip/kr260/docs/kr260_1_0.md) | The top level for the KRIA KR260: the coprocessor with the processor system, its clocks, and how to use it on the board | 3 |
