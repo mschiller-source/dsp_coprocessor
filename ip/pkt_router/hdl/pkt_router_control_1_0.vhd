@@ -69,7 +69,7 @@ architecture rtl of pkt_router_control_1_0 is
   end record;
   type t_out_port is record
     exists : std_logic;
-    number : natural range 0 to c_num_from_blocks-1;
+    number : natural range 0 to g_num_packets+c_num_from_blocks-1;  -- behind those of the packets, as in o_input
   end record;
   type t_in_ports  is array (natural range <>) of t_in_port;
   type t_out_ports is array (natural range <>) of t_out_port;
@@ -93,7 +93,7 @@ architecture rtl of pkt_router_control_1_0 is
   function f_out_port(number : integer) return t_out_port is
   begin
     if number >= 0 then
-      return ('1', number);
+      return ('1', g_num_packets + number);
     end if;
     return ('0', 0);
   end function;
@@ -172,6 +172,7 @@ architecture rtl of pkt_router_control_1_0 is
   signal claimed        : std_logic := '0';
   signal claim_owner    : natural range 0 to g_num_packets-1;
   signal claim_blocks   : std_logic_vector(0 to c_num_blocks-1);
+  signal claim_overlaps : std_logic;                      -- used has some of them, a clock later: known in s_decide
 
   function f_next(number : natural) return natural is
   begin
@@ -208,7 +209,7 @@ begin
             busy := busy or i_output_busy(c_block_rom(b).inp(k).number);
           end if;
           if c_block_rom(b).outp(k).exists = '1' then
-            busy := busy or i_input_busy(g_num_packets + c_block_rom(b).outp(k).number);
+            busy := busy or i_input_busy(c_block_rom(b).outp(k).number);
           end if;
         end loop;
         block_busy(b) <= busy;
@@ -233,6 +234,8 @@ begin
       if or reasons then
         impossible <= '1';
       end if;
+
+      claim_overlaps <= or (claim_blocks and used);
 
       o_connect      <= link_valid;
       o_connect_drop <= link_drop;
@@ -362,7 +365,7 @@ begin
             v_blocked := '1';
           end if;
           if claimed = '1' and claim_owner /= current and not (has_partner = '1' and claim_owner = partner)
-            and (claim_blocks and used) /= (used'range => '0') then
+            and claim_overlaps = '1' then
             v_blocked := '1';
           end if;
 
@@ -411,7 +414,7 @@ begin
         when s_connect =>
           link_valid    <= out_ports(to_integer(connect_index)).exists;
           link_drop     <= goes_nowhere(to_integer(connect_index));
-          link_from     <= g_num_packets + out_ports(to_integer(connect_index)).number;
+          link_from     <= out_ports(to_integer(connect_index)).number;
           link_to       <= goes_to(to_integer(connect_index));
           connect_index <= connect_index + 1;
           if connect_index = hop & '1' then  -- hop is still the last one

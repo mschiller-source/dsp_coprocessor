@@ -79,7 +79,9 @@ architecture rtl of pkt_settings_1_0 is
   signal header_ok    : std_logic := '0';
   signal found        : std_logic := '0';                          -- the hop of this block
   signal distance     : signed(16 downto 0);                       -- words before the settings, -1 when they are there
-  signal num_captured : natural range 0 to g_settings_words := 0;
+  -- One bit for each word of the settings, high for the one that comes next, and the last bit when all are there. Not a
+  -- number: with many settings it would have to be compared for each of them, and get to all their registers, in one clock.
+  signal next_word    : std_logic_vector(0 to g_settings_words) := (0 => '1', others => '0');
   signal header_word  : std_logic;
   signal is_setting   : std_logic;                                 -- the word on the bus is one of this block
   signal settings     : t_word_array(0 to g_settings_words-1) := (others => (others => '0'));
@@ -89,7 +91,7 @@ begin
   gen_settings : for i in settings'range generate
     o_settings((i+1)*c_word_width-1 downto i*c_word_width) <= settings(i);
   end generate;
-  o_valid <= '1' when header_ok = '1' and num_captured = g_settings_words else '0';
+  o_valid <= header_ok and next_word(g_settings_words);
 
   o_word       <= word;
   o_word_user  <= word_user;
@@ -112,9 +114,9 @@ begin
   end process;
 
   header_word <= word_valid and word_user(c_tuser_header);
-  is_setting  <= header_word and found and distance(distance'high) when num_captured < g_settings_words else '0';
+  is_setting  <= header_word and found and distance(distance'high);
   gen_taken : for i in o_taken'range generate
-    o_taken(i) <= is_setting and header_ok when num_captured = i else '0';
+    o_taken(i) <= is_setting and header_ok and next_word(i);
   end generate;
 
   process (i_clk)
@@ -169,18 +171,22 @@ begin
         if found = '1' and distance(distance'high) = '0' then
           distance <= distance - 1;
         end if;
-        if is_setting = '1' then
-          settings(num_captured) <= word;
-          num_captured           <= num_captured + 1;
+        if is_setting = '1' and next_word(g_settings_words) = '0' then
+          next_word <= '0' & next_word(0 to g_settings_words-1);
         end if;
+        for i in settings'range loop
+          if is_setting = '1' and next_word(i) = '1' then
+            settings(i) <= word;
+          end if;
+        end loop;
       end if;
 
       if (word_valid = '1' and word_last = '1') or i_reset = '1' then
-        part         <= s_start;
-        check        <= '0';
-        header_ok    <= '0';
-        found        <= '0';
-        num_captured <= 0;
+        part      <= s_start;
+        check     <= '0';
+        header_ok <= '0';
+        found     <= '0';
+        next_word <= (0 => '1', others => '0');
       end if;
     end if;
   end process;
