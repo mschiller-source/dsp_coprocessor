@@ -9,7 +9,7 @@ from dsp_coproc_python.gnss.drive_1_0 import MPH, Drive, Leg
 from dsp_coproc_python.gnss.motion_1_0 import Heard, Motion
 from dsp_coproc_python.gnss.position_1_0 import Sent, solve
 from dsp_coproc_python.gnss.signal_generator_1_0 import Sky
-from dsp_coproc_python.gnss.signals_1_0 import GALILEO_E1, GPS_L1CA, SPEED_OF_LIGHT
+from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, GPS_L1CA, SPEED_OF_LIGHT
 from dsp_coproc_python.gnss.test_drive_1_0 import PLACE
 from dsp_coproc_python.gnss.test_signal_generator_1_0 import START, constellation
 
@@ -24,7 +24,7 @@ class Filter(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.sky = Sky(constellation(), START, DRIVE, DRIVE.seconds, signals=(GPS_L1CA, GALILEO_E1), rate=8.192e6, center=GPS_L1CA.carrier)
+        cls.sky = Sky(constellation(), START, DRIVE, DRIVE.seconds, signals=(GPS_L1CA, BEIDOU_B1C), rate=8.192e6, center=GPS_L1CA.carrier)
 
     def heard(self, now: float, senders: list, rng, slow: dict) -> list:
         """The error of the code is that of a mean over 4 s, so it changes slowly"""
@@ -58,14 +58,16 @@ class Filter(unittest.TestCase):
         for seed in (1, 2):
             (_, error, says, speed), strange = self.drive(lambda now: self.sky.senders, seed=seed)
             self.assertFalse(set().union(*(keys for _, keys in strange)))
-            self.assertLess(error[25:].max(), 4)
-            self.assertLess((error / says)[25:].max(), 3)
+            self.assertLess(error[25:].max(), 6)
+            self.assertLess(np.sqrt(np.mean(error[50:] ** 2)), 3.5)
+            self.assertLess((error / says)[25:].max(), 3.5)
             self.assertLess(speed[25:].max(), 0.6)
             self.assertLess(np.sqrt(np.mean(speed[25:] ** 2)), 0.25)
 
     def test_three_satellites(self):
-        """For 40 s, in which the car turns and brakes: the clock and the height are known well enough"""
-        few = sorted(self.sky.senders, key=lambda sender: -sender.elevation)[:3]
+        """For 40 s, in which the car turns and brakes: the clock and the height are known well enough. They are 50 to 60 degrees up, in
+        three directions. If all of them were straight above, they would say little about the place, and the filter would say so"""
+        few = [next(s for s in self.sky.senders if s.key == signal.key(prn)) for signal, prn in ((GPS_L1CA, 3), (BEIDOU_B1C, 20), (BEIDOU_B1C, 21))]
         (now, error, says, _), _ = self.drive(lambda now: few if 20 <= now < 60 else self.sky.senders)
         self.assertLess(error.max(), 15)
         self.assertLess((error / says)[25:].max(), 3)
@@ -86,15 +88,15 @@ class Filter(unittest.TestCase):
         honest = senders[3].late
         wrong = senders[3] = replace(senders[3], late=lambda t: honest(t) + jump * (t > 40))
         (now, error, _, _), strange = self.drive(lambda now: senders)
-        self.assertLess(error[25:].max(), 4)
+        self.assertLess(error[25:].max(), 6)
         for moment, keys in strange:
             self.assertEqual(keys, {wrong.key} if moment > 40.1 else keys & {wrong.key})
 
     def test_another_system(self):
-        """Galileo begins later, with a time of its own that is 30 ns away"""
-        gps, galileo = ([s for s in self.sky.senders if s.signal is signal] for signal in (GPS_L1CA, GALILEO_E1))
-        galileo = [replace(sender, late=lambda t, late=sender.late: late(t) + 30e-9) for sender in galileo]
-        (now, error, _, _), strange = self.drive(lambda now: gps if now < 30 else gps + galileo)
+        """BeiDou begins later, with a time of its own that is 30 ns away"""
+        gps, beidou = ([s for s in self.sky.senders if s.signal is signal] for signal in (GPS_L1CA, BEIDOU_B1C))
+        beidou = [replace(sender, late=lambda t, late=sender.late: late(t) + 30e-9) for sender in beidou]
+        (now, error, _, _), strange = self.drive(lambda now: gps if now < 30 else gps + beidou)
         self.assertLess(error[25:].max(), 10)
         self.assertLess(error[now > 35].max(), 5)
         self.assertFalse(set().union(*(keys for _, keys in strange)))

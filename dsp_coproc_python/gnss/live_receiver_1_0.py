@@ -17,27 +17,28 @@ satellites, and none at all for some seconds. Every new position of the first ki
 import datetime
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable, Iterator, NamedTuple, Optional
 
 import numpy as np
 
+from dsp_coproc_python.gnss.finder_1_0 import Finder, length
+from dsp_coproc_python.gnss.knowledge_1_0 import GPS_BEGIN, Knowledge, gps_seconds
 from dsp_coproc_python.gnss.live_tracking_1_0 import LiveSatellite, LiveTracker
 from dsp_coproc_python.gnss.loops_1_0 import TAPS
 from dsp_coproc_python.gnss.motion_1_0 import Heard, Motion
 from dsp_coproc_python.gnss.navigation_1_0 import Message
-from dsp_coproc_python.gnss.orbits_1_0 import LEAP_SECONDS, Orbit, Orbits, week_difference
+from dsp_coproc_python.gnss.orbits_1_0 import LEAP_SECONDS, WEEK, Orbit, week_difference
 from dsp_coproc_python.gnss.position_1_0 import Fix, Sent, geodetic, look, solve
-from dsp_coproc_python.gnss.receiver_1_0 import CLOCK_KNOWN_WIDTH, DECODERS, GPS_BEGIN, LOWEST, SAME_TIME, WIDTH
-from dsp_coproc_python.gnss.samples_1_0 import Samples
-from dsp_coproc_python.gnss.search_1_0 import Search
+from dsp_coproc_python.gnss.receiver_1_0 import CLOCK_KNOWN_WIDTH, DECODERS, LOWEST, SAME_TIME, WIDTH
 from dsp_coproc_python.gnss.signals_1_0 import GPS_L1CA, SPEED_OF_LIGHT, Key, Signal
 from dsp_coproc_python.gnss.track_file_1_0 import Point
 
 EVERY = 2                 # steps for a position
 BANDWIDTH = 18.0          # Hz, of the carrier loops. 12 lose weak satellites when a car brakes in a turn, see docs/live_samples.md
-SEARCH_SECONDS = 0.3      # of samples for a search: with them the frequency is right to some Hz
+CHECK = 10                # steps from one position without the filter to the next
 AIDED_WIDTH = 150.0       # Hz to each side of the expected frequency. The speed of the car may have changed by 28 m/s since the last position
+WARM_WIDTH = 1000.0       # Hz to each side in a warm start: the speed of the car, the time, and what the oscillator does with the temperature
 FASTEST = 50.0            # m/s
 FIRST_AGAIN, LAST_AGAIN = 1.0, 60.0  # seconds until a satellite is looked for again. The time doubles each time that it is not there
 DECODE = (1.0, 6.0, 30.0)  # seconds from one look at its data to the next: without a time, without an orbit, with both
@@ -74,27 +75,6 @@ class Position(NamedTuple):
                      math.degrees(math.atan2(east, north)) % 360, self.satellites, self.accuracy)
 
 
-class Finder:
-    """Looks for satellites at once, while the receiver waits"""
-
-    def __init__(self):
-        self.done = []
-
-    @property
-    def busy(self) -> bool:
-        return False
-
-    def look(self, piece: Samples, first: int, signal: Signal, windows: dict) -> None:
-        """piece: a copy of the samples from `first` on. windows: PRN -> (expected Doppler shift, how far to each side)"""
-        search = Search(piece, signal, signal.search)
-        self.done += [(signal, prn, search.find(prn, *window), first) for prn, window in windows.items()]
-
-    def results(self) -> list:
-        """(signal, PRN, Found or None, the sample to which it belongs)"""
-        done, self.done = self.done, []
-        return done
-
-
 class _Data:
     """What a decoder needs of a Track"""
 
@@ -127,39 +107,23 @@ class Absent:
     wait: float = FIRST_AGAIN
 
 
-@dataclass
-class Knowledge:
-    """What stays true when all satellites are gone"""
-    orbits: Orbits = field(default_factory=Orbits)  # from a file or an earlier run
-    decoded: Orbits = field(default_factory=Orbits)
-    unhealthy: set = field(default_factory=set)     # (system, PRN)
-
-    @property
-    def ionosphere(self) -> tuple:
-        return self.decoded.ionosphere if any(self.decoded.ionosphere) else self.orbits.ionosphere
-
-    def orbit(self, system: str, prn: int, time: float, position: Optional[np.ndarray] = None) -> Optional[Orbit]:
-        """The satellite that sends with this number: of the two on a channel of GLONASS the one that is up"""
-        found = self.decoded.sending(system, prn, time) or self.orbits.sending(system, prn, time)
-        if len(found) < 2:
-            return found[0] if found else None
-        return None if position is None else max(found, key=lambda orbit: look(orbit, time, position, self.ionosphere).elevation)
-
-
 class LiveReceiver:
     """sources, block, load: see LiveTracker. The first signal is looked for first, and has to be enough for a position
 
     knowledge: orbits from a file, if there are any
     oscillator: by how much that of the receiver is wrong, if that is known, such as 2e-6
+    now: gps_seconds() of the first sample as the computer has it, for a warm start. It may be wrong by minutes
+    finder: a BackgroundFinder if there is no time to wait
     blind: look also for satellites whose orbits nobody knows. That takes long, and is not needed when there are orbits of all
     """
 
     def __init__(self, sources: dict, block: Callable, load: Optional[Callable] = None, knowledge: Optional[Knowledge] = None,
                  oscillator: float = 0.0, bandwidth: float = BANDWIDTH, begin: float = 0.0, finder: Optional[Finder] = None,
-                 blind: bool = True):
+                 blind: bool = True, now: Optional[float] = None):
         self.sources, self.first, self.knowledge = sources, next(iter(sources)), knowledge or Knowledge()
         self.tracker = LiveTracker(sources, block, load, bandwidth=bandwidth, begin=begin)
-        self.begin, self.oscillator, self.finder, self.blind = self.tracker.time, oscillator, finder or Finder(), blind
+        self.begin, self.oscillator, self.finder, self.blind = self.tracker.time, oscillator, finder or Finder(sources), blind
+        self.guess = gps_seconds(datetime.datetime.now(datetime.timezone.utc)) if now is None else now
         self.followed = {}      # Key -> Followed
         self.absent = {signal.key(prn): Absent() for signal in sources for prn in signal.prns}
         self.signals = {signal.name: signal for signal in sources}
@@ -216,7 +180,7 @@ class LiveReceiver:
         waiting = []
         for key, absent in self.absent.items():
             if key not in self.followed and (absent.again <= now or few and now - absent.tried >= FIRST_AGAIN):
-                known = self.motion is not None and self._orbit(key) is not None
+                known = (self._warm(key) if self.motion is None else self._orbit(key)) is not None
                 if known or absent.again <= now:
                     waiting.append((not known, absent.wait, absent.again, key))
         chosen, windows = None, {}
@@ -235,16 +199,18 @@ class LiveReceiver:
                 break
         if chosen is None:
             return
-        source, end = self.sources[chosen], self.tracker.next_sample(chosen)
-        count = round(max(SEARCH_SECONDS, chosen.search + 2 * chosen.period) * source.rate)
-        if end >= count:
-            piece = Samples(source.read(end - count, count).copy(), source.rate, source.center)
-            self.finder.look(piece, end - count, chosen, windows)
+        first = self.tracker.next_sample(chosen) - length(self.sources[chosen], chosen)
+        if first >= 0:
+            self.finder.look(chosen, windows, first)
 
     def _window(self, signal: Signal, prn: int) -> Optional[tuple]:
         """Where to look for a satellite: the Doppler shift, and how far to each side. None if it cannot be there or be of use"""
         carrier = signal.carrier_of(prn)
         if self.motion is None:
+            orbit = self._warm(signal.key(prn))
+            if orbit is not None:
+                rate, _ = self._rate(orbit, (self.guess + self.tracker.time - self.begin) % WEEK, self.knowledge.place)
+                return -(rate / SPEED_OF_LIGHT + self.knowledge.drift) * carrier, WARM_WIDTH
             return (self.oscillator * carrier, WIDTH) if signal is self.first else None
         if (signal.system, prn) in self.knowledge.unhealthy:
             return None
@@ -261,6 +227,12 @@ class LiveReceiver:
         if orbit is None and signal.name in DECODERS and self.blind:
             return -self.motion.drift * carrier, CLOCK_KNOWN_WIDTH
         return None
+
+    def _warm(self, key: Key) -> Optional[Orbit]:
+        """Of a satellite that must be up, by what is known from the last time. Only until it was looked for once: that may be wrong"""
+        if self.absent[key].tried > -math.inf:
+            return None
+        return self.knowledge.visible(self.signals[key.signal].system, key.prn, self.guess + self.tracker.time - self.begin, LOWEST)
 
     def _orbit(self, key: Key) -> Optional[Orbit]:
         """Of the satellite that this one must be, once there was a position"""
@@ -318,9 +290,10 @@ class LiveReceiver:
             return
         week, gps = message.week, signal.name == GPS_L1CA.name
         if gps:  # it only sends 10 bits of it. The last such week that is not in the future
-            now = (datetime.datetime.now() - GPS_BEGIN).days // 7
+            now = (datetime.datetime.now(datetime.timezone.utc) - GPS_BEGIN).days // 7
             week = now - (now - week) % 1024
         self.weeks[GPS_BEGIN + datetime.timedelta(weeks=week, seconds=round(ahead))] += 1 if gps else 100
+        self.knowledge.forget_old(gps_seconds(self._moment(self.start)))
 
     def _time_from_position(self, followed: Followed) -> None:
         """All codes start at whole milliseconds of the time of their system, so the position says which period this is"""
@@ -351,7 +324,7 @@ class LiveReceiver:
             orbit = self.knowledge.orbit(signal.system, key.prn, time, place)
             if orbit is not None and orbit.healthy and (signal.system, key.prn) not in self.knowledge.unhealthy:
                 sent[key] = Sent(signal, orbit, time)
-        fix = self._fitting(sent)
+        fix = self._fitting(sent) if self.motion is None or self.steps % CHECK == 0 or now - self.used > FORGOTTEN else None
         if self.motion is None or now - self.used > FORGOTTEN:
             if fix is None:
                 return None
@@ -373,14 +346,16 @@ class LiveReceiver:
                     self.motion = Motion(now, fix, *self._movement(sent, fix))
         if self.motion.accuracy > LEAST_ACCURATE:
             return None
-        return Position(now, self.motion.position, self.motion.velocity, len(sent), self.motion.accuracy, self._moment(self.motion.time))
+        moment = self._moment(self.motion.time)
+        if moment is not None:
+            self.knowledge.place, self.knowledge.drift, self.knowledge.time = self.motion.position, self.motion.drift, gps_seconds(moment)
+        return Position(now, self.motion.position, self.motion.velocity, len(sent), self.motion.accuracy, moment)
 
     def _moment(self, time: float) -> Optional[datetime.datetime]:
         """In UTC, once a satellite has said which week it is"""
         if not self.weeks:
             return None
-        start = self.weeks.most_common(1)[0][0].replace(tzinfo=datetime.timezone.utc)
-        return start + datetime.timedelta(seconds=time - LEAP_SECONDS)
+        return self.weeks.most_common(1)[0][0] + datetime.timedelta(seconds=time - LEAP_SECONDS)
 
     def _solve(self, sent: dict) -> Optional[Fix]:
         try:

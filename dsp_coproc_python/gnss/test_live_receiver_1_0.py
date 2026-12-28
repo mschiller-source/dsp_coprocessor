@@ -1,16 +1,21 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
+import datetime
+import tempfile
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 
 from dsp_coproc_python.gnss.drive_1_0 import Drive, Leg
-from dsp_coproc_python.gnss.live_receiver_1_0 import FIRST_AGAIN, Knowledge, LiveReceiver
-from dsp_coproc_python.gnss.orbits_1_0 import Orbits
+from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds
+from dsp_coproc_python.gnss.live_receiver_1_0 import FIRST_AGAIN, WARM_WIDTH, LiveReceiver
+from dsp_coproc_python.gnss.orbits_1_0 import LEAP_SECONDS, Orbits
 from dsp_coproc_python.gnss.packets_1_0 import Model
+from dsp_coproc_python.gnss.position_1_0 import from_geodetic
 from dsp_coproc_python.gnss.signal_generator_1_0 import Sky
-from dsp_coproc_python.gnss.signals_1_0 import GALILEO_E1, GPS_L1CA, L1, SPEED_OF_LIGHT
+from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, GPS_L1CA, L1, SPEED_OF_LIGHT
 from dsp_coproc_python.gnss.test_drive_1_0 import PLACE
 from dsp_coproc_python.gnss.test_signal_generator_1_0 import START, constellation
 
@@ -48,22 +53,45 @@ class Drives(unittest.TestCase):
             self.assertFalse(followed.checked)
 
     def test_two_systems(self):
-        """Galileo comes later, as its search needs the position. One of its satellites is wrong by 300 m, and is given up"""
+        """BeiDou B1C comes later, as its search needs the position. So does its time. One of its satellites is wrong by 300 m, and is given up"""
         drive = Drive(PLACE, [Leg(1, 40), Leg(9, 40)], heading=200, speed=40)
-        sky = Sky(constellation(count=5), START, drive, 6.8, rate=3.072e6, center=L1, signals=(GPS_L1CA, GALILEO_E1))
+        sky = Sky(constellation(count=5), START, drive, 6.8, rate=3.072e6, center=L1, signals=(GPS_L1CA, BEIDOU_B1C))
+        del sky.senders[8:]  # 5 of GPS and 3 of BeiDou
         honest = sky.senders[6].late
         wrong = sky.senders[6] = replace(sky.senders[6], late=lambda now: honest(now) + 300 / SPEED_OF_LIGHT)
-        self.assertEqual(wrong.signal, GALILEO_E1)
-        receiver = LiveReceiver({GPS_L1CA: sky, GALILEO_E1: sky}, Model, knowledge=Knowledge(constellation(count=5)), blind=False)
+        self.assertEqual(wrong.signal, BEIDOU_B1C)
+        receiver = LiveReceiver({GPS_L1CA: sky, BEIDOU_B1C: sky}, Model, knowledge=Knowledge(constellation(count=5)), blind=False)
         rows = self.follow(drive, receiver.positions())
         now, away, slow = np.array([row[:3] for row in rows]).T
         self.assertEqual(rows[0][3].satellites, 5)
-        self.assertGreaterEqual(rows[-1][3].satellites, 9)
+        self.assertGreaterEqual(rows[-1][3].satellites, 7)
         self.assertLess(away[now > 6].max(), 10)
         self.assertLess(slow[now > 6].max(), 0.5)
         given_up = receiver.absent[wrong.key].wait > FIRST_AGAIN
         self.assertTrue(given_up or receiver.followed[wrong.key].wrong > 0)
         self.assertFalse([key for key, followed in receiver.followed.items() if followed.wrong and key != wrong.key])
+
+    def test_warm_start(self):
+        """With what an earlier run has left on the disk, and a clock that is wrong by a minute. All satellites are followed after a second,
+        and the position is there as soon as they have said the time"""
+        sky = Sky(constellation(), START, Drive(PLACE, [Leg(9, 15)], speed=15), 4.4, rate=2.048e6, center=L1, signals=(GPS_L1CA,), oscillator=1.5e-6)
+        true = gps_seconds(START.replace(tzinfo=datetime.timezone.utc)) - LEAP_SECONDS  # START is GPS time
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "state.json")
+            Knowledge(constellation(), place=from_geodetic(*np.radians(PLACE[:2]), PLACE[2]) + 2000.0, drift=1.4e-6, time=true - 1800).save(path)
+            knowledge = Knowledge.load(path)
+        receiver = LiveReceiver({GPS_L1CA: sky}, Model, knowledge=knowledge, now=true + 60)
+        wide = []
+        search = receiver.finder.look
+        receiver.finder.look = lambda signal, windows, first: (wide.extend(width for _, width in windows.values()), search(signal, windows, first))
+        followed, first = {}, None
+        for position in receiver.positions():
+            first = first or position
+            followed.setdefault(len(receiver.followed), position.seconds)
+        self.assertEqual(len(receiver.followed), 7)
+        self.assertTrue(all(live.live.start < 1.2 * sky.rate for live in receiver.followed.values()))
+        self.assertEqual(wide[:7], [WARM_WIDTH] * 7)
+        self.assertLess(first.seconds, 3.5)
 
     def test_nothing(self):
         """Only noise: no positions, and nothing is followed for long"""
