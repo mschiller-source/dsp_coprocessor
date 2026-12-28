@@ -49,7 +49,7 @@ void on_signal(int) {
                "  --ring FILE        for the readers, /dev/shm/dsp-coproc-samples if not given, and /dev/shm/dsp-coproc-radio with --channelizer\n"
                "  --repeat N         the longest piece that a reader reads, in samples: 65536 if not given. Not with --channelizer: there it is 20 ms\n"
                "  --rate HZ          of the wide stream, 61.44e6 if not given\n"
-               "  --center HZ        1582.5e6 if not given: L1 of GPS, Galileo, BeiDou and GLONASS\n"
+               "  --center HZ        1582.5e6 if not given: L1 of GPS, Galileo, BeiDou and GLONASS. The bands of the channelizer move with it\n"
                "  --gain DB          50 if not given. The level should be about -30 dB, so that also 8 bits are enough and there is room for disturbances\n"
                "  --format sc8       over USB: sc8, sc12 or sc16, the bits for I and for Q each. sc8 if not given\n"
                "  --antenna NAME     RX2 if not given, or TX/RX\n"
@@ -94,19 +94,13 @@ auto doing(const char *what, Function function) {
     }
 }
 
-struct settings {
-    double rate = 61.44e6, center = 1582.5e6, gain = 50, seconds = INFINITY, report = 10, repeat = 65536, bytes = 0;
-    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring;
-    std::string device = "type=b200,num_recv_frames=1000,recv_frame_size=16360";
-    uint32_t bits = 8;
-    bool cached = false, channelizer = false, has_stream = false;
-};
-
 /* The channelizer in the FPGA of the radio: ip/channelizer/docs/channelizer_1_0.md. All bands of a block begin at the same time */
 namespace channelizer {
+constexpr double usual_center = 1582.5e6;
 struct band {
-    double center;
+    double center;    /* if the radio is at the usual one */
     uint32_t decimation;
+    double at(double wanted_center) const { return center - usual_center + wanted_center; }
 };
 constexpr band bands[] = {{1575.42e6, 4}, {1561.098e6, 12}, {1601.71875e6, 6}};
 constexpr size_t number_of_bands = sizeof bands / sizeof bands[0];
@@ -115,6 +109,14 @@ constexpr uint32_t period = 7680, samples = 3840;    /* in a block: of the wide 
 constexpr uint32_t name = 0x4348414E, major = 1;     /* "CHAN" */
 enum : uint32_t { ON = 96, SATURATED = 97, STEPS = 98, SIZE = 104 };
 }  // namespace channelizer
+
+struct settings {
+    double rate = 61.44e6, center = channelizer::usual_center, gain = 50, seconds = INFINITY, report = 10, repeat = 65536, bytes = 0;
+    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring;
+    std::string device = "type=b200,num_recv_frames=1000,recv_frame_size=16360";
+    uint32_t bits = 8;
+    bool cached = false, channelizer = false, has_stream = false;
+};
 
 class radio {
 public:
@@ -146,7 +148,7 @@ public:
         if (std::fabs(rate - wanted.rate) > 1e-3 || std::fabs(center - wanted.center) > 100)
             throw failure(text("the radio makes %.3f Hz at %.3f Hz of what was asked for", rate, center));
         if (wanted.channelizer)
-            switch_channelizer_on();
+            switch_channelizer_on(wanted.center);
         uhd::stream_args_t stream("sc16", wanted.format);
         stream.args = uhd::device_addr_t(wanted.stream);
         stream.channels = {0};
@@ -196,7 +198,7 @@ private:
     uhd::wb_iface::sptr registers;
     bool started = false;
 
-    void switch_channelizer_on() {
+    void switch_channelizer_on(double wanted_center) {
         using namespace channelizer;
         registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
         if (!registers)
@@ -209,7 +211,7 @@ private:
             throw failure("the channelizer of this radio has blocks of another size");
         for (uint32_t n = 0; n < number_of_bands; n++) {
             /* From where the radio really is. 48 bits are a full turn */
-            const auto step = static_cast<uint64_t>(std::llround((center - bands[n].center) / rate * 0x1p48)) & 0xFFFFFFFFFFFF;
+            const auto step = static_cast<uint64_t>(std::llround((center - bands[n].at(wanted_center)) / rate * 0x1p48)) & 0xFFFFFFFFFFFF;
             const uint64_t back = doing("write a register of the radio", [&] {
                 registers->poke32((STEPS + 2 * n) * 4, static_cast<uint32_t>(step));
                 registers->poke32((STEPS + 2 * n + 1) * 4, static_cast<uint32_t>(step >> 32));
@@ -364,7 +366,7 @@ public:
             const double band_rate = usrp.rate / band.decimation;
             const auto repeat = static_cast<uint32_t>(std::ceil(band_rate * 0.020 / 64) * 64);
             const sample_ring_memory place = {static_cast<char *>(memory.ring.data) + offset, part, memory.ring.address + offset, nullptr, nullptr};
-            rings.push_back(make_ring(wanted.ring + "-" + std::to_string(n), place, {band_rate, band.center, repeat, wanted.bits, 0}));
+            rings.push_back(make_ring(wanted.ring + "-" + std::to_string(n), place, {band_rate, band.at(wanted.center), repeat, wanted.bits, 0}));
             counts.push_back(count);
             offset += part;
         }

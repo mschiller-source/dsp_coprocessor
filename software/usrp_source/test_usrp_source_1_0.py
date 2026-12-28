@@ -228,6 +228,14 @@ class Bands(Source):
         step = round((1582.5e6 + 1.5 - 1575.42e6) / 61.44e6 * 2 ** 48)
         self.assertIn(f"register 98 is {step:012x}\n", output)
 
+    def test_another_center(self):
+        """The bands move with it, and the oscillators stay as they are"""
+        output, _ = self.run_it("--seconds", "0.01", "--center", "2.44e9")
+        for number, (band, step) in enumerate(zip(BANDS, self.CHANNELIZER.steps)):
+            with SampleRing.open(f"{self.file}-{number}", self.memory) as ring:
+                self.assertAlmostEqual(ring.center, band.center + 2.44e9 - 1582.5e6, places=3)
+            self.assertIn(f"stand-in for UHD: register {98 + 2 * number} is {step:012x}\n", output)
+
     def test_16_bits(self):
         self.run_it("--seconds", "0.01", "--format", "sc16")
         self.assertEqual([ring.bits for ring in self.check([], 80)], [16] * 3)

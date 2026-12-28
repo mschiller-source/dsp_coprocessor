@@ -58,6 +58,46 @@ bands from where the radio really is, and switches it on before the stream begin
 
 Every 10 seconds the program says the level of each band, and if samples were too large for its filter.
 
+## Without a KR260, on a PC
+
+A radio can be tested with a PC that has USB 3, and without an antenna for navigation satellites: 2.4 GHz is full of Wi-Fi and Bluetooth. The
+[Dockerfile](Dockerfile) has UHD and all that is needed.
+
+```
+echo 1000 | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb     # 16 MB are not enough for the buffers of UHD
+docker build -t dsp-coproc-radio software/usrp_source
+docker run -d --name radio --init --network host -v /dev/bus/usb:/dev/bus/usb -v /run/udev:/run/udev:ro --device-cgroup-rule "c 189:* rmw" \
+    --cap-add SYS_NICE --ulimit rtprio=99 --shm-size 4g -v "$PWD:/work" dsp-coproc-radio
+docker exec -it radio bash
+make -C software/usrp_source
+```
+
+The radio gets another number at the USB port when UHD loads its firmware. The network of the host and `/run/udev` are there so that UHD finds it again.
+
+First the wide stream, in a ring of 1 GB. In another terminal, how strong the samples are at each frequency:
+
+```
+build/software/usrp_source --center 2.44e9 --format sc16 --memory /dev/shm/samples --bytes 1073741824
+python3 -m dsp_coproc_python.radio_check_1_0 spectrum /dev/shm/dsp-coproc-samples /dev/shm/samples --save wide.npz
+```
+
+Then the bands of the channelizer, which move with `--center`. `compare` shows if each has what the wide stream has at its frequencies, 6, 12 and 6 dB stronger:
+
+```
+build/software/usrp_source --channelizer --center 2.44e9 --format sc16 --memory /dev/shm/bands --bytes 1073741824
+for n in 0 1 2; do python3 -m dsp_coproc_python.radio_check_1_0 spectrum /dev/shm/dsp-coproc-radio-$n /dev/shm/bands --save band$n.npz; done
+python3 -m dsp_coproc_python.radio_check_1_0 compare wide.npz band0.npz band1.npz band2.npz
+```
+
+And the advertising packets of Bluetooth LE. They have a checksum, which is only right if the frequency, the rate and the order of the samples are. With these
+centers, channel 38 at 2426 MHz is in the middle of band 0, 1 or 2: `--center` 2433.08e6, 2447.402e6 or 2406.78125e6.
+
+```
+python3 -m dsp_coproc_python.radio_check_1_0 bluetooth /dev/shm/dsp-coproc-radio-0 /dev/shm/bands --channel 38 --seconds 5
+```
+
+It counts the packets of all devices around, and keeps nothing of them.
+
 ## How it counts
 
 UHD gives each packet the time of its first sample, by the clock of the radio. The program takes one packet after the other, and compares this time with the
