@@ -21,7 +21,7 @@ With one of them there was too little at 450 MHz: Vivado calculated that one of 
 in other builds of the same VHDL every 1,400 or 2,700. With both it was 10<sup>14</sup> years or more, until one build came to only 2 &middot; 10<sup>10</sup>: the
 registers are next to each other, but the router makes detours between them that just fit into a clock, and that time is missing. So the constraints now limit
 each of the two ways to a third of a clock, and the same design came to 10<sup>18</sup> years. `scripts/build_ooc.py` checks this in each build, and wants
-10<sup>12</sup>. Vivado calculates it from the slack, so `vivado/steps.tcl` lifts the two limits before that report.
+10<sup>6</sup>: then the chance of a failure within 30 days is 1 in 12 million. Vivado calculates it from the slack, so `vivado/steps.tcl` lifts the two limits before that report.
 
 ## What it can be used for
 

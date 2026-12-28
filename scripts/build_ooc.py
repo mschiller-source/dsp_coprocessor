@@ -40,8 +40,9 @@ REPAIR = "phys_opt_after_route"  # only when the timing is not met after them
 PROGRESS = re.compile(r"Command: \w+_design|\w+_design: Time|(ERROR|CRITICAL WARNING):")
 # What check_timing may find: these two are about ports, which ooc.xdc constrains in another way
 PORT_CHECKS = ("partial_input_delay", "partial_output_delay")
-# How long it should take on average until the first of all synchronizers fails: what Vivado asks for too
-MTBF_YEARS = 1e12
+# How long it should take on average until the first of all synchronizers fails. The design has to run for 30 days without a
+# fault: with this the chance of one in that time is 1 in 12 million. Vivado itself warns below 1e12.
+MTBF_YEARS = 1e6
 # The ports of dsp_coproc and axi_sgdma that belong to i_clk_flow. All others belong to i_clk.
 FLOW_PORTS = re.compile(r"\w+_flow(\[\d+\])?|[io]_streams.*|o_cancel.*|i_waiting.*|i_drop.*|o_reset_blocks")
 
