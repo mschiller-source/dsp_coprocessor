@@ -115,16 +115,20 @@ async def start_and_stop(dut):
     await bench.reset()
     channelizer = bench.channelizer
     period, begin = channelizer.period, channelizer.delay
-    i, q = signal(channelizer, clocks_for(channelizer, 9), cocotb.RANDOM_SEED)
-    # On in the middle of block 1, off in that of block 4, on again in block 6, and off and on in the same block 8
+    i, q = signal(channelizer, clocks_for(channelizer, 13), cocotb.RANDOM_SEED)
+    # On in the middle of block 1, off in that of block 4, on again in block 6, and off and on in the same block from 8 to 12
     on, off, again = (begin + period * number + rng.randrange(period // 4, period * 3 // 4) for number in (1, 4, 6))
-    short = begin + period * 8 + rng.randrange(period // 2)
-    await bench.send(i, q, {on: 1, off: 0, again: 1, short: 0, short + rng.randrange(1, 20): 1})
-    parts = {number: [sample for sample in bench.found if begin + number * period <= sample[0] < begin + (number + 1) * period] for number in range(12)}
+    changes, ends = {on: 1, off: 0, again: 1}, {4: off}
+    # A few clocks, so that samples are on their way out of the memory when it is on again. These come in every 2nd clock, so begin with either one
+    for number, (pause, odd) in enumerate(((1, 0), (1, 1), (2, 0), (3, 1), (rng.randrange(1, 20), rng.randrange(2))), 8):
+        ends[number] = begin + period * number + 2 * rng.randrange(10, period // 4) + odd
+        changes |= {ends[number]: 0, ends[number] + pause: 1}
+    await bench.send(i, q, changes)
+    parts = {number: [sample for sample in bench.found if begin + number * period <= sample[0] < begin + (number + 1) * period] for number in range(16)}
     whole = [number for number, part in parts.items() if len(part) == channelizer.samples]
-    assert whole == [2, 3, 7, 9]
+    assert whole == [2, 3, 7, 13]
     bench.check_blocks(i, q, whole, [sample for number in whole for sample in parts[number]])
-    for number, end in ((4, off), (8, short)):
+    for number, end in ends.items():
         assert 0 < len(parts[number]) < channelizer.samples and parts[number][-1][0] <= end + 1
     assert not any(parts[number] for number in (0, 1, 5, 6))
 

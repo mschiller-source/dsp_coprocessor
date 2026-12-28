@@ -356,6 +356,12 @@ begin
       read(1).first   <= first;
       read(1).channel <= channel;
       read(2 to 3)    <= read(1 to 2);
+      -- Also what is on its way out of the memory, or it would come after a pause of 1 to 3 clocks
+      if i_run = '0' or i_reset = '1' then
+        for stage in read'range loop
+          read(stage).valid <= '0';
+        end loop;
+      end if;
 
       -- Nobody wants a rest of a block after i_run was low
       o_valid     <= read(3).valid and i_run and not i_reset;
