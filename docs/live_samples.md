@@ -31,7 +31,8 @@ flowchart LR
 | [motion_1_0.py](../dsp_coproc_python/gnss/motion_1_0.py) | A Kalman filter over the position, the speed and the clock |
 | [track_file_1_0.py](../dsp_coproc_python/gnss/track_file_1_0.py) | Writes the way of a drive, and makes files for Google Earth, Google Maps and others from it |
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
-| [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B205mini. Links to a library under the GPL, and can be removed |
+| [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B210 or one like it. Links to a library under the GPL, and can be removed |
+| [channelizer](../ip/channelizer/docs/channelizer_1_0.md) | The front end for the FPGA of the radio, so that USB carries only the bands |
 
 **Nothing of this has run on the board yet.** The program for a drive has had simulated samples in a ring, with the model of the tracking block, and a recording of
 real signals from a file. In its tests stand-ins take the place of the DMA. If the processor of the board is fast enough is not known.
@@ -53,8 +54,8 @@ real signals from a file. In its tests stand-ins take the place of the DMA. If t
 The [front end](../software/front_end/front_end_1_0.h) makes three narrow streams out of the wide one, as the [receiver](gnss_receiver.md) needs them. The
 processor touches no sample: the DMA reads them out of the ring, and writes the results into the ring of their band.
 
-- **A packet for each band,** with 24320 new samples at 56 MSPS, which are 0.43 ms, and those before them that the filter needs. All of them take the same
-  route, one after the other. That is 173 of the 450 million samples a second that it can take.
+- **A packet for each band,** with 24576 new samples at 61.44 MSPS, which are 0.4 ms, and those before them that the filter needs. All of them take the same
+  route, one after the other. That is 188 of the 450 million samples a second that it can take.
 - **Where packets begin:** the DMA reads from a multiple of 4 samples on and writes blocks of 64. So the bands do not begin at exactly the same time, but up to
   2 samples of the wide stream apart. Each ring says at which time its sample 0 was taken, and the receiver counts with that.
 - **What came too late is missing.** If samples were written over before the DMA has read them, the bands have zeros there, and their lists of gaps say so.
@@ -144,15 +145,39 @@ time. The first one is 7 m off, the last one 1.4 m, with 13 satellites.
 
 ```
 make -C software/sample_ring
-build/software/play_samples --memory /dev/dsp-coproc-samples --rate 56e6 --center 1582.5e6 --format sc8 recording.sc8
+build/software/play_samples --memory /dev/dsp-coproc-samples --rate 61.44e6 --center 1582.5e6 --format sc8 recording.sc8
 ```
 
-`--lose 1000000,5000` leaves samples out, as if a radio had lost them. A recording has to fit into memory: 8 bits at 56 MSPS are 112 MB a second.
+`--lose 1000000,5000` leaves samples out, as if a radio had lost them. A recording has to fit into memory: 8 bits at 61.44 MSPS are 123 MB a second.
 Without the board, `--memory /dev/shm/samples --bytes 67108864` uses a file.
 
-## A radio with 56 MSPS
+## The bands from the radio itself
 
-A B205mini can take all of L1 at once: GPS, Galileo, BeiDou and GLONASS, from 1559 to 1606 MHz. Ettus recommends not more than 56 MSPS.
+A radio with room in its FPGA can make the bands before USB. The [channelizer](../ip/channelizer/docs/channelizer_1_0.md) is the block for that, and
+`usrp_source --channelizer` the program: it writes three rings in place of one, and the front end of the coprocessor has nothing to do.
+
+```
+build/software/usrp_source --channelizer --memory /dev/dsp-coproc-bands &
+python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
+```
+
+| | Wide stream | Bands |
+| --- | --- | --- |
+| Rate over USB | 61.44 MSPS | 30.72 MSPS |
+| With 8 bits | 123 MB a second | 61 MB a second |
+| Filters | in the coprocessor, after the samples were in memory | in the radio |
+| What can be done with the samples | anything, such as other bands later | only these three bands |
+
+- **The drive program takes what is there.** If it finds the ring of the wide stream, it uses the front end. If it finds those of the bands, it uses them as they are.
+- **A packet is a block:** 125 µs, first 1920 samples of the first band, then 640 of the second and 1280 of the third. All begin at the same time. UHD writes each
+  part right to its place in its ring.
+- **Lost samples** are zeros in all three rings, for the same time. If the radio ends a packet early, only what is missing of this block is zero.
+- **The samples have the time of the radio:** the filters' delay is the same for all three, so for the receiver it is a part of the clock's error.
+
+## The radio
+
+A B210 has the AD9361 of Analog Devices, which takes all of L1 at once with 61.44 MSPS and filters of 56 MHz: GPS, Galileo, BeiDou and GLONASS, from 1559 to 1606 MHz.
+The channelizer needs this rate. The wide stream also works with 56 MSPS, if USB or the processor cannot take more:
 
 | | 61.44 MSPS | 56 MSPS |
 | --- | --- | --- |

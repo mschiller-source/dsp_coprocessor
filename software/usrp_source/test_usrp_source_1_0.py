@@ -10,6 +10,9 @@ from pathlib import Path
 
 import numpy as np
 
+from dsp_coproc_python.channelizer_1_0 import gnss_channelizer
+from dsp_coproc_python.gnss import drive_receiver_1_0
+from dsp_coproc_python.gnss.front_end_1_0 import BANDS
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing
 
 FOLDER = Path(__file__).resolve().parent
@@ -46,7 +49,8 @@ class Source(unittest.TestCase):
         program = self.start(*options, **environment)
         output, problems = program.communicate(timeout=20)
         self.assertEqual(program.returncode, code, output + problems)
-        self.assertIn("stand-in for UHD: closed", output)
+        if environment.get("STAND_IN_REFUSE") != "make":
+            self.assertIn("stand-in for UHD: closed", output)
         return output, problems
 
     def check(self, gaps: list) -> SampleRing:
@@ -70,7 +74,7 @@ class Source(unittest.TestCase):
         self.assertLess(ring.written, 1.7e6 + 4090)
         self.assertEqual((ring.rate, ring.center, ring.bits, ring.state), (RATE, 1582.5e6, 8, ENDED))
         self.assertEqual(problems, "")
-        self.assertIn("stand-in for UHD: type=b200,num_recv_frames=1000,master_clock_rate=1000000\n", output)
+        self.assertIn("stand-in for UHD: type=b200,num_recv_frames=1000,recv_frame_size=16360,master_clock_rate=1000000\n", output)
         self.assertIn("stand-in for UHD: sc8 to sc16, spp=4090\n", output)
         self.assertIn("1.000000 MSPS around 1582.500000 MHz, sc8 over USB, gain 50.0 dB, 4090 samples in a packet\n", output)
         self.assertEqual(output.count(": 0 gaps with 0 samples, 0 of all; 0 overflows, 0 bad packets; level -4.8 dB\n"), 4)
@@ -110,7 +114,7 @@ class Source(unittest.TestCase):
 
     def test_the_radio_fails(self):
         for events, message in (("20000 timeout 0", "the radio sends nothing any more (code 1 of UHD)"), ("20000 ended 0", "the stream has ended (code 4 of UHD)"),
-                                ("20000 usb 0", "cannot receive samples: the cable is not there any more (error 21 of UHD)"),
+                                ("20000 usb 0", "cannot receive samples: the cable is not there any more"),
                                 ("20000 back 7", "the time of the radio went back by 7 samples"), ("20000 notime 0", "the samples have no time")):
             with self.subTest(events=events):
                 output, problems = self.run_it("--seconds", "1", code=1, STAND_IN_EVENTS=events)
@@ -124,8 +128,12 @@ class Source(unittest.TestCase):
                      "set_rx_agc", "set_rx_gain", "get_rx_gain", "get_rx_stream", "issue_stream_cmd"):
             with self.subTest(name=name):
                 _, problems = self.run_it(code=1, STAND_IN_REFUSE=name)
-                self.assertIn(f"{name} was refused (error 41 of UHD)", problems)
-                self.assertFalse(Path(self.file).exists())
+                self.assertIn(f"{name} was refused", problems)
+                if name == "issue_stream_cmd":
+                    with SampleRing.open(self.file, self.memory) as ring:
+                        self.assertEqual((ring.written, ring.state), (0, FAILED))
+                else:
+                    self.assertFalse(Path(self.file).exists())
         for change, message in (("rate 0.5", "the radio makes 1000000.500 Hz at"), ("freq -200", "at 1582499800.000 Hz of what was asked for")):
             with self.subTest(change=change):
                 self.assertIn(message, self.run_it(code=1, STAND_IN_CHANGE=change)[1])
@@ -150,6 +158,132 @@ class Source(unittest.TestCase):
         program.send_signal(signal.SIGTERM)
         self.assertEqual(program.wait(20), 0)
         self.assertEqual(self.check([]).state, ENDED)
+
+
+class Bands(Source):
+    """With the channelizer: each packet is a block, and has the samples of band 0, then those of 1 and of 2"""
+    CHANNELIZER = gnss_channelizer()
+    BLOCK = CHANNELIZER.samples
+
+    # Those of the wide stream are not for this one
+    test_all_samples = test_other_formats = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
+    test_the_radio_fails = test_refused_settings = test_options = test_stopped = None
+
+    def start(self, *options, **environment) -> subprocess.Popen:
+        command = [self.program, "--channelizer", "--ring", self.file, "--memory", self.memory, "--bytes", str(1 << 24), *options]
+        program = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ | environment)
+        self.addCleanup(program.communicate)
+        self.addCleanup(program.kill)
+        return program
+
+    def check(self, gaps: list, blocks: int = None, state: int = ENDED) -> list:
+        """gaps: (first, count) of samples of the stream over USB. All samples of every ring that are still there are right"""
+        rings = [SampleRing.open(f"{self.file}-{number}", self.memory) for number in range(3)]
+        for ring in rings:
+            self.addCleanup(ring.close)
+        whole = rings[0].written // self.CHANNELIZER.counts[0]
+        if blocks is not None:
+            self.assertEqual(whole, blocks)
+        first = max(-(-(ring.written - ring.capacity) // count) for ring, count in zip(rings, self.CHANNELIZER.counts))
+        first = max(0, first)
+        self.assertGreater(whole, first)
+        stream = samples(first * self.BLOCK, (whole - first) * self.BLOCK).copy()
+        for start, count in gaps:
+            stream[max(0, start - first * self.BLOCK):max(0, start + count - first * self.BLOCK)] = 0
+        stream, offset = stream.reshape(whole - first, self.BLOCK, 2), 0
+        for ring, count, band, channel in zip(rings, self.CHANNELIZER.counts, BANDS, self.CHANNELIZER.channels):
+            self.assertEqual((ring.written, ring.state, ring.begin), (whole * count, state, 0))
+            self.assertEqual((ring.rate, ring.center), (61.44e6 / channel.decimation, band.center))
+            begin, end = first * count, whole * count
+            got = np.concatenate([ring.read(n, min(ring.repeat, end - n)) for n in range(begin, end, ring.repeat)]).reshape(-1, 2)
+            np.testing.assert_array_equal(got, stream[:, offset:offset + count].reshape(-1, 2))
+            offset += count
+        return rings
+
+    def test_all_blocks(self):
+        """More than the rings have room for, with bands that do not fit into the end of theirs"""
+        output, problems = self.run_it("--seconds", "0.2", "--report", "0.1")
+        rings = self.check([], 1600)
+        self.assertGreater(rings[0].written, rings[0].capacity)
+        self.assertEqual([ring.bits for ring in rings], [8] * 3)
+        self.assertEqual(problems, "")
+        self.assertIn("recv_frame_size=16360,master_clock_rate=61440000,enable_user_regs=1\n", output)
+        self.assertIn("stand-in for UHD: oscillator in the FPGA at 0.0 Hz\n", output)
+        self.assertIn("stand-in for UHD: sc8 to sc16, spp=3840\n", output)
+        self.assertIn("61.440000 MSPS around 1582.500000 MHz, three bands of it, sc8 over USB, gain 50.0 dB, 3840 samples in a packet\n", output)
+        self.assertRegex(output, "0.1 s: 0 gaps with 0 samples, .* levels -4.. dB -4.. dB .too large!. -4.. dB\n")
+        # The frequencies are those of the model, and it is on before the stream begins
+        for number, step in enumerate(self.CHANNELIZER.steps):
+            self.assertIn(f"stand-in for UHD: register {98 + 2 * number} is {step:012x}\n", output)
+        self.assertLess(output.index("register 102 is"), output.index("channelizer on"))
+        self.assertLess(output.index("channelizer on"), output.index("streams"))
+
+    def test_same_bands_as_the_front_end(self):
+        self.assertEqual([band.center for band in BANDS], [1582.5e6 + channel.frequency for channel in self.CHANNELIZER.channels])
+
+    def test_frequency_of_the_radio(self):
+        """The bands are where they should be, also if the radio is not exactly where it should be"""
+        output, _ = self.run_it("--seconds", "0.01", STAND_IN_CHANGE="freq 1.5")
+        self.check([])
+        step = round((1582.5e6 + 1.5 - 1575.42e6) / 61.44e6 * 2 ** 48)
+        self.assertIn(f"register 98 is {step:012x}\n", output)
+
+    def test_16_bits(self):
+        self.run_it("--seconds", "0.01", "--format", "sc16")
+        self.assertEqual([ring.bits for ring in self.check([], 80)], [16] * 3)
+
+    def test_lost_blocks(self):
+        block = self.BLOCK
+        lost = [(3, 2), (20, 1), (22, 700), (1500, 5)]  # first block and how many
+        events = ",".join(f"{first * block} {kind} {count * block}" for (first, count), kind in zip(lost, ("overflow", "jump", "jump", "overflow")))
+        output, _ = self.run_it("--seconds", "0.2", STAND_IN_EVENTS=events)
+        rings = self.check([(first * block, count * block) for first, count in lost], 1600)
+        for ring, count in zip(rings, self.CHANNELIZER.counts):
+            self.assertEqual(ring.gaps(), [Gap(first * count, many * count) for first, many in lost])
+        self.assertIn(f"4 gaps with {708 * 1920} samples", output)
+        self.assertIn("2 overflows, 0 bad packets", output)
+
+    def test_packets_that_end_early(self):
+        """As when the memory of the radio is full: in each of the bands, between two of them, and with the next blocks missing"""
+        block = self.BLOCK
+        for length in (1, 1000, 1919, 1920, 1921, 2560, 3000, 3839):
+            for missing in (0, 4):
+                with self.subTest(length=length, missing=missing):
+                    events = f"{5 * block} short {length},{6 * block} overflow {missing * block}"
+                    self.run_it("--seconds", "0.01", STAND_IN_EVENTS=events)
+                    self.check([(5 * block + length, block - length + missing * block)], 80)
+
+    def test_failures(self):
+        block = self.BLOCK
+        for events, message in ((f"{9 * block} timeout 0", "the radio sends nothing any more (code 1 of UHD)"),
+                                (f"{9 * block} usb 0", "cannot receive samples: the cable is not there any more"),
+                                (f"{9 * block} back {2 * block}", "the time of the radio went back by 2 blocks"),
+                                (f"{9 * block} jump 100", "a packet does not begin with a block")):
+            with self.subTest(events=events):
+                self.assertIn(message, self.run_it("--seconds", "1", code=1, STAND_IN_EVENTS=events)[1])
+                self.check([], 9, FAILED)
+
+    def test_without_a_channelizer(self):
+        for environment, message in ((dict(STAND_IN_FPGA="none"), "has no channelizer of version 1"), (dict(STAND_IN_FPGA="size"), "blocks of another size"),
+                                     (dict(STAND_IN_FPGA="stuck"), "does not keep what was written"),
+                                     (dict(STAND_IN_REFUSE="get_user_settings_iface"), "get_user_settings_iface was refused"),
+                                     (dict(STAND_IN_REFUSE="peek64"), "peek64 was refused"), (dict(STAND_IN_REFUSE="poke32"), "poke32 was refused")):
+            with self.subTest(**environment):
+                self.assertIn(message, self.run_it(code=1, **environment)[1])
+                self.assertFalse(Path(f"{self.file}-0").exists())
+
+    def test_names_of_the_rings(self):
+        """The program for a drive looks for the same ones"""
+        text = subprocess.run([self.program, "--help"], stdout=subprocess.PIPE, text=True, check=True).stdout
+        self.assertIn(f"{drive_receiver_1_0.RING} if not given, and {drive_receiver_1_0.RADIO} with --channelizer", text)
+
+    def test_what_does_not_go_together(self):
+        for options in (("--rate", "56e6"), ("--repeat", "4096"), ("--stream", "spp=100"), ("--cached",)):
+            with self.subTest(options=options):
+                program = self.start(*options)
+                self.assertIn("--channelizer is for 61.44e6", program.communicate(timeout=20)[1])
+                self.assertEqual(program.returncode, 2)
+
 
 
 if __name__ == "__main__":

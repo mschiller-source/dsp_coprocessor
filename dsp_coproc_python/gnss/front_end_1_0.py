@@ -42,7 +42,7 @@ def _bands(*decimations: int) -> tuple:
 
 # The filters keep 90 % of each rate
 BANDS = _bands(4, 12, 6)        # from 61.44 MSPS: 15.36, 5.12 and 10.24 MSPS
-RADIO_BANDS = _bands(4, 10, 5)  # from 56 MSPS, the most that Ettus recommends for a USRP B205mini: 14, 5.6 and 11.2 MSPS
+RADIO_BANDS = _bands(4, 10, 5)  # from 56 MSPS, for a radio or a USB port that cannot do more: 14, 5.6 and 11.2 MSPS
 LEVEL = 1000    # of the samples of 16 bits: their usual size, for I and for Q
 PACKET = 3 << 13  # samples of the wide stream that are new in each packet, or a few less
 PACKETS = 64    # that one process does in one go

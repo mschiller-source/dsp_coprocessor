@@ -1,10 +1,15 @@
 <!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
 # Live samples from a USRP
 
-`usrp_source` takes the samples of a USRP B205mini into the [ring of samples](../../docs/live_samples.md), from where the FPGA reads them.
+`usrp_source` takes the samples of a USRP B210, or of a radio like it, into the [ring of samples](../../docs/live_samples.md), from where the FPGA reads them.
 
-**It has not run with a radio yet.** It compiles for the KR260 against UHD 4.6 of Ubuntu 24.04. Its tests use a stand-in for UHD, which shows
-what the program does with lost samples and errors, but not how fast it is and not that UHD behaves like the stand-in.
+| | What comes over USB | Rings |
+| --- | --- | --- |
+| Without an option | All 61.44 MSPS, as the radio has them | One, for the front end of the coprocessor |
+| `--channelizer` | The three bands that a GNSS receiver needs, 30.72 MSPS together | One for each band, for the receiver |
+
+**It has not run with a radio yet.** It compiles against UHD 4.6 of Ubuntu 24.04. Its tests use a stand-in for UHD, which shows what the program does with lost
+samples and errors, but not how fast it is and not that UHD behaves like the stand-in.
 
 ## The license, and how to remove it
 
@@ -21,24 +26,37 @@ Nothing else needs it: neither to compile, nor for tests or CI. What writes the 
 ## On the KR260
 
 ```
-sudo apt install libuhd-dev uhd-host
+sudo apt install g++ libuhd-dev libboost-dev uhd-host
 sudo uhd_images_downloader -t b2xx
 make -C software/usrp_source
 build/software/usrp_source --memory /dev/dsp-coproc-samples
 ```
 
 - **USB:** use a port of the USB controller that the SD card is not on. `lsusb -t` shows both.
-- **Antenna:** the B205mini does not feed an active antenna. It needs a bias tee, and no more than -15 dBm may get into the radio.
+- **Antenna:** a B210 does not feed an active antenna. It needs a bias tee, and no more than -15 dBm may get into the radio. A radio that is only like it may be different.
 - **Real-time priority:** UHD asks for it, and Linux allows it with `@dsp-coproc - rtprio 99` in `/etc/security/limits.d/dsp-coproc.conf`,
   after the next login. Without it samples may get lost when something else runs.
 - **Gain:** every 10 seconds the program says which level the samples have. About -30 dB is right for 8 bits. `--gain` changes it.
-- **B206mini:** it needs a newer UHD than Ubuntu 24.04 has.
+- **A radio with another FPGA** than the B210 of Ettus needs its own image. UHD loads it when the program begins:
+  `--device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin`.
+- **`recv_frame_size`** is the largest that USB takes. A block of the bands with 16 bits, or 4090 samples with 8, does not fit into what UHD takes by itself.
 
 First measure without this program what USB and the processor can do. No overflow and no dropped sample is the aim:
 
 ```
-/usr/libexec/uhd/examples/benchmark_rate --args type=b200,num_recv_frames=1000,master_clock_rate=56e6 --rx_rate 56e6 --rx_otw sc8 --rx_cpu sc16 --rx_stream_args spp=4090 --duration 60
+/usr/libexec/uhd/examples/benchmark_rate --args type=b200,num_recv_frames=1000,recv_frame_size=16360,master_clock_rate=61.44e6 --rx_rate 61.44e6 --rx_otw sc8 --rx_cpu sc16 --rx_stream_args spp=4090 --duration 60
 ```
+
+## With the channelizer
+
+```
+build/software/usrp_source --channelizer --memory /dev/dsp-coproc-bands --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin
+```
+
+The image needs the [channelizer](../../ip/channelizer/docs/channelizer_1_0.md) with its registers. The program finds out if it has them, sets the frequencies of the
+bands from where the radio really is, and switches it on before the stream begins. The image starts with it switched off, so everything else works as with an ordinary B210.
+
+Every 10 seconds the program says the level of each band, and if samples were too large for its filter.
 
 ## How it counts
 
@@ -50,5 +68,5 @@ It ends with the state "failed" if the radio sends nothing for a second, if UHD 
 
 ## Test
 
-`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, with the stand-in for UHD in [stand_in](stand_in/uhd_1_0.c). To compile it for that:
+`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, with the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp). To compile it for that:
 `make -C software/usrp_source UHD=stand_in`.

@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -16,6 +16,7 @@ import numpy as np
 from dsp_coproc_python.gnss import drive_receiver_1_0 as program
 from dsp_coproc_python.gnss.drive_1_0 import Drive, Leg
 from dsp_coproc_python.gnss.finder_1_0 import BackgroundFinder
+from dsp_coproc_python.gnss.front_end_1_0 import BANDS
 from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds
 from dsp_coproc_python.gnss.live_receiver_1_0 import FEWEST, LiveReceiver, Position
 from dsp_coproc_python.gnss.orbits_1_0 import LEAP_SECONDS, WEEK
@@ -264,7 +265,7 @@ class Board(Folder):
         program_make_rings = program.make_rings
         block = nullcontext(SimpleNamespace(memory=SimpleNamespace(load=None)))
         self.enterContext(mock.patch.multiple(program, make_rings=make, LiveFrontEnd=StandIn, Kr260Hardware=lambda: nullcontext("hardware"),
-                                              Sgdma=lambda _: None, FastCoprocessor=lambda _: block, wait_for_ring=lambda *_: ring, **others))
+                                              Sgdma=lambda _: None, FastCoprocessor=lambda _: block, **{"wait_for_rings": lambda *_: [ring]} | others))
         return rings
 
     def test_whole_way(self):
@@ -296,24 +297,104 @@ class Board(Folder):
         ring.end(FAILED)
         self.assertFalse(program.on_board([GPS_L1CA], Knowledge(), None, lambda: False, 12, 0.0))
 
+    def radio_rings(self, blocks: int) -> list:
+        """What usrp_source makes with the channelizer in the radio, with so many blocks in them. Each sample says its block"""
+        rings = []
+        for number, band in enumerate(BANDS):
+            rate = 61.44e6 / band.decimation
+            rings.append(self.ring(rate, 1 << 18, f"radio-{number}", band.center, 8))
+            count = 7680 // band.decimation
+            rings[-1].write(np.repeat(np.arange(blocks, dtype=np.int16), 2 * count))
+        return rings
+
+    def test_bands_from_the_radio(self):
+        """They go to the receiver as they are, all from the same moment on, also when a block is there only in part"""
+        rings, sources = self.radio_rings(100), {}
+        rings[0].write(np.full(2 * 7, 100, np.int16))
+
+        def receive(receiver, *_):
+            sources.update(receiver.sources)
+            rings[0].write(np.full(2 * 1913, 100, np.int16))
+            for ring, band in zip(rings[1:], BANDS[1:]):
+                ring.write(np.full(2 * 7680 // band.decimation, 100, np.int16))
+            for ring, band in zip(rings, BANDS):
+                ring.write(np.full(2 * 7680 // band.decimation, 101, np.int16))
+            for source in receiver.sources.values():
+                self.assertEqual(source.begin, 101 * 125e-6)
+                np.testing.assert_array_equal(source.read(0, round(source.rate * 125e-6)), 101 + 101j)
+
+        made = self.patched(None, receive=receive, wait_for_rings=lambda *_: rings)
+        signals = list(program.SIGNALS.values())
+        self.assertTrue(program.on_board(signals, Knowledge(), None, lambda: False, 12, 0.0))
+        self.assertEqual((list(sources), made, [ring.ring for ring in rings]), (signals, [], [None] * 3))
+
+    def test_radio_with_bands_fails(self):
+        rings = self.radio_rings(2)
+        self.patched(None, receive=lambda *_: rings[2].end(FAILED), wait_for_rings=lambda *_: rings)
+        with mock.patch.object(SampleRing, "close"):  # so that the state can be read
+            self.assertFalse(program.on_board([GPS_L1CA], Knowledge(), None, lambda: False, 12, 0.0))
+
+    def waiting(self, polls: int) -> tuple:
+        """The rings that the program finds within so many polls, and what it says"""
+        lines, count, folder = [], iter(range(polls)), self.folder
+        with mock.patch.multiple(program, RING=f"{folder}/ring", RING_MEMORY=f"{folder}/ring.memory", RADIO=f"{folder}/radio",
+                                 BANDS_MEMORY=f"{folder}/radio.memory", ALIVE=0.05), mock.patch.object(program.time, "sleep"):
+            rings = program.wait_for_rings(lambda: next(count, None) is None, lines.append)
+        for ring in rings:
+            self.addCleanup(ring.close)
+        return rings, lines
+
+    @contextmanager
+    def written(self, *rings):
+        """Samples come all the time"""
+        stop = threading.Event()
+
+        def work():
+            while not stop.wait(0.005):
+                for ring in rings:
+                    ring.write(np.zeros(8, np.int16))
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+
+    def bands_in_one_memory(self) -> list:
+        """As from usrp_source"""
+        rings = [SampleRing.create(f"{self.folder}/radio-{number}", f"{self.folder}/radio.memory", 61.44e6 / band.decimation, band.center, 1 << 12, 8,
+                                   size=1 << 18, cached=False, offset=number << 18) for number, band in enumerate(BANDS)]
+        for ring in rings:
+            self.addCleanup(ring.close)
+        return rings
+
     def test_waits_for_the_radio(self):
-        """The ring of an earlier run is not one"""
-        old, lines, polls = self.ring(56e6, 1 << 16), [], []
+        rings, lines = self.waiting(4)
+        self.assertEqual((rings, len(lines)), ([], 1))
+        self.assertRegex(lines[0], "waiting for samples: .*ring.memory.*radio.memory")
+        # The ring of an earlier run is not one, and neither is that of a program that was killed
+        old = self.ring(56e6, 1 << 16)
+        rings, lines = self.waiting(2)
+        self.assertEqual((rings, len(lines)), ([], 1))
+        self.assertNotIn("ring.memory", lines[0])
         old.end()
+        self.assertEqual(self.waiting(2)[0], [])
+        with self.written(self.ring(56e6, 1 << 16)):
+            rings, lines = self.waiting(2)
+        self.assertEqual(([(ring.state, ring.rate) for ring in rings], lines), ([(RUNS, 56e6)], []))
 
-        def stopped():
-            polls.append(1)
-            if len(polls) == 2:
-                self.ring(56e6, 1 << 16)
-            return len(polls) > 3
-
-        with mock.patch.multiple(program, RING=f"{self.folder}/none", RING_MEMORY=f"{self.folder}/none"), mock.patch("time.sleep"):
-            self.assertIsNone(program.wait_for_ring(lambda: polls.append(1) or len(polls) > 3, lines.append))
-        self.assertEqual(len(lines), 1)
-        polls.clear()
-        with mock.patch.multiple(program, RING=f"{self.folder}/ring", RING_MEMORY=f"{self.folder}/ring.memory"), mock.patch("time.sleep"):
-            with program.wait_for_ring(stopped) as found:
-                self.assertEqual((found.state, len(polls)), (RUNS, 2))
+    def test_waits_for_a_radio_with_bands(self):
+        """Also if there is still the ring of a program that was killed"""
+        self.ring(61.44e6, 1 << 16)
+        bands = self.bands_in_one_memory()
+        self.assertEqual(self.waiting(2)[0], [])
+        with self.written(*bands[:2]):
+            self.assertEqual(self.waiting(2)[0], [])
+        with self.written(*bands):
+            rings, _ = self.waiting(2)
+        self.assertEqual([(ring.center, ring.rate) for ring in rings], [(band.center, 61.44e6 / band.decimation) for band in BANDS])
 
 
 if __name__ == "__main__":

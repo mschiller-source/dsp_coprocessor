@@ -5,7 +5,7 @@
 A position from solve() needs four satellites at the same moment. This one also knows how a car moves and how steady the clock is, so in a
 street with high houses three are enough for a long time, and two or one for some seconds. It begins with a position of solve().
 
-The numbers for the noise are for a car and for the oscillator of a USRP B205mini. They are guesses: see the table in docs/live_samples.md
+The numbers for the noise are for a car and for the oscillator of a USRP. They are guesses: see the table in docs/live_samples.md
 for what they give in simulations.
 """
 from typing import NamedTuple, Optional

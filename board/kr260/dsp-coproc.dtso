@@ -60,7 +60,7 @@
 		size = <0x10000000>;
 	};
 
-	// Memory for live samples: 0.3 s of 56 MSPS. A program that opens it with O_SYNC goes around the cache. See docs/live_samples.md.
+	// Memory for live samples: 0.27 s of 61.44 MSPS. A program that opens it with O_SYNC goes around the cache. See docs/live_samples.md.
 	dsp-coproc-samples {
 		compatible = "ikwzm,u-dma-buf";
 		device-name = "dsp-coproc-samples";
@@ -68,7 +68,7 @@
 		sync-mode = <2>;
 	};
 
-	// Memory for what the FPGA makes of them, for all bands together: 1.6 s. A search for satellites needs 0.5 s of it. It is never in the cache, as the FPGA writes it all the time.
+	// Memory for what the FPGA makes of them, or the FPGA of the radio, for all bands together: 1.6 s. A search for satellites needs 0.5 s of it. It is never in the cache, as the FPGA writes it all the time.
 	dsp-coproc-bands {
 		compatible = "ikwzm,u-dma-buf";
 		device-name = "dsp-coproc-bands";

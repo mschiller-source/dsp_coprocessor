@@ -16,7 +16,7 @@ import datetime
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from queue import SimpleQueue
@@ -24,9 +24,10 @@ from signal import SIG_DFL, SIGINT, SIGTERM
 from signal import signal as on_signal
 from typing import Callable
 
+from dsp_coproc_python.channelizer_1_0 import gnss_channelizer
 from dsp_coproc_python.gnss.coprocessor_1_0 import FastCoprocessor
 from dsp_coproc_python.gnss.finder_1_0 import BackgroundFinder
-from dsp_coproc_python.gnss.front_end_1_0 import FrontEnd, bands_for
+from dsp_coproc_python.gnss.front_end_1_0 import BANDS, FrontEnd, bands_for
 from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds, write_whole
 from dsp_coproc_python.gnss.live_front_end_1_0 import LiveFrontEnd, first_packet, make_rings
 from dsp_coproc_python.gnss.live_receiver_1_0 import LiveReceiver, Position
@@ -40,11 +41,13 @@ from dsp_coproc_python.kr260_1_0 import Kr260Hardware
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, RUNS, SampleRing
 from dsp_coproc_python.sgdma_1_0 import Sgdma
 
-RING, BANDS = "/dev/shm/dsp-coproc-samples", "/dev/shm/dsp-coproc-band"  # what the programs share, besides the memory
+# What the programs share, besides the memory: all samples, those of each band that are made here, and those that the radio has made
+RING, BAND, RADIO = "/dev/shm/dsp-coproc-samples", "/dev/shm/dsp-coproc-band", "/dev/shm/dsp-coproc-radio"
 RING_MEMORY, BANDS_MEMORY = "/dev/dsp-coproc-samples", "/dev/dsp-coproc-bands"
 SIGNALS = {"gps": GPS_L1CA, "galileo": GALILEO_E1, "b1c": BEIDOU_B1C, "b1i": BEIDOU_B1I, "glonass": GLONASS_L1OF}
 SAY, SAVE = 50, 600    # steps of 0.1 s from one line on the screen, and from one file with the knowledge, to the next
 LONGEST = 30 * 86400.0  # seconds that a run may take
+ALIVE = 0.5            # seconds in which new samples have to come
 
 
 def say_now(text: str) -> None:
@@ -166,47 +169,88 @@ def running(front_end: LiveFrontEnd, rings: list):
         raise problems[0]
 
 
-def wait_for_ring(stopped: Callable, say: Callable = say_now) -> SampleRing:
-    """Of the program that has the radio, which may begin later. None if `stopped` comes first"""
+def open_rings(names: tuple, memory: str) -> list:
+    """All of them, or OSError. Empty if they are not those of a program that runs"""
+    rings = []
+    try:
+        for name in names:
+            rings.append(SampleRing.open(name, memory, cached=False))
+        if all(ring.state == RUNS and ring.wait(ring.written + 1, ALIVE) for ring in rings):
+            found, rings = rings, []
+            return found
+    except TimeoutError:  # one that was killed, and could not say that it ends
+        pass
+    finally:
+        for ring in rings:
+            ring.close()
+    return []
+
+
+def wait_for_rings(stopped: Callable, say: Callable = say_now) -> list:
+    """Of the program that has the radio, which may begin later: one with all samples, or those that the radio has made for each of BANDS.
+    Empty if `stopped` comes first"""
     said = False
     while not stopped():
-        try:
-            ring = SampleRing.open(RING, RING_MEMORY, cached=False)
-            if ring.state == RUNS:
-                return ring
-            ring.close()
-        except OSError as problem:
-            if not said:
-                say(f"waiting for samples: {problem}")
+        problems = []
+        for names, memory in (((RING,), RING_MEMORY), (tuple(f"{RADIO}-{number}" for number in range(len(BANDS))), BANDS_MEMORY)):
+            try:
+                if rings := open_rings(names, memory):
+                    return rings
+            except OSError as problem:
+                problems.append(str(problem))
+        if not said:
+            say(f"waiting for samples{': ' if problems else ''}{', '.join(problems)}")
         said = True
         time.sleep(0.5)
-    return None
+    return []
+
+
+def same_block(rings: list) -> list:
+    """The first sample to take of each: all were taken at the same time, and are still to come"""
+    counts = gnss_channelizer().counts  # in each block that the radio sends. All rings have begun with the first one
+    block = max(-(-ring.written // count) for ring, count in zip(rings, counts))
+    return [block * count for count in counts]
+
+
+@contextmanager
+def with_front_end(dma: Sgdma, ring: SampleRing, signals: list):
+    """The bands that these signals are in, their samples, and what makes them out of the wide stream inside of a with statement"""
+    bands = tuple(band for band in bands_for(ring.rate, ring.center) if set(band.signals) & set(signals))
+    front_end = FrontEnd(ring.rate, ring.center, bands, ring.bits)
+    first = first_packet(front_end, ring)
+    rings = make_rings(front_end, ring, BAND, BANDS_MEMORY, first)
+    try:
+        yield bands, [RingSamples(band, LONGEST, 0) for band in rings], running(LiveFrontEnd(dma, front_end, ring, rings, first), rings)
+    finally:
+        for band in rings:
+            band.close()
 
 
 def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float, say: Callable = say_now) -> bool:
     """Whether the samples have ended as they should"""
-    ring = wait_for_ring(stopped, say)
-    if ring is None:
+    found = wait_for_rings(stopped, say)
+    if not found:
         return True
-    with ring, Kr260Hardware() as hardware:
-        dma = Sgdma(hardware)
-        bands = tuple(band for band in bands_for(ring.rate, ring.center) if set(band.signals) & set(signals))
-        front_end = FrontEnd(ring.rate, ring.center, bands, ring.bits)
-        first = first_packet(front_end, ring)
-        rings = make_rings(front_end, ring, BANDS, BANDS_MEMORY, first)
-        try:
-            of_band = [RingSamples(band, LONGEST, 0) for band in rings]
-            sources = {signal: source for signal in signals for band, source in zip(bands, of_band) if signal in band.signals}
-            finder = BackgroundFinder(sources)  # before there are other threads that use the hardware
-            try:
-                with running(LiveFrontEnd(dma, front_end, ring, rings, first), rings), FastCoprocessor(dma) as block:
-                    receive(LiveReceiver(sources, lambda _: block, block.memory.load, knowledge, oscillator, finder=finder, most=most), writer, stopped, say)
-            finally:
-                finder.close()
-        finally:
-            for band in rings:
-                band.close()
-        return ring.state != FAILED
+    try:
+        with Kr260Hardware() as hardware:
+            dma = Sgdma(hardware)
+            if len(found) == 1:
+                parts = with_front_end(dma, found[0], signals)
+            else:  # the FPGA of the radio has done this already
+                parts = nullcontext((BANDS, [RingSamples(ring, LONGEST, first) for ring, first in zip(found, same_block(found))], nullcontext()))
+            with parts as (bands, of_band, front_end):
+                sources = {signal: source for signal in signals for band, source in zip(bands, of_band) if signal in band.signals}
+                finder = BackgroundFinder(sources)  # before there are other threads that use the hardware
+                try:
+                    with front_end, FastCoprocessor(dma) as block:
+                        receive(LiveReceiver(sources, lambda _: block, block.memory.load, knowledge, oscillator, finder=finder, most=most),
+                                writer, stopped, say)
+                finally:
+                    finder.close()
+        return all(ring.state != FAILED for ring in found)
+    finally:
+        for ring in found:
+            ring.close()
 
 
 def from_recording(name: str, path: Path, seconds: float, signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int) -> None:
