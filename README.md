@@ -25,7 +25,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | [FFT](ip/pkt_fft/docs/pkt_fft_1_0.md), two of them | 1 | 1 | Forward or inverse, 8 to 8192 points, with the buffers for overlap/save |
 | [FIR filter](ip/pkt_fir/docs/pkt_fir_1_0.md) | 1 | 1 | Decimates by 1 to 16, with 64 to 1024 taps |
-| [Resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | 1 | 1 | Lowers the sample rate by any ratio, such as from 30.72 to 20.46 MSPS |
+| [Resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | 1 | 1 | Changes the sample rate by any ratio, such as from 30.72 to 20.46 MSPS, or up to twice as high |
 | [CFAR detector](ip/pkt_cfar/docs/pkt_cfar_1_0.md) | 1 | 1 | Finds peaks above the noise around them, and sends a list of detections instead of samples |
 | [Tracking block](ip/pkt_tracker/docs/pkt_tracker_1_0.md) | 1 | 1 | Correlates with the codes of up to 4 navigation satellites at once, and sends the sums instead of samples |
 | [Complex multiplier](ip/pkt_complex_mult/docs/pkt_complex_mult_1_0.md), two of them | 2 | 1 | Multiplies two streams, sample by sample |
@@ -208,7 +208,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkt_fft](ip/pkt_fft/docs/pkt_fft_1_0.md) | Processing block: streaming FFT and inverse FFT of 8 to 8192 points, with overlap/save | 44 |
 | [pkt_fir](ip/pkt_fir/docs/pkt_fir_1_0.md) | Processing block: symmetric FIR filter that decimates by 1 to 16, with 64 to 1024 taps. [Registers](ip/pkt_fir/docs/pkt_fir_regs_1_0.md) | 30 |
 | [pkt_nco](ip/pkt_nco/docs/pkt_nco_1_0.md) | Processing block: gives each sample a value of an oscillator, with a 48 bit phase and dither | 9 |
-| [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor from 1 up, with a half-band filter and a Farrow filter | 15 |
+| [pkt_resampler](ip/pkt_resampler/docs/pkt_resampler_1_0.md) | Processing block: lowers the sample rate by any factor, or raises it by up to 2, with a half-band filter and a Farrow filter | 15 |
 | [pkt_router](ip/pkt_router/docs/pkt_router_1_0.md) | Sends each packet through the blocks that its header lists | 24 |
 | [pkt_settings](ip/pkt_settings/docs/pkt_settings_1_0.md) | Finds the settings of a block in the header of each packet | 10 |
 | [pkt_shell](ip/pkt_shell/docs/pkt_shell_1_0.md) | What every processing block has around its core: header, settings, stalls, flags and gain control | in the processing blocks |

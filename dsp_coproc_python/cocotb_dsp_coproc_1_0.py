@@ -17,7 +17,7 @@ from vcst.utils import set_top_level
 from dsp_coproc_python.blocks_1_0 import (COEFF_MEMORY_WINDOW, COMPLEX_MULT_0, COMPLEX_MULT_1, FFT_0, FFT_1, TRACKER, Cfar, CoeffMemory, Fft, FirFilter,
                                           Nco, cfar_hop, coeff_memory_hop, complex_mult_hop, fft_hop, nco_hop, route, to_software_hop)
 from dsp_coproc_python.coco_block_bench_1_0 import random_gain
-from dsp_coproc_python.coco_ddc_1_0 import new_rate, packets_without_gap, weak_signals
+from dsp_coproc_python.coco_ddc_1_0 import clock_correction, new_rate, packets_without_gap, weak_signals
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, random_memory, refused, with_clocks
 from dsp_coproc_python.coco_flow_1_0 import calculated_flows, times_of_echoes, times_of_tones
 from dsp_coproc_python.coco_full_blocks_1_0 import (every_block_waits, resets_at_any_time, routes_reset_when_they_hang,
@@ -536,6 +536,7 @@ parameterize_test(real_sizes, "default_sizes")
 parameterize_test(packets_without_gap, "down_converter_packets")
 parameterize_test(weak_signals, "down_converter")
 parameterize_test(new_rate, "down_converter_new_rate")
+parameterize_test(clock_correction, "corrected_clock")
 parameterize_test(every_block_waits, "late_software", reset=None)
 parameterize_test(every_block_waits, "reset_while_full", reset="hardware")
 parameterize_test(every_block_waits, "software_reset_while_full", reset="software")

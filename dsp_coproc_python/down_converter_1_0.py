@@ -49,8 +49,8 @@ class DownConverter:
         If I and Q can both be close to full scale, the multiplier needs mixer_gain=Gain(out_shift=1). An out_shift of -1
         in the filter makes up for it.
 
-        The output_rate can be up to sample_rate / decimation. The band that is kept is 80 to 86 % of it, and less if it
-        is above 0.8 * sample_rate / decimation, down to 64 %. Decimate less for more. The resampler does not filter:
+        The output_rate can be up to 2 * sample_rate / decimation. The band that is kept is 80 to 86 % of it, but never more
+        than 64 % of sample_rate / decimation. Decimate less for more. The resampler does not filter:
         with taps of your own, the filter has to remove what would alias at the output rate, and also everything above
         RESAMPLER_EDGE * sample_rate / decimation, because the resampler makes images of that.
         """

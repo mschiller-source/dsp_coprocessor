@@ -172,6 +172,7 @@ clocks from 1:3 to 3:1. The tests `lfm_*` run the
 [correlator at full size](../../../docs/requirements.md#9-the-correlator), `detected_echoes` the same with the CFAR detector
 behind it, `down_converter` the
 [down converter](../../../docs/requirements.md#10-the-down-converter), and `down_converter_new_rate` the same with the resampler behind it.
+`corrected_clock` makes up for an oscillator of the radio that is too fast or too slow, with the resampler, the NCO and the multiplier.
 The tests `tracker*` send samples to the tracking block, from memory and from the down converter on the same route. The tests `gps_*` find the codes of [GPS satellites](../../../docs/requirements.md#down-converter-and-correlator-on-one-route-gps-satellites) in a
 recording, with all blocks on one route. `gps_followed` closes the loops of the [GNSS receiver](../../../docs/gnss_receiver.md#with-the-tracking-block)
 around the tracking block, with four of these satellites. The tests `live_front_end*` take [live samples](../../../docs/live_samples.md#through-the-front-end) out of their

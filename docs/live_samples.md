@@ -162,7 +162,7 @@ time. The first one is 7 m off, the last one 1.4 m, with 13 satellites.
 The receiver does not need this, and does not use it: an oscillator that is too fast moves the carrier and the code of a satellite together, just like a clock that
 moves away, and with the position the receiver finds out by how much. It is for other signals, where the frequency and the sample rate have to be right.
 
-[clock_correction_1_0.py](../dsp_coproc_python/gnss/clock_correction_1_0.py) is a model of it, so far without a block for the FPGA. `ClockCorrection(source, 7e-7)` gives the
+[clock_correction_1_0.py](../dsp_coproc_python/gnss/clock_correction_1_0.py) is a model of it. `ClockCorrection(source, 7e-7)` gives the
 samples of a radio whose oscillator was 0.7 ppm too fast as those of one that is right. The error may change with time.
 
 - **Both halves** come from one number, the slip: how many samples the radio has made too many so far. The filters of
@@ -177,8 +177,9 @@ samples of a radio whose oscillator was 0.7 ppm too fast as those of one that is
 | both | 0.0 Hz | 0.00 chips/s | 0.00 ppm |
 
 - **What it costs:** single tones up to 0.4 of the sample rate come out with an error below -74 dB. The correlation with a satellite loses 0.02 dB.
-- **For a block in the FPGA** two things are missing. pkt_resampler refuses steps below one sample, which an oscillator that is too slow needs: at 0.7 ppm and 15.36 MSPS
-  this is one result more every 93 ms. And the number of samples in a packet then changes by one now and then.
+- **The FPGA can do it** with a route through the resampler, the NCO and the multiplier. An oscillator that is too slow needs steps below one sample: at 0.7 ppm and
+  15.36 MSPS this is one result more every 93 ms. With the number of results in the settings of the resampler all packets still get the same size.
+  `corrected_clock` is the test of that route in the complete design. Nothing uses it on its own.
 
 ## With a recording in the ring
 

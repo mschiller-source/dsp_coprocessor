@@ -198,9 +198,16 @@ class Resampler:
         resampler = Resampler.between(30.72e6, 20.46e6)
         for first in range(0, len(signal) - OVERLAP, new):
             packet = signal[first:first + new + OVERLAP], with the settings resampler.after(first)
+
+    The number of results changes from packet to packet. For packets with the same number of results:
+
+        for number in range(0, resampler.count(len(signal)) - results + 1, results):
+            first, samples, settings = resampler.part(number, results)
+            packet = signal[first:first + samples], with these settings
     """
-    step: int       # at least ONE_SAMPLE
+    step: int          # at least ONE_SAMPLE / 2: the sample rate can get up to twice as high
     start: int = 0
+    results: int = 0   # a packet gets exactly this many, and the error flag if it is too short for them. 0: all there are
 
     BEFORE = 17     # samples that a result needs before its position, and behind it
     BEHIND = 18
@@ -213,7 +220,7 @@ class Resampler:
         The step is rounded to 2**-56 samples. After an hour at 450 MHz that adds up to less than 1/80000 of a sample.
         """
         step = round(exact(input_rate) / exact(output_rate) * ONE_SAMPLE)
-        # 125e6 / 3 is not exact, and must not count as a higher rate than a third of 125 MHz
+        # 125e6 / 3 is not exact, and means the same rate as a third of 125 MHz
         if 0 < ONE_SAMPLE - step < ONE_SAMPLE >> 50:
             step = ONE_SAMPLE
         return cls(step, round(exact(start) * ONE_SAMPLE))
@@ -227,16 +234,36 @@ class Resampler:
     def count(self, samples: int) -> int:
         """The number of results of a packet with this many samples. The block drops results that need others."""
         room = (operator.index(samples) - self.OVERLAP) * ONE_SAMPLE - self.start
-        return max(0, -(-room // self.step))
+        count = max(0, -(-room // self.step))
+        return min(count, self.results) if self.results else count
+
+    def is_short(self, samples: int) -> bool:
+        """A packet with this many samples gets the error flag"""
+        return self.count(samples) < max(1, self.results)
+
+    def samples(self, results: int) -> int:
+        """The fewest samples that a packet needs for this many results"""
+        return (self.start + (operator.index(results) - 1) * self.step) // ONE_SAMPLE + self.OVERLAP + 1
+
+    def part(self, first: int, results: int, multiple: int = 1) -> tuple:
+        """(first sample, number of samples, settings) of a packet with these results of a long signal, and no others
+
+        first: number of the first result in the signal. The packet starts at a multiple of this many samples, up to 255.
+        """
+        first, results = operator.index(first), operator.index(results)
+        position = self.start + first * self.step
+        sample = position // ONE_SAMPLE // multiple * multiple
+        settings = replace(self, start=position - sample * ONE_SAMPLE, results=results)
+        return sample, settings.samples(results), settings
 
     def input_time(self, number):
         """The position in the packet, in samples, that result number of the output belongs to. Also for an array."""
         return self.BEFORE + self.start / ONE_SAMPLE + number * (self.step / ONE_SAMPLE)
 
     def to_words(self) -> tuple:
-        if self.step < ONE_SAMPLE:
-            raise ValueError("the resampler cannot make the sample rate higher")
-        return put_bits("step", self.step, 0, 64), put_bits("start", self.start, 0, 64)
+        if self.step < ONE_SAMPLE // 2:
+            raise ValueError("the resampler can make the sample rate at most twice as high")
+        return put_bits("step", self.step, 0, 64), put_bits("start", self.start, 0, 64), put_bits("results", self.results, 0, 32)
 
     @classmethod
     def from_words(cls, words) -> "Resampler":

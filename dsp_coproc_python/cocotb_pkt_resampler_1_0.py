@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """pkt_resampler against model_1_0, bit for bit, and against exact tones"""
+from dataclasses import replace
 from fractions import Fraction
 
 import numpy as np
@@ -37,7 +38,7 @@ class Bench(BlockBench):
         if not len(samples):
             return packet, StreamPacket(header, samples, flags | ERROR)
         result = resample(samples, resampler, gain)
-        flags |= SATURATED if result.saturated else 0
+        flags |= (SATURATED if result.saturated else 0) | (ERROR if resampler.is_short(len(samples)) else 0)
         if not len(result):
             wanted = StreamPacket.failed(header)
             wanted.flags |= flags
@@ -55,6 +56,8 @@ class Bench(BlockBench):
         rng = self.rng
         step = rng.choice((
             ONE_SAMPLE, ONE_SAMPLE + 1, Resampler.between(INPUT_RATE, OUTPUT_RATE).step, 2 * ONE_SAMPLE - 1, 2 * ONE_SAMPLE,
+            ONE_SAMPLE // 2, ONE_SAMPLE // 2 + 1, round(ONE_SAMPLE * (1 - 7e-7)), ONE_SAMPLE - 1,
+            *(rng.randrange(ONE_SAMPLE // 2, ONE_SAMPLE) for _ in range(4)),
             rng.randrange(ONE_SAMPLE, 2 * ONE_SAMPLE), rng.randrange(ONE_SAMPLE, 2 * ONE_SAMPLE),
             rng.randrange(ONE_SAMPLE, 20 * ONE_SAMPLE), rng.randrange(ONE_SAMPLE, LARGEST), LARGEST))
         start = rng.choice((0, 0, 1, ONE_SAMPLE - 1, ONE_SAMPLE, rng.randrange(ONE_SAMPLE), rng.randrange(step),
@@ -65,8 +68,7 @@ class Bench(BlockBench):
         """Often close to where the number of results changes, or to where there is none"""
         rng = self.rng
         number = rng.choice((0, 0, 1, 2, rng.randint(3, 100)))
-        # The number of samples with which this result is there, and with one less it is not
-        enough = (resampler.start + number * resampler.step) // ONE_SAMPLE + resampler.OVERLAP + 1
+        enough = resampler.samples(number + 1)  # with one less this result is not there
         return rng.choice((min(enough, 900), min(enough, 900), min(enough, 900) - 1, rng.randint(1, 300)))
 
 
@@ -74,36 +76,45 @@ async def random_packets(dut, source_pause, sink_pause):
     """Good packets, and all that can be wrong with them"""
     bench = await Bench(dut).start(source_pause, sink_pause)
     rng = bench.rng
-    results = []
+    results, limited = [], {False: 0, True: 0}  # packets with the number of results given, that are long enough and too short
     for round_number in range(12):
         expected = []
         for _ in range(10):
-            kind = rng.choice(["good"] * 10 + ["step", "bad gain", "few settings", "many settings", "no settings", "empty"])
+            kind = rng.choice(["good"] * 10 + ["step", "results", "bad gain", "few settings", "many settings", "no settings", "empty"])
             resampler, gain = bench.random_resampler(), random_gain(rng)
-            samples = random_samples(rng, 0 if kind == "empty" else bench.random_count(resampler))
+            count = 0 if kind == "empty" else bench.random_count(resampler)
+            if rng.random() < 0.4:  # exactly this many results: often as many as there are, or one more or less
+                there = resampler.count(count)
+                resampler = replace(resampler, results=max(1, rng.choice((there - 1, there, there + 1, rng.randint(1, 300), (1 << 32) - 1))))
+            samples = random_samples(rng, count)
             packet, wanted = bench.packet(resampler, samples, gain, sum(flag for flag in (SATURATED, ERROR) if rng.random() < 0.1))
             if kind not in ("good", "empty"):
                 words = list(resampler_hop(resampler, gain).settings)
-                settings = {"step": [words[0], rng.choice((0, 1, ONE_SAMPLE - 1, rng.randrange(ONE_SAMPLE))), words[2]],
+                settings = {"step": [words[0], rng.choice((0, 1, ONE_SAMPLE // 2 - 1, rng.randrange(ONE_SAMPLE // 2))), *words[2:]],
+                            "results": [*words[:3], 1 << rng.randrange(32, 64) | rng.randrange(1 << 32)],
                             "bad gain": list(resampler_hop(resampler, random_bad_gain(rng)).settings),
-                            "few settings": words[:2], "many settings": words + [0], "no settings": None}[kind]
+                            "few settings": words[:3], "many settings": words + [0], "no settings": None}[kind]
                 packet = StreamPacket(header_with(rng, BLOCK_ID, settings), packet.samples, packet.flags)
                 wanted = StreamPacket.failed(packet.header)
             else:
                 results.append(resampler.count(len(samples)))
+                if resampler.results:
+                    limited[resampler.is_short(len(samples))] += 1
             bench.send(packet)
             expected.append((f"round {round_number}, {kind}, {len(samples)} samples, {resampler}, {gain}", wanted))
         for name, wanted in expected:
             await bench.expect(wanted, name=name)
     await bench.nothing_more()
     assert {0, 1, 2} <= set(results) and max(results) > 20, sorted(set(results))
+    assert limited[False] > 5 and limited[True] > 5, limited
 
 
 async def full_rate(dut):
-    """One sample per clock for every ratio, and an output that stops for long"""
+    """One sample per clock, and one clock more for a second result with the same sample. And an output that stops for long."""
     bench = await Bench(dut).start()
     rng = bench.rng
-    for step in (ONE_SAMPLE, ONE_SAMPLE + (1 << 40), Resampler.between(INPUT_RATE, OUTPUT_RATE).step, 2 * ONE_SAMPLE,
+    for step in (ONE_SAMPLE // 2, ONE_SAMPLE * 3 // 4, ONE_SAMPLE * 99 // 100, ONE_SAMPLE - (1 << 40), ONE_SAMPLE - 1,
+                 ONE_SAMPLE, ONE_SAMPLE + (1 << 40), Resampler.between(INPUT_RATE, OUTPUT_RATE).step, 2 * ONE_SAMPLE,
                  Resampler.between(16, 1).step, LARGEST):
         count = 1500
         packet, wanted = bench.packet(Resampler(step, rng.randrange(ONE_SAMPLE)), random_samples(rng, count))
@@ -115,9 +126,12 @@ async def full_rate(dut):
             if dut.s1_axis_tvalid.value == 1 and dut.s1_axis_tready.value == 1 and not int(dut.s1_axis_tuser.value) & 1:
                 times.append(get_sim_time("ns"))
         # The shell takes the first sample while it still checks the settings
-        assert round((times[-1] - times[1]) / CLOCK_NS) == count - 2, "the input had to wait"
+        clocks, more = round((times[-1] - times[1]) / CLOCK_NS), max(0, len(wanted.samples) - (count - Resampler.OVERLAP))
+        dut._log.info(f"step {step / ONE_SAMPLE:.12g}: {count - 2} samples in {clocks} clocks, {more} results more than samples")
+        # The last samples may already be in the shell and in the FIFO of the core when the second results before them are not yet out
+        assert count - 2 + max(0, more - 48) <= clocks <= count - 2 + more, "the input had to wait"
         await bench.expect(wanted, name=f"step {step / ONE_SAMPLE}")
-    for top in range(56, 64):  # one of these bits has to be 1, whichever it is
+    for top in range(55, 64):  # one of these bits has to be 1, whichever it is
         assert len(await bench.run(Resampler(1 << top), random_samples(rng, 200))) > 1
     await bench.expect_with_stops(*bench.packet(Resampler(ONE_SAMPLE), random_samples(rng, 500)))
     await bench.expect_with_stops(*bench.packet(Resampler.between(INPUT_RATE, OUTPUT_RATE), random_samples(rng, 500)))
@@ -127,8 +141,9 @@ async def split_signal(dut):
     """A signal in packets that overlap gives the same results as in one long packet, each of them once"""
     bench = await Bench(dut).start(0.1, 0.1)
     rng = bench.rng
-    for resampler in (Resampler.between(INPUT_RATE, OUTPUT_RATE), Resampler(ONE_SAMPLE, 1), Resampler(rng.randrange(ONE_SAMPLE, 8 * ONE_SAMPLE)),
-                      Resampler.between(Fraction(73, 10), 1, start=Fraction(52, 10))):
+    for resampler in (Resampler(ONE_SAMPLE * 2 // 3), Resampler(round(ONE_SAMPLE * (1 - 1e-3)), 5),
+                      Resampler.between(INPUT_RATE, OUTPUT_RATE), Resampler(ONE_SAMPLE, 1),
+                      Resampler(rng.randrange(ONE_SAMPLE, 8 * ONE_SAMPLE)), Resampler.between(Fraction(73, 10), 1, start=Fraction(52, 10))):
         signal = random_samples(rng, 1500)
         whole = await bench.run(resampler, signal, name="the whole signal")
         parts, first = [], 0
@@ -147,30 +162,65 @@ async def split_signal(dut):
         assert np.array_equal(np.concatenate([part.q for part in parts]), whole.q)
 
 
+async def equal_packets(dut):
+    """A signal in packets that all give the same number of results, also with a new step for each. The rest of a packet is dropped."""
+    bench = await Bench(dut).start(0.1, 0.1)
+    rng = bench.rng
+    for step in (ONE_SAMPLE // 2, round(ONE_SAMPLE * (1 - 1e-3)), round(ONE_SAMPLE * (1 + 1e-3)), Resampler.between(INPUT_RATE, OUTPUT_RATE).step,
+                 rng.randrange(ONE_SAMPLE, 5 * ONE_SAMPLE)):
+        resampler, signal = Resampler(step, rng.randrange(3 * ONE_SAMPLE)), random_samples(rng, 1200)
+        whole = resample(signal, resampler, Gain())
+        for results, multiple in ((1, 1), (64, 1), (100, 16), (rng.randint(2, 200), rng.randint(1, 200))):
+            for number in range(0, len(whole) - results + 1, max(results, len(whole) // 5)):
+                first, samples, following = resampler.part(number, results, multiple)
+                assert first % multiple == 0 and not following.is_short(samples) and following.is_short(samples - 1)
+                end = min(len(signal), first + samples + rng.choice((0, 0, 1, 100)))
+                part = await bench.run(following, Stream(signal.i[first:end], signal.q[first:end]), name=f"{results} from {number}")
+                assert np.array_equal(part.i, whole.i[number:number + results]) and np.array_equal(part.q, whole.q[number:number + results])
+
+    # A clock that drifts: each packet has its own step, and goes on exactly where the one before it ended
+    count, frequency = 4000, 0.21
+    tone = 0.7 * np.exp(2j * np.pi * frequency * np.arange(count))
+    signal = Stream(*(np.rint(part * (1 << 31)).astype(np.int64) for part in (tone.real, tone.imag)))
+    position, results = 0, 256
+    while True:
+        first = position // ONE_SAMPLE // 32 * 32  # 256 bytes in memory
+        settings = Resampler(round(ONE_SAMPLE * (1 + rng.uniform(-1e-3, 1e-3))), position - first * ONE_SAMPLE, results)
+        end = first + settings.samples(results)
+        if end > count:
+            break
+        part = await bench.run(settings, Stream(signal.i[first:end], signal.q[first:end]), name=f"from {position / ONE_SAMPLE}")
+        assert len(part) == results
+        times = first + settings.input_time(np.arange(results))
+        assert np.abs((part.i + 1j * part.q) / (1 << 31) - 0.7 * np.exp(2j * np.pi * frequency * times)).max() < 1e-4
+        position += results * settings.step
+    assert first > count - 2 * results
+
+
 async def tones(dut):
     """The results are the values of the signal at their positions: tones at all frequencies, as large as the error allows"""
     bench = await Bench(dut).start()
-    resampler = Resampler.between(INPUT_RATE, OUTPUT_RATE)
     count, amplitude = 1500, 0.7
-    position = resampler.input_time(np.arange(resampler.count(count)))
     frequencies = np.array([0, 0.05, 0.11, 0.17, 0.22, 0.26, 0.3, 0.32, 1 / 3, 0.35, 0.37, 0.385, 0.4, 0.41, 0.42])
     signs = np.where(np.arange(len(frequencies)) % 2, -1, 1)
-    errors = []
-    for frequency in frequencies * signs:
-        tone = amplitude * np.exp(2j * np.pi * (frequency * np.arange(count) + 0.1))
-        samples = Stream(*(np.rint(part * (1 << 31)).astype(np.int64) for part in (tone.real, tone.imag)))
-        result = await bench.run(resampler, samples, name=f"frequency {frequency}")
-        result = (result.i + 1j * result.q) / (1 << 31)
-        exact = amplitude * np.exp(2j * np.pi * (frequency * position + 0.1))
-        errors.append(np.abs(result - exact).max() / amplitude)
-    errors = 20 * np.log10(errors)
+    for resampler in (Resampler.between(4, 5), Resampler.between(INPUT_RATE, OUTPUT_RATE)):  # the plot has the last one
+        position = resampler.input_time(np.arange(resampler.count(count)))
+        errors = []
+        for frequency in frequencies * signs:
+            tone = amplitude * np.exp(2j * np.pi * (frequency * np.arange(count) + 0.1))
+            samples = Stream(*(np.rint(part * (1 << 31)).astype(np.int64) for part in (tone.real, tone.imag)))
+            result = await bench.run(resampler, samples, name=f"frequency {frequency}")
+            result = (result.i + 1j * result.q) / (1 << 31)
+            exact = amplitude * np.exp(2j * np.pi * (frequency * position + 0.1))
+            errors.append(np.abs(result - exact).max() / amplitude)
+        errors = 20 * np.log10(errors)
+        for frequency, error in zip(frequencies, errors):
+            dut._log.info(f"step {resampler.step / ONE_SAMPLE:.3f}, {frequency:.3f} of the input rate: error {error:.1f} dB")
+            # Those of the largest position, and a little for the rounding of the samples and of the positions
+            assert error < 20 * np.log10(largest_error([frequency])[0] + 10 ** (-100 / 20)) + 0.1
+        assert errors[frequencies <= 1 / 3].max() < -84.5 and errors[frequencies <= 0.4].max() < -76.5
     grid = np.linspace(0, 0.45, 361)
     expected = 20 * np.log10(largest_error(grid))
-    for frequency, error in zip(frequencies, errors):
-        dut._log.info(f"{frequency:.3f} of the input rate: error {error:.1f} dB")
-        # Those of the largest position, and a little for the rounding of the samples and of the positions
-        assert error < 20 * np.log10(largest_error([frequency])[0] + 10 ** (-100 / 20)) + 0.1
-    assert errors[frequencies <= 1 / 3].max() < -84.5 and errors[frequencies <= 0.4].max() < -76.5
 
     # A signal with several tones, for the plot: before and after
     count, offset = 6000, 0.013
@@ -267,10 +317,12 @@ async def results_at_samples(dut):
     The settings are the last words of the header, so the core gets them as late as it ever does."""
     bench = await Bench(dut).start()
     rng = bench.rng
-    corners = [Resampler(step, start) for step in (ONE_SAMPLE, ONE_SAMPLE + 1, 2 * ONE_SAMPLE - 1, 2 * ONE_SAMPLE, LARGEST)
-               for start in (0, 1, ONE_SAMPLE - 1, ONE_SAMPLE, LARGEST)]
+    corners = [Resampler(step, start, results)
+               for step in (ONE_SAMPLE // 2, ONE_SAMPLE // 2 + 1, ONE_SAMPLE * 3 // 4, ONE_SAMPLE - 1, ONE_SAMPLE, ONE_SAMPLE + 1,
+                            2 * ONE_SAMPLE - 1, 2 * ONE_SAMPLE, LARGEST)
+               for start in (0, 1, ONE_SAMPLE - 1, ONE_SAMPLE, LARGEST) for results in (0, rng.randint(1, 4))]
     for resampler in rng.sample(corners, len(corners)):  # in any order: nothing may be left of the packet before
-        enough = (resampler.start + 2 * resampler.step) // ONE_SAMPLE + resampler.OVERLAP + 1  # for 3 results
+        enough = resampler.samples(3)
         packet, wanted = bench.packet(resampler, random_samples(rng, enough))
         packet.header = wanted.header = PacketHeader(hops=[resampler_hop(resampler, block_id=BLOCK_ID)]).to_words()
         bench.send(packet)
@@ -304,7 +356,8 @@ async def settings(dut):
         for rate in (125e6 / divisor, np.nextafter(125e6 / divisor, 1e9)):
             assert 0 <= Resampler.between(Fraction(125_000_000, divisor), rate).step - ONE_SAMPLE < ONE_SAMPLE >> 50
     assert exact.count(35) == 0 and exact.count(36) == 1 and exact.input_time(0) == 17
-    for wrong in (Resampler(ONE_SAMPLE - 1), Resampler(LARGEST + 1), Resampler(ONE_SAMPLE, -1), Resampler(ONE_SAMPLE, LARGEST + 1)):
+    for wrong in (Resampler(ONE_SAMPLE // 2 - 1), Resampler(LARGEST + 1), Resampler(ONE_SAMPLE, -1), Resampler(ONE_SAMPLE, LARGEST + 1),
+                  Resampler(ONE_SAMPLE, 0, -1), Resampler(ONE_SAMPLE, 0, 1 << 32)):
         try:
             resampler_hop(wrong)
         except ValueError:
@@ -325,7 +378,8 @@ async def rates_from_numpy(dut):
 async def strong_neighbours(dut):
     """Strong tones outside of the band of a DownConverter leave nothing in it, for every ratio of the resampler"""
     rate = 122.88e6
-    for decimation, ratio in ((4, 1), (4, 1.02), (4, 1.05), (4, 1.1), (4, 1.2), (4, 1.3), (4, 512 / 341), (4, 1.8), (1, 1.1), (3, 1.15)):
+    for decimation, ratio in ((4, 1), (4, 1.02), (4, 1.05), (4, 1.1), (4, 1.2), (4, 1.3), (4, 512 / 341), (4, 1.8), (1, 1.1), (3, 1.15),
+                              (4, 0.9), (2, 0.501), (1, 0.8)):
         output_rate = rate / decimation / ratio
         converter = DownConverter(0, rate, decimation, output_rate=output_rate)
         # The band ends as far below the frequency with half of the amplitude as the stop band starts above it
@@ -341,7 +395,7 @@ async def strong_neighbours(dut):
             worst = max(worst, np.max(levels[np.abs(np.fft.fftfreq(len(levels))) * output_rate <= edge]))
         dut._log.info(f"decimation {decimation}, ratio {ratio:.3f}: the band is {200 * edge / output_rate:.0f} % of the output rate, "
                       f"tones outside leave {worst:.1f} dB in it")
-        assert worst < -80 and edge > 0.3 * output_rate
+        assert worst < -80 and edge > 0.3 * min(output_rate, rate / decimation)
 
 
 async def record_timing(dut):
@@ -367,8 +421,8 @@ async def record_timing(dut):
     resampler = Resampler.between(3, 2)
     header = PacketHeader(hops=[Hop(BLOCK_ID, resampler_hop(resampler).settings)]).to_words()
     bench.send(StreamPacket(header, random_samples(bench.rng, 42)))
-    await ClockCycles(dut.i_clk, 115)
-    wave.finish("pkt_resampler", "pkt_resampler_timing", "3 samples give 2 results: 42 samples give 5", [(3, 10), (17, 45), (61, 101)])
+    await ClockCycles(dut.i_clk, 120)
+    wave.finish("pkt_resampler", "pkt_resampler_timing", "3 samples give 2 results: 42 samples give 5", [(3, 10), (17, 45), (61, 104)])
 
 
 parameterize_test(random_packets, "no_stalls", 0, 0)
@@ -376,6 +430,7 @@ parameterize_test(random_packets, "slow_source", 0.5, 0.1)
 parameterize_test(random_packets, "slow_sink", 0.1, 0.6)
 parameterize_test(full_rate, "every_ratio")
 parameterize_test(split_signal, "split_in_packets")
+parameterize_test(equal_packets, "same_number")
 parameterize_test(tones, "tone_error")
 parameterize_test(largest_signals, "largest_results")
 parameterize_test(largest_sums_inside, "largest_inside")

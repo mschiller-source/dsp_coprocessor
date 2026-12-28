@@ -4,13 +4,14 @@
 import numpy as np
 from cocotb.task import bridge
 
-from dsp_coproc_python.blocks_1_0 import TURN, FirFilter
+from dsp_coproc_python.blocks_1_0 import (ONE_SAMPLE, TURN, FirFilter, Nco, Resampler, complex_mult_hop, nco_hop, resampler_hop,
+                                          route, to_software_hop)
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check
 from dsp_coproc_python.coco_helpers_1_0 import output_file_path
 from dsp_coproc_python.coco_lfm_1_0 import as_complex
 from dsp_coproc_python.down_converter_1_0 import DownConverter
 from dsp_coproc_python.flow_1_0 import Flow
-from dsp_coproc_python.model_1_0 import Stream
+from dsp_coproc_python.model_1_0 import Stream, complex_mult, nco, resample
 from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat, PacketHeader, hz_to_fixed
 from dsp_coproc_python.samples_1_0 import to_memory
 
@@ -44,7 +45,7 @@ async def packets_without_gap(dut):
         to_software.start()
         from_software.start()
         for coeff_set, (decimation, resampled) in enumerate(((1, False), (2, True), (7, False), (16, True), (1, True), (3, True))):
-            output_rate = SAMPLE_RATE / decimation / rng.choice([1, rng.uniform(1, 2.5)]) if resampled else None
+            output_rate = SAMPLE_RATE / decimation / rng.choice([1, rng.uniform(1, 2.5), rng.uniform(0.5, 1)]) if resampled else None
             converter = DownConverter(rng.uniform(-60e6, 60e6), SAMPLE_RATE, decimation, num_dsps=unit.num_dsps,
                                       filter_taps=np.hamming(2 * unit.num_dsps * decimation) / unit.num_dsps / decimation,
                                       gain_i=Gain(out_shift=-1), gain_q=Gain(out_gain=100000), output_rate=output_rate)
@@ -150,5 +151,52 @@ async def new_rate(dut):
         rest = 20 * np.log10(np.sqrt(np.mean(np.abs(output - exact) ** 2)))
         dut._log.info(f"{len(output)} results. Without the wanted tones {rest:.1f} dB of full scale are left, phases {phases}")
         assert rest < -92
+
+    await bridge(run)()
+
+
+async def clock_correction(dut):
+    """The samples of a radio with an oscillator that is too fast or too slow, as if it had been right: resampler, NCO, multiplier.
+    All packets have the same number of results."""
+    bench = await start(dut)
+    rate, center, results, packets = 15_360_000, 1_575_420_000, 1024, 4
+    offsets = 4.9e6, -3.3e6, 0.4e6  # of the tones, from the center
+
+    def run():
+        to_software, from_software = bench.dma.to_software(0), bench.dma.from_software(0)
+        to_software.start()
+        from_software.start()
+        for error in (3e-4, -3e-4):  # far more than there is, so that the short signal is more than one sample too long or too short
+            resampler = Resampler.between(rate * (1 + error), rate)
+            n = np.arange(resampler.samples(results * packets))
+            # A radio that is too fast is also tuned too high, so everything is too low by that
+            signal = sum(0.25 * np.exp(2j * np.pi * (offset - center * error) / (rate * (1 + error)) * n) for offset in offsets)
+            data = to_memory(signal, MemoryFormat.SC32)
+            begin = Resampler.BEFORE / (rate * (1 + error))  # the time of the first result
+            oscillator = Nco.tuned(center * error, rate, start_phase=center * error * begin, dither=29)
+            position, outputs, lengths = resampler.start, [], set()
+            for number in range(packets):
+                first = position // ONE_SAMPLE // 32 * 32
+                settings = Resampler(resampler.step, position - first * ONE_SAMPLE, results)
+                assert (first, settings.samples(results), settings) == resampler.part(number * results, results, 32)
+                mixer = oscillator.after(number * results, seed=number)
+                header = PacketHeader(hops=route(resampler_hop(settings), nco_hop(mixer), complex_mult_hop(), to_software_hop(0)),
+                                      memory_format=MemoryFormat.SC32, sample_rate=hz_to_fixed(rate)).to_bytes()
+                part = data[8 * first:8 * (first + settings.samples(results))]
+                from_software.send(header + part)
+                received = to_software.receive()
+                samples = resample(Stream.from_memory(part, MemoryFormat.SC32), settings, Gain())
+                wanted = complex_mult(samples, nco(samples, mixer, Gain()), Gain())
+                check(received, header + wanted.to_sc32(), saturated=False)
+                outputs.append(as_complex(wanted))
+                lengths.add(len(received.data))
+                position += results * settings.step
+            output = np.concatenate(outputs)
+            assert len(output) == results * packets and len(lengths) == 1
+            time = begin + np.arange(len(output)) / rate
+            exact = sum(0.25 * np.exp(2j * np.pi * offset * time) for offset in offsets)
+            rest = 20 * np.log10(np.abs(output - exact).max() / np.abs(exact).max())
+            dut._log.info(f"error {error:+.0e}: {len(n)} samples give {len(output)}, the largest error is {rest:.1f} dB of the largest value")
+            assert rest < -82
 
     await bridge(run)()
