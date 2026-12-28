@@ -150,7 +150,7 @@ async def front_end_problems(dut):
     size = 22000
 
     def refused(live):
-        live.fir = Mock()  # nothing has loaded the coefficients
+        live.fir.load = Mock()  # so nothing loads the coefficients
 
     def bad_memory(live):
         bench.memory.read_errors.add(live.source.address(front_end.new) // 256 * 256)

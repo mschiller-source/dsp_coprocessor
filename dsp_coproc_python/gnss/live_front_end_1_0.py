@@ -103,6 +103,8 @@ class LiveFrontEnd:
     PROBLEMS = {-1: "the FPGA has not answered in time", -2: "a DMA channel has stopped", -3: "a block has refused a packet",
                 -4: "what has come back is not the answer to the oldest packet"}
     ENDED, TIMEOUT, STOPPED = 1, -1, -2
+    EMPTY = 2e-6        # seconds without a packet in the filter, after which there is none in front of it either. Between two it is far less
+    STOP_TIMEOUT = 1.0  # seconds
 
     def __init__(self, dma: Sgdma, front_end: FrontEnd, source: SampleRing, rings: list, first: int = 0, from_software: int = 1,
                  to_software: int = 1, packets: int = 4, timeout: float = 1.0):
@@ -146,6 +148,14 @@ class LiveFrontEnd:
         # What is still in the blocks has to get out of them, also if this channel has stopped by itself. Else the other one could not stop
         self.to_software.stop(discard=True)
         self.from_software.stop()
+        # Both have stopped before the last packets are out of the blocks. Whoever comes next could not load the filter, or would get their rest
+        now = self.fir.hardware.now
+        end, free = now() + self.STOP_TIMEOUT, now()
+        while now() - free < self.EMPTY:
+            if self.fir.active_set in range(len(self.rings)):
+                free = now()
+            if now() > end:
+                raise TimeoutError("the filter does not get to the end of a packet, which Sgdma.reset() ends")
 
     def _header(self, number: int) -> np.ndarray:
         converter, start = self.front_end.converters[number], self.front_end.starts[number]
