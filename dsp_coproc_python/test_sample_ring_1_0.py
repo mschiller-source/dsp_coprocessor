@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """The ring of samples in software/sample_ring, and the program that plays a recording into it"""
+import ctypes
 import errno
 import multiprocessing
 import os
@@ -15,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from dsp_coproc_python.c_library_1_0 import SOFTWARE
-from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, KNOWN_GAPS, RUNS, Gap, SampleRing, SamplesOverwritten
+from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, KNOWN_GAPS, RUNS, Gap, RingMemory, SampleRing, SamplesOverwritten
 
 RATE, CENTER = 56e6, 1582.5e6
 
@@ -100,6 +101,61 @@ class Ring(Case):
         count = np.zeros(1, np.uint32)
         writer.library.sample_ring_room(writer.ring, 100, count.ctypes.data)
         self.assertEqual((reader.written, reader.intact(99), reader.intact(100)), (1024, False, True))
+
+    def test_written_by_the_device(self):
+        """The FPGA puts the samples there. Up to the end of the ring, and from its beginning on"""
+        writer, reader = self.create(), self.open()
+        place = np.memmap(self.memory, np.int16, "r+")
+        first = 0
+        for size in (0, 64, 960, 700, 1024, 1, 1000, 130):
+            end = first + min(size + 100, 1024)
+            self.assertEqual(writer.library.sample_ring_reserve(writer.ring, end - first), 0)
+            self.assertEqual((reader.written, reader.intact(max(0, end - 1024))), (first, True))
+            if end > 1024:
+                self.assertFalse(reader.intact(end - 1025))
+            numbers = np.arange(first, first + size)
+            place.reshape(-1, 2)[numbers % 1024] = samples(first, size).reshape(-1, 2)
+            writer.library.sample_ring_done_by_device(writer.ring, size)
+            first += size
+            self.assertEqual(reader.written, first)
+            for start in range(max(0, first + 100 - 1024), first - 127, 61):
+                np.testing.assert_array_equal(reader.read(start, 128), samples(start, 128))
+        writer.lost(10)  # less than what was reserved
+        np.testing.assert_array_equal(reader.read(first, 10), 0)
+        self.assertEqual(writer.library.sample_ring_reserve(writer.ring, 1025), -1)
+
+    def test_no_device_with_a_cache(self):
+        """A slow reader could make the cache forget what the writer has just put there"""
+        place, sync = np.zeros(4096, np.int16), ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64)(lambda *_: None)
+        memory = RingMemory(place.ctypes.data, place.nbytes, 1 << 32, ctypes.cast(sync, ctypes.c_void_p), None)
+        with SampleRing.create(self.file, memory, RATE, CENTER, 64) as ring:
+            self.assertEqual(ring.library.sample_ring_reserve(ring.ring, 1), -1)
+        with self.assertRaisesRegex(ValueError, "not in the cache"):
+            SampleRing.create(self.file, memory, RATE, CENTER, 64, size=4096)
+
+    def test_several_in_one_memory(self):
+        """Each has its part. A reader only has to know the whole memory"""
+        place = np.zeros(8192, np.uint32)
+        memory = RingMemory(place.ctypes.data, place.nbytes, 1 << 32, None, None)
+        writers = [SampleRing.create(f"{self.file}-{n}", memory, RATE / (n + 1), CENTER, 128, begin=0.5 * n, offset=8192 * n, size=8192)
+                   for n in range(4)]
+        for n, writer in enumerate(writers):
+            self.addCleanup(writer.close)
+            writer.write(samples(10000 * n, 3000))
+        for n in range(4):
+            reader = SampleRing.open(f"{self.file}-{n}", memory)
+            self.addCleanup(reader.close)
+            self.assertEqual((reader.rate, reader.begin, reader.capacity), (RATE / (n + 1), 0.5 * n, 1920))
+            self.assertEqual(reader.address(2500), (1 << 32) + 8192 * n + 4 * (2500 - 1920))
+            np.testing.assert_array_equal(reader.read(2500, 128), samples(10000 * n + 2500, 128))
+        part = RingMemory(place.ctypes.data, 8192 * 3 + 4096, 1 << 32, None, None)
+        for number, others in ((3, part), (0, RingMemory(place.ctypes.data, 8192, (1 << 32) + 256, None, None))):
+            with self.assertRaises(OSError) as problem:
+                SampleRing.open(f"{self.file}-{number}", others)
+            self.assertEqual(problem.exception.errno, errno.EPROTO)
+        for offset, size in ((128, 4096), (0, 32769), (32512, 512)):
+            with self.assertRaises(ValueError):
+                SampleRing.create(self.file, memory, RATE, CENTER, 16, offset=offset, size=size)
 
     def test_gaps(self):
         writer, reader = self.create(), self.open()

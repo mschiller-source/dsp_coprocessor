@@ -103,6 +103,7 @@ class Sender:
 
 class Sky:
     """A Source with the samples as complex numbers. The noise has a power of 1 in each Hz, so of `rate` in all"""
+    begin = 0.0
 
     def __init__(self, orbits: Orbits, start: datetime.datetime, place: np.ndarray, seconds: float, rate: float = RATE,
                  center: float = CENTER, signals: Iterable[Signal] = tuple(SIGNALS.values()), oscillator: float = 0.0, noise: bool = True,

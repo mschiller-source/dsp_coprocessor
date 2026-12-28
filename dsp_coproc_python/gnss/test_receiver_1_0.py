@@ -112,6 +112,13 @@ class Sky:
         return receiver
 
 
+def followed(**fields) -> mock.Mock:
+    """A Track that is only good for the times of its samples"""
+    track = mock.Mock(**fields, begin=0.0)
+    track.sample_at, track.second_of = partial(Track.sample_at, track), partial(Track.second_of, track)
+    return track
+
+
 def problems(receiver: Receiver) -> dict:
     return {key.prn: satellite.problem for key, satellite in receiver.satellites.items() if satellite.problem}
 
@@ -219,7 +226,7 @@ class Health(unittest.TestCase):
         entry = overhead("C24")
         receiver.orbits, receiver.sources[BEIDOU_B1I] = Orbits({"C24": [entry]}), None
         for signal, message in ((BEIDOU_B1C, Message()), (BEIDOU_B1I, Message((TimeMark(0, 1500, 1),), healthy=False))):
-            track = mock.Mock(signal=signal, prn=24, key=signal.key(24), secondary=0, rate=1e3, first=np.arange(8000))
+            track = followed(signal=signal, prn=24, key=signal.key(24), secondary=0, rate=1e3, first=np.arange(8000))
             with (mock.patch.object(receiver_1_0, "Search") as search,
                   mock.patch.object(receiver, "_time_from_secondary", self.set_time),
                   mock.patch.object(receiver, "_follow_all", partial(self.follow, receiver, track)),
@@ -471,7 +478,7 @@ class WhichOrbit(unittest.TestCase):
     @staticmethod
     def satellite(own=(), signal=GPS_L1CA, prn=5) -> Satellite:
         """Followed from second 0 to the end"""
-        track = mock.Mock(signal=signal, prn=prn, key=signal.key(prn), rate=1e3, first=np.arange(8000), satellite=signal.satellite(prn))
+        track = followed(signal=signal, prn=prn, key=signal.key(prn), rate=1e3, first=np.arange(8000), satellite=signal.satellite(prn))
         return Satellite(track, FOUND, Message(orbits=tuple(own)), (0.0, 1500.0))
 
     def chosen(self, own, file=(), seconds=8) -> Satellite:
@@ -581,7 +588,7 @@ class Times(unittest.TestCase):
         sent = 1500 - before + view.clock - entry.group_delay(BEIDOU_B1C)
         records = np.arange(100, 700) * 0.01  # seconds of the recording
         chip, inside = divmod((sent - 14) % 18, 0.01)
-        track = mock.Mock(signal=BEIDOU_B1C, prn=24, secondary=int(chip), rate=1e3, first=records * 1e3, good=slice(0, 600))
+        track = followed(signal=BEIDOU_B1C, prn=24, secondary=int(chip), rate=1e3, first=records * 1e3, good=slice(0, 600))
         track.chips.side_effect = lambda sample: (inside + sample / 1e3) * BEIDOU_B1C.chip_rate
         satellite = Satellite(track, FOUND)
         self.assertTrue(receiver._time_from_secondary(satellite))

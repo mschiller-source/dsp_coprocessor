@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
     int16_t *spare = NULL;
     int good = start_radio(&usrp, &settings);
     if (good) {
-        const sample_ring_config config = {usrp.rate, usrp.center, (uint32_t)repeat, bits};
+        const sample_ring_config config = {usrp.rate, usrp.center, (uint32_t)repeat, bits, 0};
         ring = sample_ring_create(ring_path, &memory.ring, &config);
         spare = malloc(usrp.most * SAMPLE_BYTES);
         if (!ring || !spare)

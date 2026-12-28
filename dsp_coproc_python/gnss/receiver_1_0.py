@@ -275,7 +275,7 @@ class Receiver:
         names = None if signals is None else [signal.name for signal in signals]
         sent = []
         for key, satellite in self.satellites.items():
-            sample = second * satellite.track.rate
+            sample = satellite.track.sample_at(second)
             if satellite.problem or satellite.sender in without or (names is not None and key.signal not in names):
                 continue
             if not satellite.track.follows(sample):
@@ -381,13 +381,13 @@ class Receiver:
         which one. False if there is no position or no orbit yet"""
         track, signal = satellite.track, satellite.track.signal
         length = len(signal.secondary_signs(track.prn)) * signal.period
-        second = (track.first[track.good.start] + track.first[track.good.stop - 1]) / 2 / track.rate
+        second = track.second_of((track.first[track.good.start] + track.first[track.good.stop - 1]) / 2)
         orbit = self._find_orbit(signal, track.prn, self._arrival(second)) if self.alone else None
         if orbit is None:
             return False
         expected = self._expected(orbit, signal, track.prn, second)
         behind = BEHIND_GPS.get(signal.system, 0)
-        inside = (track.secondary * signal.chips + track.chips(second * track.rate)) / signal.chip_rate
+        inside = (track.secondary * signal.chips + track.chips(track.sample_at(second))) / signal.chip_rate
         start = round((expected[0] - behind - inside) / length) * length + behind
         satellite.reference = (-track.secondary * signal.chips, start)
         satellite.source = "secondary code"
@@ -397,8 +397,8 @@ class Receiver:
         """Its own orbits, or those that another signal of the satellite or the file has. A long recording needs several of them"""
         track, signal, prn = satellite.track, satellite.track.signal, satellite.track.prn
         chips, time = satellite.reference
-        begin = time - chips / signal.chip_rate - track.first[0] / track.rate
-        times = [begin + second for second in self._all_seconds if track.follows(second * track.rate)] or [time]
+        begin = time - chips / signal.chip_rate - track.second_of(track.first[0])
+        times = [begin + second for second in self._all_seconds if track.follows(track.sample_at(second))] or [time]
         own = satellite.message.orbits
         # Of the two satellites on a channel of GLONASS it is the same one all the time
         known = own[0] if own else next((orbit for time in times if (orbit := self._find_orbit(signal, prn, time)) is not None), None)
@@ -477,7 +477,7 @@ def report(receiver: Receiver, place: Optional[np.ndarray] = None) -> str:
         residuals = [fix.residuals[key] for fix in receiver.fixes.values() if key in fix.residuals]
         state = f"no: {satellite.problem}" if satellite.problem else f"yes    {np.mean(residuals):10.1f}" if residuals else "no"
         if not satellite.problem and track.good.stop < len(track.first):
-            state += f"   only until second {track.first[track.good.stop] / track.rate:.0f} of {seconds:.0f}: lost, or samples are missing"
+            state += f"   only until second {track.second_of(track.first[track.good.stop]):.0f} of {seconds:.0f}: lost, or samples are missing"
         sources = {"signal" if receiver.has_sent(orbit) else "file" for orbit in satellite.used}
         orbit = "both" if len(sources) > 1 else "".join(sources) or "-"
         lines.append(f"{satellite.name:9}  {key.signal:13}  {track.cn0:9.1f}  {track.doppler[-1]:10.1f}  {satellite.source:14}  "

@@ -17,8 +17,8 @@
  *                  first += count;
  *              }
  *
- * A sample has 4 bytes: I and Q, 16 bits each, I first. Its number is its time: sample n was taken n / rate seconds after the first one. So
- * samples that got lost are there too, as zeros. sample_ring_gap() says which ones.
+ * A sample has 4 bytes: I and Q, 16 bits each, I first. Its number is its time: sample n was taken n / rate seconds after the first one, which
+ * has the time `begin`. So samples that got lost are there too, as zeros. sample_ring_gap() says which ones.
  *
  * The DMA begins at multiples of 16 bytes, so a piece for the FPGA begins at a multiple of 4 samples.
  *
@@ -51,6 +51,7 @@ typedef struct {
     double rate, center;     /* Hz */
     uint32_t repeat;         /* the longest piece that somebody reads, in samples */
     uint32_t bits;           /* that the radio has for I and for Q each. They are the upper ones of 16 */
+    double begin;            /* seconds: the time of sample 0. For rings that come from the same source, and begin later than it */
 } sample_ring_config;
 
 typedef struct {
@@ -63,7 +64,7 @@ typedef struct sample_ring sample_ring;
  * NULL if something does not work, with errno. EINVAL: the memory has no room for three times `repeat`, or something else makes no sense */
 sample_ring *sample_ring_create(const char *file, const sample_ring_memory *memory, const sample_ring_config *config);
 
-/* For a reader. memory: the same samples in this program. data can be NULL if only the FPGA reads them.
+/* For a reader. memory: the same samples in this program, or more memory that they are a part of. data can be NULL if only the FPGA reads them.
  * NULL with errno. EPROTO: this is no such file, or one of another version, or not for this memory */
 sample_ring *sample_ring_open(const char *file, const sample_ring_memory *memory);
 
@@ -76,6 +77,13 @@ void *sample_ring_room(sample_ring *ring, uint32_t wanted, uint32_t *count);
 void sample_ring_done(sample_ring *ring, uint32_t count);
 /* Writer: so many are missing here. Any number, also more than fit into the ring. It takes the time to write the zeros */
 void sample_ring_lost(sample_ring *ring, uint64_t count);
+/* Writer, if the FPGA writes the samples: up to count of the next ones may be written from now on. They go to sample_ring_address() of their
+ * numbers, and what does not fit in front of the end of the ring goes to its beginning. count is at most the capacity.
+ * -1 with EINVAL if the memory is in the cache, which has a sync_for_device: a reader that is too slow could then make the cache forget what
+ * the writer has just put there */
+int sample_ring_reserve(sample_ring *ring, uint64_t count);
+/* Writer: the FPGA has written these, the next ones. In the place of sample_ring_done(). Any number up to what was reserved */
+void sample_ring_done_by_device(sample_ring *ring, uint64_t count);
 /* Writer: there will be no more */
 void sample_ring_end(sample_ring *ring, sample_ring_state state);
 

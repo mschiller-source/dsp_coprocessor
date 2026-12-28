@@ -67,4 +67,13 @@
 		size = <0x4000000>;
 		sync-mode = <2>;
 	};
+
+	// Memory for what the FPGA makes of them, for all bands together: 0.5 s. It is never in the cache, as the FPGA writes it all the time.
+	dsp-coproc-bands {
+		compatible = "ikwzm,u-dma-buf";
+		device-name = "dsp-coproc-bands";
+		size = <0x4000000>;
+		sync-mode = <2>;
+		sync-always;
+	};
 };

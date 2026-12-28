@@ -38,6 +38,7 @@ SIGN_SIZE = (1, -1, 3, -3)  # what two bits mean: the lower one is the sign, the
 class Source(Protocol):
     rate: float    # Hz
     center: float  # Hz: the frequency that is at 0 in the samples
+    begin: float   # seconds: the time of sample 0. It differs between sources that come from the same wider stream
 
     def __len__(self) -> int:
         """Number of samples"""
@@ -81,12 +82,13 @@ def real_nibbles(low_first: bool) -> Format:
 
 
 class Samples:
-    """Complex samples from time 0 on, all of them in memory"""
+    """Complex samples, all of them in memory"""
 
-    def __init__(self, values: np.ndarray, rate: float, center: float = L1):
+    def __init__(self, values: np.ndarray, rate: float, center: float = L1, begin: float = 0.0):
         self.values = np.asarray(values, np.complex64)
         self.rate = rate      # Hz
         self.center = center  # Hz: the frequency that is at 0 in the samples
+        self.begin = begin    # seconds: the time of sample 0
 
     def __len__(self) -> int:
         return len(self.values)
@@ -149,6 +151,7 @@ class Recording:
     tune: the frequency to move to 0 before the filter, which then is the center of what comes out.
     skip: seconds at the beginning to leave out. seconds: how much to use after that.
     """
+    begin = 0.0
 
     def __init__(self, path: Path, form: Format, rate: float, decimation: int = 1, center: float = L1, tune: Optional[float] = None,
                  seconds: Optional[float] = None, skip: float = 0.0):

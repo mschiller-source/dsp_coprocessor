@@ -32,10 +32,10 @@ class Error(NamedTuple):
 
 
 class Comparison:
-    """sky: what was sent. receiver: what found it. late: seconds from the first sample of the sky to that of the receiver"""
+    """sky: what was sent. receiver: what found it. For both, time 0 is that of the first sample of the sky"""
 
-    def __init__(self, sky: Sky, receiver: Receiver, late: float = 0.0):
-        self.sky, self.receiver, self.late = sky, receiver, late
+    def __init__(self, sky: Sky, receiver: Receiver):
+        self.sky, self.receiver = sky, receiver
 
     def errors(self) -> dict:
         """Key -> Error, for all that were sent and found"""
@@ -46,14 +46,14 @@ class Comparison:
             if key not in senders or satellite.reference is None:
                 continue
             sender = senders[key]
-            seconds = [t for t in np.arange(SETTLED, int(self.receiver.seconds), 0.1) if track.follows(t * track.rate)]
-            true = [(t + self.late) / (1 + sky.oscillator) for t in seconds]
-            metres = [(satellite.sent(t * track.rate) - sky.time - (after - sender.late(after))) * SPEED_OF_LIGHT
+            seconds = [t for t in np.arange(SETTLED, int(self.receiver.seconds), 0.1) if track.follows(track.sample_at(t))]
+            true = [t / (1 + sky.oscillator) for t in seconds]
+            metres = [(satellite.sent(track.sample_at(t)) - sky.time - (after - sender.late(after))) * SPEED_OF_LIGHT
                       for t, after in zip(seconds, true)]
             # What the receiver sees as Doppler has the error of its own oscillator in it
             ways = np.array([sender.late(after) for after in true])
             turns = sender.carrier * (np.array(true) - ways) - sender.carrier * np.array(seconds)
-            begins = np.array(seconds) * track.rate
+            begins = track.sample_at(np.array(seconds))
             found = np.interp(begins, track.first, track.doppler)
             wrong = np.abs(found - np.gradient(turns, seconds))[1:-1].max() if len(seconds) > 2 else np.nan
             result[key] = Error(float(np.mean(metres)), float(np.std(metres)), float(wrong), track.cn0 - sender.strength)
@@ -63,7 +63,7 @@ class Comparison:
         """Signal.clock_name -> error of the time in nanoseconds: mean and scatter"""
         wrong = {}
         for second, fix in self.receiver.fixes.items():
-            true = self.sky.time + (second + self.late) / (1 + self.sky.oscillator)
+            true = self.sky.time + second / (1 + self.sky.oscillator)
             for name, time in fix.times.items():
                 wrong.setdefault(name, []).append((time - true) * 1e9)
         return {name: (float(np.mean(values)), float(np.std(values))) for name, values in wrong.items()}
@@ -86,7 +86,7 @@ def simulate(sky: Sky, orbits: Optional[Orbits] = None, processes: int = 1, trac
     front_end = FrontEnd(sky.rate, sky.center, bits=bits)
     receiver = Receiver(front_end.run(sky, processes), orbits, processes, tracker=tracker)
     receiver.run()
-    return Comparison(sky, receiver, front_end.first_time)
+    return Comparison(sky, receiver)
 
 
 def main():

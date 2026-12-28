@@ -23,6 +23,7 @@ from dsp_coproc_python.coco_flow_1_0 import calculated_flows, times_of_echoes, t
 from dsp_coproc_python.coco_full_blocks_1_0 import (every_block_waits, resets_at_any_time, routes_reset_when_they_hang,
                                                     software_resets_at_any_time)
 from dsp_coproc_python.coco_gps_1_0 import SATELLITES, absent_satellite, one_satellite, whole_recording
+from dsp_coproc_python.coco_front_end_1_0 import front_end_problems, ring_to_bands
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
@@ -577,4 +578,8 @@ for number, (prn, _) in enumerate(SATELLITES):
     parameterize_test(one_satellite, f"gps_prn_{prn}", coeff_set=number, milliseconds=5)
 parameterize_test(absent_satellite, "gps_not_there", milliseconds=5)
 parameterize_test(recording_followed, "gps_followed", milliseconds=20, seconds=0.002)
+parameterize_test(recording_followed, "gps_followed_in_a_ring", milliseconds=12, seconds=0.002, in_ring=True)
+parameterize_test(ring_to_bands, "live_front_end", packets=8)
+parameterize_test(ring_to_bands, "live_front_end_too_late", packets=40, late=True)
+parameterize_test(front_end_problems, "live_front_end_problems")
 parameterize_test(whole_recording, "gps_one_second", milliseconds=1000, others=50, limit_ms=100)

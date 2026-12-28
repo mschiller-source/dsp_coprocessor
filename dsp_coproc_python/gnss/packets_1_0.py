@@ -17,6 +17,7 @@ from typing import NamedTuple
 import numpy as np
 
 from dsp_coproc_python.gnss.correlator_1_0 import Settings
+from dsp_coproc_python.gnss.ring_samples_1_0 import RingSamples
 from dsp_coproc_python.gnss.samples_1_0 import Source
 from dsp_coproc_python.gnss.signals_1_0 import Signal
 from dsp_coproc_python.gnss.tracking_1_0 import CARRIER_BANDWIDTH, LONG, Channel, Forecast, Track
@@ -49,6 +50,10 @@ class Block:
             hop = tracker_hop(Tracker(tuple(follower.settings(len(samples) // 2) for follower in group), sum_shift))
             packets.append((group, self.run(data, hop)))
         self.sent.append(packets)
+
+    def send_from(self, followers: list, address: int, count: int, sum_shift: int) -> None:
+        """The same for samples that the hardware finds at this address"""
+        raise NotImplementedError
 
     def take(self, scale: float) -> None:
         """Gives the satellites what has come back of the oldest piece. scale: from a sum to that of the samples as they were"""
@@ -178,26 +183,37 @@ def follow_all(samples: Source, jobs: list, bandwidth: float = CARRIER_BANDWIDTH
     seconds: how long a packet is
     block: makes the Block, from the contents of the code memory
     loops: the class for those of one satellite. FastFollower of loops_1_0 has them in C
+    samples: if they are RingSamples, the block reads them where they are. They should have the level of those of the front end
     """
     codes, rate = Codes(), samples.rate
     followers = [loops(Channel(signal, prn, samples, found, bandwidth), codes.bases(signal, prn), samples.seconds > LONG)
                  for signal, prn, found in jobs]
     block = block(codes.memory)
-    power = np.mean(np.abs(samples.read(0, round(rate))) ** 2)
+    in_place = isinstance(samples, RingSamples)
+    power = 0 if in_place else np.mean(np.abs(samples.read(0, round(rate))) ** 2)
     level = LEVEL / math.sqrt(power) if power else 1.0
     shift = Tracker.shift_for(1.001 * rate * min(seconds, max((signal.period for signal, _, _ in jobs), default=seconds)))
-    scale, waiting = 2 ** shift / UNITY / level, 0
+    scale, waiting = 2 ** shift / UNITY / level, deque()
+
+    def take():
+        block.take(scale)
+        first = waiting.popleft()
+        if in_place:
+            samples.check(first)
+
     count = round(seconds * rate)
     for first in range(0, len(samples), count):
-        values = samples.read(first, count)
         active = [follower for follower in followers if not follower.hopeless]
         if not active:
             break
-        block.send(active, np.clip(np.rint(values.view(np.float32) * level), -(1 << 15), (1 << 15) - 1).astype("<i2"), shift)
-        waiting += 1
-        if waiting > late:
-            block.take(scale)
-            waiting -= 1
-    for _ in range(waiting):
-        block.take(scale)
+        if in_place:
+            block.send_from(active, samples.address(first, count), min(count, len(samples) - first), shift)
+        else:
+            values = samples.read(first, count)
+            block.send(active, np.clip(np.rint(values.view(np.float32) * level), -(1 << 15), (1 << 15) - 1).astype("<i2"), shift)
+        waiting.append(first)
+        if len(waiting) > late:
+            take()
+    while waiting:
+        take()
     return [follower.track() for follower in followers]

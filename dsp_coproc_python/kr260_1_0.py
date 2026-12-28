@@ -32,7 +32,8 @@ from dsp_coproc_python.fpga_version_1_0 import FpgaVersion
 from dsp_coproc_python.sgdma_1_0 import DmaError, Sgdma
 
 NAME = "dsp-coproc"  # of the UIO device, and of the application for dfx-mgr
-RINGS, DATA, SAMPLES = "dsp-coproc-rings", "dsp-coproc-data", "dsp-coproc-samples"  # devices of u-dma-buf. The last one is for sample_ring_1_0
+# Devices of u-dma-buf. The last two are for sample_ring_1_0
+RINGS, DATA, SAMPLES, BANDS = "dsp-coproc-rings", "dsp-coproc-data", "dsp-coproc-samples", "dsp-coproc-bands"
 REGISTER_BYTES = 0x10000
 CACHE_LINE = 64
 SYSTEM, DEVICES = Path("/sys/class"), Path("/dev")
@@ -40,7 +41,7 @@ FIRMWARE_NAME = Path("/sys/firmware/devicetree/base/fpga-region/firmware-name") 
 OVERLAYS = Path("/sys/kernel/config/device-tree/overlays")
 VERSION_FILE = Path(__file__).resolve().parent.parent / "version.mem"  # of the bitstream that is installed
 MEMORY_INFO = Path("/proc/meminfo")
-CONTIGUOUS_MB = 334  # 4, 256 and 64 for the devices of the overlay, and the bitstream, which stays there while it is loaded
+CONTIGUOUS_MB = 398  # 4, 256, 64 and 64 for the devices of the overlay, and the bitstream, which stays there while it is loaded
 COMMAND_LINE = Path("/proc/cmdline")
 UIO_PARAMETER = "uio_pdrv_genirq.of_id=generic-uio"  # which devices this driver takes: those that the overlay calls generic-uio
 SET_PARAMETERS = (f'Put LINUX_KERNEL_CMDLINE="cma=800M {UIO_PARAMETER}" into /etc/default/flash-kernel, '
@@ -304,7 +305,7 @@ def load_drivers() -> None:
 
 
 def missing_devices() -> list:
-    memory = [name for name in (RINGS, DATA, SAMPLES) if not (SYSTEM / "u-dma-buf" / name).exists()]
+    memory = [name for name in (RINGS, DATA, SAMPLES, BANDS) if not (SYSTEM / "u-dma-buf" / name).exists()]
     return memory if find_uio() else [f"{NAME} (the registers)", *memory]
 
 

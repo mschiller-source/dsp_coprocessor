@@ -364,9 +364,17 @@ class ToSoftware(Channel):
             raise ValueError(f"max_wait is 0 to {(1 << 32) / clock_hz:.0f} seconds")
         self.parts = []  # of a packet that has not arrived completely
 
-    def start(self) -> None:
-        """Gives all buffers to the hardware"""
+    def start(self, buffers: bool = True) -> None:
+        """Gives all buffers to the hardware
+
+        Without buffers it has none, and packets wait. That is only for the C code, which gives it memory with dsp_offer().
+        """
         self._check_stopped()
+        if not buffers:
+            self.ring.sync_for_device(0, self.descriptors * DESCRIPTOR_BYTES)
+            self.write(regs.ADDR_MAX_WAIT, 0)
+            self._start(tail=0)
+            return
         for index in range(self.descriptors):
             self._empty_buffer(index)
         self.parts = []

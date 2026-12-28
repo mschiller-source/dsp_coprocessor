@@ -57,6 +57,13 @@ class Track:
     turns: np.ndarray         # of the Doppler shift since the first record
     sums: np.ndarray          # [record, tap], turned so that the signal is real
     secondary: Optional[int]  # chip of the secondary code in the first record
+    begin: float = 0.0        # seconds: the time of sample 0
+
+    def sample_at(self, second: float) -> float:
+        return (second - self.begin) * self.rate
+
+    def second_of(self, sample: float) -> float:
+        return self.begin + sample / self.rate
 
     @property
     def key(self) -> Key:
@@ -155,7 +162,7 @@ class Forecast(NamedTuple):
 
 class Channel:
     def __init__(self, signal: Signal, prn: int, samples: Source, found: Found, bandwidth: float = CARRIER_BANDWIDTH):
-        self.signal, self.prn, self.rate = signal, prn, samples.rate
+        self.signal, self.prn, self.rate, self.begin = signal, prn, samples.rate, samples.begin
         self.carrier = signal.carrier_of(prn)
         self.offset = self.carrier - samples.center
         self.bandwidth = min(bandwidth, LARGEST_BANDWIDTH / signal.period)
@@ -299,7 +306,7 @@ class Channel:
             sums *= self.sign
             tracked = [n for n, tap in enumerate(self.signal.taps) if tap.code == self.signal.tracked]
             sums[:, tracked] *= self.signs[(np.arange(len(sums)) + self.secondary) % len(self.signs)][:, None]
-        return Track(self.signal, self.prn, self.rate, first, code_phase, doppler, turns, sums, self.secondary)
+        return Track(self.signal, self.prn, self.rate, first, code_phase, doppler, turns, sums, self.secondary, self.begin)
 
 
 def _steps(samples: Source, channel: Channel, late: int) -> Iterator[int]:

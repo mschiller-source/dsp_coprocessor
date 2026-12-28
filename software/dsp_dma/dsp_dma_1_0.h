@@ -23,7 +23,7 @@
 
 enum { DSP_NOT_YET = 0, DSP_DONE = 1, DSP_TOO_LARGE = -1, DSP_NO_PACKET = -2 };
 
-enum { DSP_ERROR = 1, DSP_SATURATED = 2 };  /* flags of a packet */
+enum { DSP_ERROR = 1, DSP_SATURATED = 2, DSP_START = 4, DSP_END = 8 };  /* flags of a packet */
 
 /* What differs between the board and a simulation. context goes to each function as it is */
 typedef struct {
@@ -45,14 +45,15 @@ typedef struct {
     void (*sync_for_cpu)(void *context, uint64_t offset, uint64_t size);
 } dsp_memory;
 
-/* A channel that sgdma_1_0.py has just started, with none of its buffers used yet. The rest is 0 then */
+/* A channel that sgdma_1_0.py has just started, with none of its buffers used yet, or none given to the hardware for dsp_offer().
+ * The rest is 0 then */
 typedef struct {
     uint32_t window;        /* of its registers */
     uint32_t descriptors;   /* in its ring */
     uint32_t buffer_bytes;  /* of the buffer that each of them has */
     dsp_memory ring, buffers;
     uint32_t next;          /* the next descriptor for software */
-    uint32_t released;      /* from software: those before this one are free again */
+    uint32_t released;      /* from software, and with dsp_offer(): those before this one are free again */
     uint32_t filled;        /* to software: bytes of a packet that has not arrived completely */
 } dsp_channel;
 
@@ -69,6 +70,17 @@ int dsp_sent(const dsp_hardware *hardware, dsp_channel *channel);
  * same data. DSP_TOO_LARGE if there is not enough room, and DSP_NO_PACKET if the first buffer is not the start of one. After these two the channel has
  * to be stopped */
 int dsp_receive(const dsp_hardware *hardware, dsp_channel *channel, void *data, uint32_t room, uint32_t *size, uint32_t *flags);
+
+/* To software, with memory of your own in the place of dsp_receive() and the buffers of the channel. So the results of the FPGA are where they
+ * are needed, and nobody copies them. The channel has to be started without buffers.
+ * A packet takes one after the other of these pieces of memory: each until it is full, or until the packet ends. The next packet begins in
+ * the next one. address and bytes: multiples of 256, after the sync_for_device of this memory. DSP_NOT_YET if there is no free descriptor.
+ * interrupt: whether it is an event when this one is done */
+int dsp_offer(const dsp_hardware *hardware, dsp_channel *channel, uint64_t address, uint32_t bytes, int interrupt);
+
+/* What is in the oldest piece of memory that was offered. Its sync_for_cpu is up to you. DSP_NOT_YET as long as the hardware has it.
+ * flags: also DSP_START and DSP_END, if the packet starts or ends there. The two others are only there with DSP_END */
+int dsp_filled(const dsp_hardware *hardware, dsp_channel *channel, uint32_t *bytes, uint32_t *flags);
 
 /* Forgets the events of the channel up to now */
 void dsp_clear(const dsp_hardware *hardware, const dsp_channel *channel);

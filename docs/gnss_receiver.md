@@ -150,7 +150,8 @@ flowchart LR
 - **The signals are made from the orbits of a day,** with the data that goes with them, so the receiver finds the time and the orbits in it. With
   `--orbits signal` it gets nothing else, which needs `--seconds 40`.
 - **The front end is that of the FPGA, bit for bit:** the models of `pkt_nco`, `pkt_complex_mult` and `pkt_fir`. The filters keep 90 % of each
-  output rate. Their lengths differ, so each band starts at another sample of the wide stream, and sample n of all of them is of the same time.
+  output rate. Their lengths differ, so each band starts at another sample of the wide stream. Sample n of all of them is of the same time, up to
+  2 samples of the wide stream, and the receiver knows the rest.
 - **`--start` is in GPS time.** Best is second 17 or 47 of a minute: a second later a frame of GLONASS begins, and its strings 1, 4 and 5 are
   needed for the time.
 - **`--oscillator`** is by how much the oscillator of the receiver is wrong.
@@ -296,12 +297,12 @@ both the bit-exact models:
 
 | | Satellites: sent | Used | Error of the mean position | Largest error of one second | Dilution | Error of the clock |
 | --- | --- | --- | --- | --- | --- | --- |
-| GPS | 9 | 9 | 0.6 m | 1.5 m | 1.7 | -0.5 ns |
-| Galileo | 8 | 8 | 0.5 m | 0.9 m | 2.1 | -0.2 ns |
-| BeiDou B1C | 7 | 7 | 0.3 m | 0.7 m | 2.1 | 0.1 ns |
-| BeiDou B1I | 11 | 11 | 0.2 m | 0.4 m | 1.6 | 0.0 ns |
-| GLONASS | 6 | 6 | 0.9 m | 4.4 m | 3.7 | 1.5 ns |
-| All | 41 | 41 | 0.2 m | 0.5 m | 0.8 | |
+| GPS | 9 | 9 | 0.6 m | 1.5 m | 1.7 | -0.4 ns |
+| Galileo | 8 | 8 | 0.5 m | 0.9 m | 2.1 | -0.1 ns |
+| BeiDou B1C | 7 | 7 | 0.3 m | 0.8 m | 2.1 | 0.2 ns |
+| BeiDou B1I | 11 | 11 | 0.2 m | 0.4 m | 1.6 | 0.1 ns |
+| GLONASS | 6 | 6 | 1.7 m | 5.9 m | 3.7 | 1.7 ns |
+| All | 41 | 41 | 0.2 m | 0.4 m | 0.8 | |
 
 The same place for 40 seconds, without a file, so all orbits, clocks and the numbers for the ionosphere come from the signals, and with an oscillator that
 is wrong by 2e-7. Here with the sums in floating point:
@@ -317,8 +318,8 @@ is wrong by 2e-7. Here with the sums in floating point:
 B1C was not looked for in this run, because the receiver did not have the orbits yet when its turn came. Now it comes last. With GPS, B1I and B1C
 alone all 7 satellites of B1C are used, 0.1 m off, with the orbits that B1I has sent.
 
-- **Each distance is right to better than 1 m,** but for one satellite of GLONASS with 1.5 m. Its chips are twice as long as those of GPS.
-- **The three bands fit together in time:** the clocks of all systems agree to 2 ns, although their filters are 2 to 6 microseconds long.
+- **Each distance is right to better than 1 m,** but for two satellites of GLONASS with 1.1 and 1.6 m. Its chips are twice as long as those of GPS.
+- **The three bands fit together in time:** the clocks of all systems agree to about 2 ns, although their filters are 2 to 6 microseconds long.
 - **Where power gets lost is known to 0.1 dB:**
 
 | | GPS | Galileo | BeiDou B1C | BeiDou B1I |

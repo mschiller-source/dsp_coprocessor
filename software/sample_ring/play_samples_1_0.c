@@ -128,7 +128,7 @@ int main(int argc, char **argv) {
     sample_memory memory;
     if (sample_memory_open(&memory, memory_path, (size_t)bytes, cached) < 0)
         fail("cannot use the memory", memory_path);
-    const sample_ring_config config = {rate, center, (uint32_t)repeat, narrow ? 8 : 16};
+    const sample_ring_config config = {rate, center, (uint32_t)repeat, narrow ? 8 : 16, 0};
     sample_ring *ring = sample_ring_create(ring_path, &memory.ring, &config);
     if (!ring)
         fail("cannot make the ring", ring_path);

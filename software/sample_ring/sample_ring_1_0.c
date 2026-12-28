@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 #define MAGIC 0x31676E6952706D53ull /* "SmpRing1" */
-enum { VERSION = 1, LINE = 64, STEP = LINE / SAMPLE_BYTES };
+enum { VERSION = 2, LINE = 64, STEP = 256 / SAMPLE_BYTES }; /* 256: of the DMA when it writes, which is also a whole number of lines */
 
 /* One more than there can be asked for, because the writer may be writing over the oldest one */
 enum { ENTRIES = SAMPLE_RING_GAPS + 1 };
@@ -33,7 +33,7 @@ typedef struct {
 typedef struct {
     uint64_t magic;
     uint32_t version, repeat, bits, unused;
-    double rate, center;
+    double rate, center, begin;
     uint64_t capacity, address;
     _Atomic uint32_t state;
     /* On lines of their own, as they change all the time */
@@ -92,7 +92,7 @@ sample_ring *sample_ring_create(const char *file, const sample_ring_memory *memo
     char name[4096];
     const int length = snprintf(name, sizeof name, "%s.%ld", file, (long)getpid());
     if (!memory->data || memory->address % LINE || !config->repeat || capacity / 2 < config->repeat || !(config->rate > 0) || !isfinite(config->rate) ||
-        !isfinite(config->center) || config->bits < 1 || config->bits > 16 || length < 0 || length >= (int)sizeof name) {
+        !isfinite(config->center) || !isfinite(config->begin) || config->bits < 1 || config->bits > 16 || length < 0 || length >= (int)sizeof name) {
         errno = EINVAL;
         return NULL;
     }
@@ -113,6 +113,7 @@ sample_ring *sample_ring_create(const char *file, const sample_ring_memory *memo
     shared->bits = config->bits;
     shared->rate = config->rate;
     shared->center = config->center;
+    shared->begin = config->begin;
     shared->capacity = capacity;
     shared->address = memory->address;
     shared->magic = MAGIC;
@@ -132,11 +133,12 @@ sample_ring *sample_ring_open(const char *file, const sample_ring_memory *memory
     if (!shared)
         return NULL;
     sample_ring *ring = NULL;
-    if (shared->magic != MAGIC || shared->version != VERSION || shared->address != memory->address ||
-        (shared->capacity + shared->repeat) * SAMPLE_BYTES > memory->bytes)
+    const uint64_t offset = shared->address - memory->address, bytes = (shared->capacity + shared->repeat) * SAMPLE_BYTES;
+    if (shared->magic != MAGIC || shared->version != VERSION || shared->address < memory->address || offset > memory->bytes ||
+        bytes > memory->bytes - offset)
         errno = EPROTO;
     else if ((ring = malloc(sizeof *ring)))
-        *ring = (sample_ring){shared, *memory, 0, 0};
+        *ring = (sample_ring){shared, {memory->data ? (uint8_t *)memory->data + offset : NULL, bytes, shared->address, NULL, NULL}, 0, 0};
     if (!ring) {
         const int problem = errno;
         munmap(shared, sizeof *shared);
@@ -161,7 +163,8 @@ static void begin(sample_ring *ring, uint64_t end) {
     barrier();
 }
 
-/* Repeats what has been written at the beginning of the ring behind its end, and makes sure that the FPGA sees all of it */
+/* Repeats what has been written at the beginning of the ring behind its end, and makes sure that everybody sees all of it.
+ * first and count: up to the end of the ring */
 static void complete(sample_ring *ring, uint64_t first, uint64_t count) {
     const sample_ring_memory *memory = &ring->memory;
     const uint64_t capacity = ring->shared->capacity, start = first % capacity, repeat = ring->shared->repeat;
@@ -189,6 +192,26 @@ void sample_ring_done(sample_ring *ring, uint32_t count) {
     if (!count)
         return;
     complete(ring, ring->written, count);
+    ring->written += count;
+    atomic_store_explicit(&ring->shared->written, ring->written, memory_order_release);
+}
+
+int sample_ring_reserve(sample_ring *ring, uint64_t count) {
+    if (ring->memory.sync_for_device || count > ring->shared->capacity) {
+        errno = EINVAL;
+        return -1;
+    }
+    begin(ring, ring->written + count);
+    return 0;
+}
+
+void sample_ring_done_by_device(sample_ring *ring, uint64_t count) {
+    const uint64_t left = ring->shared->capacity - ring->written % ring->shared->capacity, first = smaller(count, left);
+    if (!count)
+        return;
+    complete(ring, ring->written, first);
+    if (count > first)
+        complete(ring, ring->written + first, count - first);
     ring->written += count;
     atomic_store_explicit(&ring->shared->written, ring->written, memory_order_release);
 }
@@ -224,7 +247,7 @@ void sample_ring_end(sample_ring *ring, sample_ring_state state) {
 
 sample_ring_config sample_ring_settings(const sample_ring *ring) {
     const control *shared = ring->shared;
-    return (sample_ring_config){shared->rate, shared->center, shared->repeat, shared->bits};
+    return (sample_ring_config){shared->rate, shared->center, shared->repeat, shared->bits, shared->begin};
 }
 
 uint64_t sample_ring_capacity(const sample_ring *ring) {

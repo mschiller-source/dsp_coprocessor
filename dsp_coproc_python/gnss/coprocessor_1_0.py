@@ -110,22 +110,35 @@ class FastCoprocessor(_Hardware):
 
     def send(self, followers: list, samples: np.ndarray, sum_shift: int) -> None:
         count = len(samples) // 2
-        if count > self.most_samples or len(followers) > self.most_satellites:
-            raise ValueError(f"there is room for {self.most_samples} samples and {self.most_satellites} satellites")
-        if len(self.sent) == self.pieces:
-            raise RuntimeError(f"{self.pieces} pieces wait for take(), and there is no memory for another one")
-        if self.packets is None:
-            self._begin(sum_shift)
-        if sum_shift != self.sum_shift:
-            raise ValueError("sum_shift has to stay the same")
+        if count > self.most_samples:
+            raise ValueError(f"there is room for {self.most_samples} samples")
+        self._check_room(followers)
         offset = self.number % self.pieces * self.piece_bytes
         self.samples.sync_for_cpu(offset, self.piece_bytes)
         self.samples.write(offset, samples.tobytes())
         self.samples.sync_for_device(offset, 4 * count)
+        self.send_from(followers, self.samples.address + offset, count, sum_shift)
+
+    def send_from(self, followers: list, address: int, count: int, sum_shift: int) -> None:
+        """As send(), for samples that are in memory for the DMA already, such as in a ring. They have to stay there until take()
+
+        address: a multiple of 16
+        """
+        self._check_room(followers)
+        if self.packets is None:
+            self._begin(sum_shift)
+        if sum_shift != self.sum_shift:
+            raise ValueError("sum_shift has to stay the same")
         satellites = (ctypes.c_void_p * len(followers))(*(follower.satellite for follower in followers))
-        self._check(self.library.gnss_packets_send(self.packets, satellites, len(followers), self.samples.address + offset, count, self.timeout))
+        self._check(self.library.gnss_packets_send(self.packets, satellites, len(followers), address, count, self.timeout))
         self.number += 1
         self.sent.append(followers)
+
+    def _check_room(self, followers: list) -> None:
+        if len(followers) > self.most_satellites:
+            raise ValueError(f"there is room for {self.most_satellites} satellites")
+        if len(self.sent) == self.pieces:
+            raise RuntimeError(f"{self.pieces} pieces wait for take(), and there is no memory for another one")
 
     def take(self, scale: float) -> None:
         followers = self.sent.popleft()

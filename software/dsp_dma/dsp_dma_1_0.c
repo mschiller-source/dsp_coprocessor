@@ -125,6 +125,33 @@ int dsp_receive(const dsp_hardware *hardware, dsp_channel *channel, void *data, 
     }
 }
 
+int dsp_offer(const dsp_hardware *hardware, dsp_channel *channel, uint64_t address, uint32_t bytes, int interrupt) {
+    if (!bytes || bytes % 256 || address % 256)
+        return DSP_TOO_LARGE;
+    if (!free_descriptors(channel))
+        return DSP_NOT_YET;
+    write_descriptor(channel, channel->next, address, bytes | (interrupt ? INTERRUPT : 0));
+    channel->next = after(channel, channel->next);
+    set(hardware, channel, TAIL, channel->next);
+    return DSP_DONE;
+}
+
+int dsp_filled(const dsp_hardware *hardware, dsp_channel *channel, uint32_t *bytes, uint32_t *flags) {
+    (void)hardware;
+    uint64_t status = 0;
+    if (channel->released == channel->next)
+        return DSP_NOT_YET;
+    channel->ring.read(channel->ring.context, (uint64_t)channel->released * DESCRIPTOR_BYTES + STATUS_OFFSET, &status, sizeof status);
+    if (!(status & DONE))
+        return DSP_NOT_YET;
+    *bytes = (uint32_t)status;
+    *flags = (status & START ? DSP_START : 0u) | (status & END ? DSP_END : 0u);
+    if (status & END)
+        *flags |= (status & ERROR ? DSP_ERROR : 0u) | (status & SATURATED ? DSP_SATURATED : 0u);
+    channel->released = after(channel, channel->released);
+    return DSP_DONE;
+}
+
 void dsp_clear(const dsp_hardware *hardware, const dsp_channel *channel) {
     set(hardware, channel, IRQ_PENDING, EVENT_DONE);
 }

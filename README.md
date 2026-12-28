@@ -57,7 +57,7 @@ dsp_coproc_python/ Python package: testbench configurations (tb_*.py), cocotb te
                    fixed point models, register map constants, code that can be run in either simulation or for hardware testing.
                    gnss/: the GNSS receiver
 test_data/         recordings that tests use, with their sources and licences, in Git LFS
-software/          C code for the processor: the DMA, the loops of the GNSS receiver, and live samples from a recording or a radio
+software/          C code for the processor: the DMA, the loops of the GNSS receiver, and live samples from a recording or a radio to the front end
 board/             what a board needs apart from the bitstream: device tree overlay, install script
 scripts/           helper scripts: virtual environment, checks used by CI, Vivado builds
 vivado/            Vivado build scripts and constraints

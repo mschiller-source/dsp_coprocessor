@@ -14,7 +14,7 @@ samples. software/sample_ring/sample_ring_1_0.h describes all of it.
 import ctypes
 import functools
 import os
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Union
 
 import numpy as np
 
@@ -28,7 +28,7 @@ _U32, _U64, _POINTER = ctypes.c_uint32, ctypes.c_uint64, ctypes.c_void_p
 
 class Config(ctypes.Structure):
     """sample_ring_config"""
-    _fields_ = [("rate", ctypes.c_double), ("center", ctypes.c_double), ("repeat", _U32), ("bits", _U32)]
+    _fields_ = [("rate", ctypes.c_double), ("center", ctypes.c_double), ("repeat", _U32), ("bits", _U32), ("begin", ctypes.c_double)]
 
 
 class Gap(NamedTuple):
@@ -40,7 +40,8 @@ class _Gap(ctypes.Structure):
     _fields_ = [("first", _U64), ("count", _U64)]
 
 
-class _RingMemory(ctypes.Structure):
+class RingMemory(ctypes.Structure):
+    """sample_ring_memory"""
     _fields_ = [("data", _POINTER), ("bytes", _U64), ("address", _U64), ("sync_for_device", _POINTER), ("context", _POINTER)]
 
 
@@ -49,7 +50,7 @@ class _BoardMemory(ctypes.Structure):
 
 
 class _Memory(ctypes.Structure):
-    _fields_ = [("ring", _RingMemory), ("board", _BoardMemory)]
+    _fields_ = [("ring", RingMemory), ("board", _BoardMemory)]
 
 
 class SamplesOverwritten(Exception):
@@ -68,6 +69,8 @@ def _library() -> ctypes.CDLL:
             ("sample_ring_room", _POINTER, (_POINTER, _U32, _POINTER)),
             ("sample_ring_done", None, (_POINTER, _U32)),
             ("sample_ring_lost", None, (_POINTER, _U64)),
+            ("sample_ring_reserve", ctypes.c_int, (_POINTER, _U64)),
+            ("sample_ring_done_by_device", None, (_POINTER, _U64)),
             ("sample_ring_end", None, (_POINTER, ctypes.c_int)),
             ("sample_ring_settings", Config, (_POINTER,)),
             ("sample_ring_capacity", _U64, (_POINTER,)),
@@ -90,30 +93,41 @@ def _failed(what: str) -> OSError:
 
 
 class SampleRing:
-    def __init__(self, file: str, memory: str, config: Optional[Config], size: int, cached: bool):
-        self.library, self.ring, self.memory = _library(), None, _Memory()
-        if self.library.sample_memory_open(ctypes.byref(self.memory), os.fsencode(memory), size, cached) < 0:
-            raise _failed(f"the memory {memory}")
+    def __init__(self, file: str, memory: Union[str, RingMemory], config: Optional[Config], offset: int, size: int, cached: bool):
+        self.library, self.ring, self.memory = _library(), None, None
+        if not isinstance(memory, RingMemory):
+            self.memory = _Memory()
+            if self.library.sample_memory_open(ctypes.byref(self.memory), os.fsencode(memory), offset + size, cached) < 0:
+                raise _failed(f"the memory {memory}")
+            memory = self.memory.ring
+        if offset or size:
+            if offset % 256 or offset + size > memory.bytes or memory.sync_for_device:
+                self._close_memory()
+                raise ValueError("a part of the memory begins at a multiple of 256 bytes, and the memory is not in the cache")
+            memory = RingMemory(memory.data + offset, size or memory.bytes - offset, memory.address + offset, None, None)
         if config is None:
-            self.ring = self.library.sample_ring_open(os.fsencode(file), ctypes.byref(self.memory))
+            self.ring = self.library.sample_ring_open(os.fsencode(file), ctypes.byref(memory))
         else:
-            self.ring = self.library.sample_ring_create(os.fsencode(file), ctypes.byref(self.memory), ctypes.byref(config))
+            self.ring = self.library.sample_ring_create(os.fsencode(file), ctypes.byref(memory), ctypes.byref(config))
         if not self.ring:
             problem = _failed(f"the ring {file}")
-            self.library.sample_memory_close(ctypes.byref(self.memory))
+            self._close_memory()
             raise problem
         settings = self.library.sample_ring_settings(self.ring)
-        self.rate, self.center, self.repeat, self.bits = settings.rate, settings.center, settings.repeat, settings.bits
+        self.rate, self.center, self.repeat, self.bits, self.begin = (getattr(settings, name) for name, _ in Config._fields_)
         self.capacity = self.library.sample_ring_capacity(self.ring)
 
     @classmethod
-    def create(cls, file: str, memory: str, rate: float, center: float, repeat: int, bits: int = 16, size: int = 0, cached: bool = True):
-        """size: of the memory in bytes, if it is a file and not a device"""
-        return cls(file, memory, Config(rate, center, repeat, bits), size, cached)
+    def create(cls, file: str, memory: Union[str, RingMemory], rate: float, center: float, repeat: int, bits: int = 16, size: int = 0,
+               cached: bool = True, begin: float = 0.0, offset: int = 0):
+        """memory: a device, a file, or what is in this program already
+        begin: seconds, the time of sample 0
+        size: bytes. It has to be there for a file. For a part of a device it can be, with the offset of this part"""
+        return cls(file, memory, Config(rate, center, repeat, bits, begin), offset, size, cached)
 
     @classmethod
-    def open(cls, file: str, memory: str, cached: bool = True):
-        return cls(file, memory, None, 0, cached)
+    def open(cls, file: str, memory: Union[str, RingMemory], cached: bool = True):
+        return cls(file, memory, None, 0, 0, cached)
 
     def __enter__(self) -> "SampleRing":
         return self
@@ -124,8 +138,12 @@ class SampleRing:
     def close(self) -> None:
         if self.ring:
             self.library.sample_ring_close(self.ring)
-            self.library.sample_memory_close(ctypes.byref(self.memory))
+            self._close_memory()
             self.ring = None
+
+    def _close_memory(self) -> None:
+        if self.memory is not None:
+            self.library.sample_memory_close(ctypes.byref(self.memory))
 
     def write(self, samples: np.ndarray) -> None:
         """samples: int16, I and Q in turns"""

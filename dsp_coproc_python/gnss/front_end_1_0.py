@@ -10,8 +10,8 @@ come from the models that the blocks are tested against. The samples go in as 16
 
 The bands come from the rate: see bands_for(). `bits` is for a radio that sends fewer than 16.
 
-The filters of the bands have different lengths. So that sample n of all bands belongs to the same time, a band with a longer filter
-starts earlier in the stream: see Band and FrontEnd.first_time.
+The filters of the bands have different lengths. So that sample n of all bands belongs to nearly the same time, a band with a longer filter
+starts earlier in the stream. What is left are up to 2 samples of the wide stream, because the DMA begins at a multiple of 4. Samples.begin says it.
 """
 import math
 import multiprocessing
@@ -24,7 +24,7 @@ from dsp_coproc_python.down_converter_1_0 import DownConverter
 from dsp_coproc_python.gnss.samples_1_0 import Samples, Source
 from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, BEIDOU_B1I, GALILEO_E1, GLONASS_L1OF, GPS_L1CA, L1
 from dsp_coproc_python.model_1_0 import Stream
-from dsp_coproc_python.packet_1_0 import Gain
+from dsp_coproc_python.packet_1_0 import Gain, MemoryFormat
 
 
 class Band(NamedTuple):
@@ -47,6 +47,8 @@ LEVEL = 1000    # of the samples of 16 bits: their usual size, for I and for Q
 PACKET = 3 << 13  # samples of the wide stream that are new in each packet, or a few less
 PACKETS = 64    # that one process does in one go
 MEASURED = 1 << 16  # samples from which the level is known
+# The DMA reads from a multiple of 16 bytes on, and writes whole blocks of 256. A sample has 4
+START, RESULTS = 4, 64
 
 
 def bands_for(rate: float, center: float) -> tuple:
@@ -59,26 +61,24 @@ def bands_for(rate: float, center: float) -> tuple:
 
 
 class FrontEnd:
-    def __init__(self, rate: float, center: float, bands: Optional[tuple] = None, bits: int = 16):
-        """bits: what the radio sends for I and for Q each. They are the upper ones of 16, and the rest is 0"""
-        self.rate, self.bands, self.step = rate, bands or bands_for(rate, center), 1 << 16 - bits
-        # A multiple of 4 samples also keeps the packets at whole words of the DMA
-        whole = math.lcm(4, *(band.decimation for band in self.bands))
-        self.new, bands = PACKET // whole * whole, self.bands
-        self.converters = [DownConverter(band.center - center, rate, band.decimation, gain_i=Gain(out_shift=-band.gain)) for band in bands]
+    def __init__(self, rate: float, center: float, bands: Optional[tuple] = None, bits: int = 16, packet: int = PACKET, num_dsps: int = 32):
+        """bits: what the radio sends for I and for Q each. They are the upper ones of 16, and the rest is 0
+        packet: new samples in each one, or a few less. num_dsps: of the FIR in the FPGA"""
+        self.rate, self.center, self.bands, self.step = rate, center, bands or bands_for(rate, center), 1 << 16 - bits
+        # Of each band so many results that the DMA can put those of one packet right behind those of the one before
+        whole = RESULTS * math.lcm(*(band.decimation for band in self.bands))
+        self.new, bands = packet // whole * whole, self.bands
+        if not self.new:
+            raise ValueError(f"a packet needs at least {whole} new samples")
+        self.converters = [DownConverter(band.center - center, rate, band.decimation, num_dsps=num_dsps, gain_i=Gain(out_shift=-band.gain)) for band in bands]
         # The first result of a packet belongs to the middle of its filter, (taps + 1) * decimation / 2 - 1/2 samples after the first one
         middles = [converter.taps // 2 + converter.decimation for converter in self.converters]
-        self.starts = [max(middles) - middle for middle in middles]
+        self.starts = [round((max(middles) - middle) / START) * START for middle in middles]
         self.longest = max(start + converter.overlap for start, converter in zip(self.starts, self.converters))
-        self.middle = max(middles)
-
-    @property
-    def first_time(self) -> float:
-        """Seconds from the first sample of the wide stream to that of all bands"""
-        return (self.middle - 0.5) / self.rate
+        self.times = [(start + middle - 0.5) / rate for start, middle in zip(self.starts, middles)]  # seconds of the first result of each band
 
     def packet(self, samples: np.ndarray, start: int) -> list:
-        """Of a part of the wide stream that begins at sample `start` what comes out for each band. samples: whole numbers of 16 bits"""
+        """Of a part of the wide stream that begins at sample `start` what comes out for each band. samples and results: whole numbers of 16 bits"""
         words = [np.rint(part).astype(np.int64) for part in (samples.real, samples.imag)]
         if any(np.abs(part).max() > 32767 for part in words):
             raise ValueError("the samples need more than 16 bits")
@@ -86,9 +86,11 @@ class FrontEnd:
         for first, converter in zip(self.starts, self.converters):
             end = first + converter.overlap + (len(samples) - self.longest) // converter.decimation * converter.decimation
             result = converter.model(Stream(*(part[first:end] << 16 for part in words)), start + first)
-            if result.saturated:
+            memory, saturated = result.to_memory(MemoryFormat.SC16)
+            if saturated:
                 raise ValueError("the samples are too large for a filter")
-            results.append((result.i.astype(np.float32) + 1j * result.q.astype(np.float32)).astype(np.complex64) / 65536)
+            parts = np.frombuffer(memory, np.int16)[:2 * len(result.i)].astype(np.float32)
+            results.append(parts.view(np.complex64))
         return results
 
     def _packets(self, job: tuple) -> list:
@@ -113,8 +115,8 @@ class FrontEnd:
                 results = list(pool.map(self._packets, jobs))
         _shared.clear()
         sources = {}
-        for band, parts in zip(self.bands, zip(*results)):
-            samples = Samples(np.concatenate(parts), self.rate / band.decimation, band.center)
+        for band, start, parts in zip(self.bands, self.times, zip(*results)):
+            samples = Samples(np.concatenate(parts), self.rate / band.decimation, band.center, start)
             sources.update(dict.fromkeys(band.signals, samples))
         return sources
 

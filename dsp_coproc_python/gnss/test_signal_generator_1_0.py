@@ -195,9 +195,22 @@ class Front(unittest.TestCase):
                     samples = sources[band.signals[0]]
                     self.assertEqual((samples.rate, samples.center), (rate / band.decimation, band.center))
                     self.assertTrue((samples.rate / 1000).is_integer())
-                    times = front_end.first_time + np.arange(len(samples)) / samples.rate
+                    times = samples.begin + np.arange(len(samples)) / samples.rate
                     rest = samples.values * np.exp(-2j * np.pi * offset * times)
                     np.testing.assert_allclose(rest / abs(rest[0]), 1, atol=2e-3)
+
+    def test_for_the_dma(self):
+        """Each packet begins where the DMA can read, and its results end where those of the next packet can begin"""
+        for rate in (RATE, 56e6):
+            front_end = FrontEnd(rate, CENTER)
+            sources = front_end.run(Samples(np.ones(2 * front_end.new + front_end.longest), rate, CENTER))
+            starts = [sources[band.signals[0]].begin for band in front_end.bands]
+            with self.subTest(rate=rate):
+                self.assertEqual([start % 4 for start in (front_end.new, *front_end.starts)], [0, 0, 0, 0])
+                self.assertEqual([front_end.new // band.decimation % 64 for band in front_end.bands], [0, 0, 0])
+                self.assertEqual([len(sources[band.signals[0]]) for band in front_end.bands],
+                                 [2 * front_end.new // band.decimation for band in front_end.bands])
+                self.assertLessEqual(max(starts) - min(starts), 4 / rate)
 
     def test_rates(self):
         self.assertEqual(FrontEnd(RATE, CENTER).bands, BANDS)
@@ -250,7 +263,9 @@ class Whole(unittest.TestCase):
         options = {"seconds": 12.0, "oscillator": 2e-7}
         sources = {signal: Sky(orbits, START, PLACE, rate=rate, center=center, signals=(signal,), **options)
                    for signal, rate, center in bands}
-        receiver = Receiver({signal: Samples(sky.read(0, len(sky)), sky.rate, sky.center) for signal, sky in sources.items()}, orbits, 4)
+        # They do not begin at the same time, as those of the front end, but by much more: 3 samples of GLONASS are 220 m
+        receiver = Receiver({signal: Samples(sky.read(late, len(sky)), sky.rate, sky.center, late / sky.rate)
+                             for (signal, sky), late in zip(sources.items(), (0, 1000, 3))}, orbits, 4)
         receiver.run()
         everything = Sky(orbits, START, PLACE, signals=tuple(sources), **options)
         comparison = Comparison(everything, receiver)
