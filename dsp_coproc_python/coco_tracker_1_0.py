@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """dsp_coproc with the correlators for navigation satellites at the end of a route. The tests are in cocotb_dsp_coproc_1_0."""
 import tempfile
+from contextlib import suppress
 
 import numpy as np
 from cocotb.task import bridge
@@ -11,7 +12,7 @@ from dsp_coproc_python.blocks_1_0 import FirFilter, Nco, complex_mult_hop, fir_h
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench, check, refused
 from dsp_coproc_python.coco_front_end_1_0 import ring_memory
 from dsp_coproc_python.coco_gps_1_0 import RECORDING, SAMPLE_RATE, SATELLITES
-from dsp_coproc_python.gnss.coprocessor_1_0 import FastCoprocessor
+from dsp_coproc_python.gnss.coprocessor_1_0 import NOBODY, Coprocessor, FastCoprocessor
 from dsp_coproc_python.gnss.loops_1_0 import FastFollower
 from dsp_coproc_python.gnss.packets_1_0 import LEVEL, Model, follow_all
 from dsp_coproc_python.gnss.ring_samples_1_0 import RingSamples
@@ -152,6 +153,31 @@ class RingModel(Model):
 
     def send_from(self, followers, address, count, sum_shift):
         self.send(followers, np.frombuffer(self.memory.read(address, 4 * count), "<i2"), sum_shift)
+
+
+async def tracker_starts_again(dut, times):
+    """After a run that has ended with packets on their way, at different moments. The next one must not take what comes back of them for
+    its own answers"""
+    bench = await Bench(dut).start(latency=92)
+    rng = np.random.default_rng(bench.rng.getrandbits(32))
+    codes, hop = rng.integers(0, 1 << 63, 64, dtype=np.uint64), tracker_hop(Tracker((NOBODY,), 4))
+
+    def run():
+        kinds = Coprocessor(bench.dma).load(codes), FastCoprocessor(bench.dma, most_samples=1000)
+        for number in range(times):
+            with suppress(ZeroDivisionError):
+                with kinds[number % 2] as coprocessor:
+                    for count in (200, 1000, 16):
+                        coprocessor.from_software.send(coprocessor.header(hop), bytes(4 * count))
+                    for _ in range(int(rng.integers(0, 30))):  # each one takes a little time
+                        coprocessor.from_software.check_running()
+                    raise ZeroDivisionError
+            data = rng.integers(-3000, 3000, 2 * 400).astype("<i2").tobytes()
+            with kinds[0] as coprocessor:
+                assert coprocessor.run(data, hop) == Model(codes).run(data, hop), f"start {number}"
+            dut._log.info(f"start {number} was right")
+
+    await bridge(run)()
 
 
 async def recording_followed(dut, milliseconds, seconds, in_ring=False):

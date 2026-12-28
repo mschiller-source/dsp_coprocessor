@@ -11,6 +11,7 @@ time. Coprocessor does the same in Python, one packet at a time, and works with 
 This module must work on the board as well as in a simulation, so it does not import cocotb.
 """
 import ctypes
+import random
 
 import numpy as np
 
@@ -21,6 +22,9 @@ from dsp_coproc_python.gnss.packets_1_0 import CHANNELS, LATE, Block
 from dsp_coproc_python.packet_1_0 import COMMON_WORDS, Hop, MemoryFormat, PacketHeader
 from dsp_coproc_python.sgdma_1_0 import Sgdma
 from dsp_coproc_python.tracker_1_0 import ONE_CHIP, SHAPES, CodeMemory, Correlator, Tracker, TrackerChannel, tracker_hop
+
+# The header is not right without any satellite
+NOBODY = TrackerChannel(0, 0, 0, ONE_CHIP // 8, 1023, 1023, 1023, 0, 0, (Correlator(),))
 
 
 class _Hardware(Block):
@@ -34,21 +38,45 @@ class _Hardware(Block):
             raise RuntimeError(f"the tracking block has room for {self.memory.channels} satellites in a packet, and not for {CHANNELS}")
 
     def __enter__(self):
-        self.to_software.start()
-        self.from_software.start()
+        self._start()
+        try:
+            self._empty_the_block()
+        except BaseException:
+            self._stop()
+            raise
+        # The C code needs channels that have not been used yet
+        self._stop()
+        self._start()
         return self
 
     def __exit__(self, *_):
+        self._stop()
+
+    def _start(self):
+        self.to_software.start()
+        self.from_software.start()
+
+    def _stop(self):
+        # What is on its way has to get out of the block, or the other channel could not stop
+        self.to_software.stop(discard=True)
         self.from_software.stop()
-        self.to_software.stop()
+
+    def _empty_the_block(self):
+        """A run that has ended in the middle must not leave packets in the block: they would be the first answers of this run. In
+        simulations at 72 different moments the DMA has thrown all of them away, but that depends on how long each part takes. Packets do not
+        overtake each other, so all are out when one with a mark of its own comes back"""
+        mark = random.getrandbits(32)
+        self.from_software.send(self.header(tracker_hop(Tracker((NOBODY,), 0)), mark), bytes(64), timeout=self.timeout)
+        while self.to_software.receive(self.timeout).header.tag != mark:
+            pass
 
     def load(self, code_memory: np.ndarray) -> "_Hardware":
         self.memory.load(0, code_memory)
         return self
 
-    def header(self, hop: Hop) -> bytes:
+    def header(self, hop: Hop, tag: int = 0) -> bytes:
         return PacketHeader(hops=route(hop, to_software_hop(self.channel)), memory_format=MemoryFormat.SC16,
-                            memory_format_out=MemoryFormat.SC32).to_bytes(align=16)
+                            memory_format_out=MemoryFormat.SC32, tag=tag).to_bytes(align=16)
 
 
 class Coprocessor(_Hardware):
@@ -148,9 +176,8 @@ class FastCoprocessor(_Hardware):
             follower.add(own[:count])
 
     def _begin(self, sum_shift: int) -> None:
-        # The C code puts in the satellites. One has to be there, because the header would not be right without
-        nobody = TrackerChannel(0, 0, 0, ONE_CHIP // 8, 1023, 1023, 1023, 0, 0, (Correlator(),))
-        header = np.frombuffer(self.header(tracker_hop(Tracker((nobody,), sum_shift))), np.uint64)
+        # The C code puts in the satellites
+        header = np.frombuffer(self.header(tracker_hop(Tracker((NOBODY,), sum_shift))), np.uint64)
         common = COMMON_WORDS + 2 + 1  # behind two hops and the gain
         config = PacketsConfig(self.access.hardware, self.access.channel(self.from_software), self.access.channel(self.to_software),
                                header.ctypes.data, len(header), common, common + 1 + SHAPES,

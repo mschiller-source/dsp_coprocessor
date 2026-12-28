@@ -28,7 +28,7 @@ from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 from dsp_coproc_python.coco_echoes_1_0 import echoes_to_detections
 from dsp_coproc_python.coco_lfm_1_0 import HAMMING, LENGTH, echoes_in_noise, one_echo
 from dsp_coproc_python.coco_meeting_1_0 import routes_that_hang, streams_meet
-from dsp_coproc_python.coco_tracker_1_0 import packets_with_records, recording_followed, reset_of_the_tracker
+from dsp_coproc_python.coco_tracker_1_0 import packets_with_records, recording_followed, reset_of_the_tracker, tracker_starts_again
 from dsp_coproc_python.detections_1_0 import DetectionReader, Detections
 from dsp_coproc_python.model_1_0 import Stream, cfar, coeff_memory, complex_mult, fft, nco, quantize
 from dsp_coproc_python.packet_1_0 import Destination, Gain, Hop, MemoryFormat, PacketHeader, hz_to_fixed
@@ -579,6 +579,7 @@ for number, (prn, _) in enumerate(SATELLITES):
 parameterize_test(absent_satellite, "gps_not_there", milliseconds=5)
 parameterize_test(recording_followed, "gps_followed", milliseconds=20, seconds=0.002)
 parameterize_test(recording_followed, "gps_followed_in_a_ring", milliseconds=12, seconds=0.002, in_ring=True)
+parameterize_test(tracker_starts_again, "gps_after_an_abort", times=4)
 parameterize_test(ring_to_bands, "live_front_end", packets=8)
 parameterize_test(ring_to_bands, "live_front_end_too_late", packets=40, late=True)
 parameterize_test(front_end_problems, "live_front_end_problems")

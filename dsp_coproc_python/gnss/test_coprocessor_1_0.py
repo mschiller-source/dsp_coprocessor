@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from dsp_coproc_python.gnss import test_gnss_1_0
-from dsp_coproc_python.gnss.coprocessor_1_0 import Coprocessor, FastCoprocessor
+from dsp_coproc_python.gnss.coprocessor_1_0 import NOBODY, Coprocessor, FastCoprocessor
 from dsp_coproc_python.gnss.loops_1_0 import FastFollower
 from dsp_coproc_python.gnss.packets_1_0 import Model, follow_all
 from dsp_coproc_python.gnss.search_1_0 import Found
@@ -27,7 +27,7 @@ from dsp_coproc_python.registers import axi_sgdma_global_regs_1_0 as global_regs
 from dsp_coproc_python.registers import pkt_tracker_regs_1_0 as tracker_regs
 from dsp_coproc_python.sgdma_1_0 import (DESCRIPTOR_BYTES, DMA_ID, DMA_VERSION, DONE, END, ERROR, FROM_SOFTWARE_WINDOW, LAST, START, STATUS_OFFSET,
                                          TO_SOFTWARE_WINDOW, DmaError, Sgdma)
-from dsp_coproc_python.tracker_1_0 import CHANNELS, CORRELATORS
+from dsp_coproc_python.tracker_1_0 import CHANNELS, CORRELATORS, Tracker, tracker_hop
 
 MEMORY_BYTES, ADDRESS = 1 << 24, 0x4000_0000
 NEVER = 1 << 32
@@ -80,6 +80,9 @@ class Fpga(Registers):
             window = offset - regs.ADDR_CONTROL
             self.set(window, regs.ADDR_HEAD, 0)
             self.set(window, regs.ADDR_STATUS, value & regs.CONTROL_ENABLE and regs.STATUS_ACTIVE)
+            if window == INPUT and self.parts:  # it ends the packet. All that is in the block stays there: the worst that can happen
+                self.answers.append((self.parts[0], START | ERROR))
+                self.parts = []
         self.registers[offset // 4] = value
 
     # ------------------------------------------------------------ what the FPGA does ------------------------------------------------------------
@@ -230,6 +233,23 @@ class Packets(unittest.TestCase):
                 setattr(hardware.fpga, name, 5)
                 with self.assertRaisesRegex(error, text):
                     self.follow(hardware, timeout=0.5 if name == "silent" else 1000)  # the model can be slow
+
+    def test_after_an_end_in_the_middle(self):
+        """What the run before has left in the block does not get into the next one"""
+        for kind in (Coprocessor, FastCoprocessor):
+            for sent in (1, 2, 5):
+                with self.subTest(kind=kind.__name__, sent=sent):
+                    hardware = Functions(sent)
+                    with self.assertRaises(ZeroDivisionError):
+                        with kind(Sgdma(hardware), timeout=1000) as coprocessor:
+                            coprocessor.load(np.zeros(4, np.uint64))
+                            for _ in range(sent):
+                                coprocessor.from_software.send(coprocessor.header(tracker_hop(Tracker((NOBODY,), 0))), bytes(400))
+                            while not hardware.fpga.answers:
+                                hardware.fpga.work()
+                            raise ZeroDivisionError
+                    self.assertTrue(hardware.fpga.answers)
+                    self.check(self.follow(hardware, kind, timeout=1000))
 
     def test_error_in_a_function(self):
         """It gets through the C code, and at once"""
