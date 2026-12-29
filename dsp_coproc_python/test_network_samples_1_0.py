@@ -516,7 +516,7 @@ class Way(Asks):
             sender, port = self.send()
             receiver = self.receive(port)
             rings = self.rings()
-            recorder = self.start("record_samples", "--memory", self.down / "memory", "--silence", 60, recording.parent,
+            recorder = self.start("record_samples", "--memory", self.down / "memory", "--buffer", 8, "--silence", 60, recording.parent,
                                   *(self.down / f"ring-{n}" for n in range(3)))
             until(recording.exists)
         self.arrived(radio, rings)
@@ -1331,7 +1331,7 @@ class Users(Case):
             _, port = self.send()
             self.receive(port)
             rings = self.rings()
-            recorder = self.start("record_samples", "--memory", self.down / "memory", "--seconds", 2, folder.name + "/recording",
+            recorder = self.start("record_samples", "--memory", self.down / "memory", "--buffer", 8, "--seconds", 2, folder.name + "/recording",
                                   *(self.down / f"ring-{n}" for n in range(3)))
             for _ in range(5):
                 time.sleep(0.1)
@@ -1392,7 +1392,8 @@ class Users(Case):
                                  f"{HOST}:{port}", closed=closed)]
             rings = self.rings()
             recording = Path(folder.name) / "recording"
-            others.append(self.start("record_samples", "--memory", self.down / "memory", recording, *(self.down / f"ring-{n}" for n in range(3)), closed=closed))
+            others.append(self.start("record_samples", "--memory", self.down / "memory", "--buffer", 8, recording, *(self.down / f"ring-{n}" for n in range(3)),
+                                     closed=closed))
             until((recording / "samples-2.sc8").exists)
             for program in others:
                 self.assertEqual([os.readlink(f"/proc/{program.pid}/fd/{n}") for n in range(3)], ["/dev/null"] * 3)

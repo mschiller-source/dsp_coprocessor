@@ -7,9 +7,17 @@
  *     DISK_LATE    bytes for all files together. What comes behind them is taken and forgotten. The program hears that only when it asks if all is
  *                  written, and only once. That is how a file server does it
  *     DISK_STALL   "BYTES SECONDS": the first write behind so many bytes takes so long
- *     DISK_SLOW    seconds that each pwrite() takes
+ *     DISK_SLOW    seconds that each pwrite() takes, however much it writes
+ *     DISK_RATE    bytes that pwrite() writes in a second
  *     DISK_SYNC    seconds that each fdatasync() takes
  *     DISK_NFS     if it is there: a file that is deleted while it is open only gets another name. That is how NFS does it. Here it keeps that name
+ *
+ * And some that are about the computer:
+ *
+ *     DISK_MEMORY  kB of memory that are available, as /proc/meminfo says
+ *     DISK_SWAP    kB of swap that it has, together with DISK_MEMORY. The program may not lock any memory then
+ *     DISK_LOOK    seconds that each statx() takes. The program looks with it if a ring is still the same, after it has copied samples of it. So it stands
+ *                  still between one ring and the next, as if the processor had other things to do
  *
  * Only what is written with pwrite() and write() counts, and only for files. The program must not open them a second time.
  */
@@ -20,6 +28,8 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -63,6 +73,8 @@ static int fits(int file, long long size, const char *room) {
 ssize_t pwrite(int file, const void *data, size_t bytes, off_t offset) {
     if (getenv("DISK_SLOW"))
         wait_for(atof(getenv("DISK_SLOW")));
+    if (getenv("DISK_RATE"))
+        wait_for((double)bytes / atof(getenv("DISK_RATE")));
     const char *late = getenv("DISK_LATE");
     if (is_file(file) && !fits(file, (long long)offset + (long long)bytes, late ? late : getenv("DISK_ROOM"))) {
         if (late) {
@@ -125,4 +137,27 @@ int close(int file) {
         pthread_mutex_unlock(&lock);
     }
     return (int)syscall(SYS_close, file);
+}
+
+int statx(int folder, const char *restrict name, int flags, unsigned mask, struct statx *restrict info) {
+    if (getenv("DISK_LOOK"))
+        wait_for(atof(getenv("DISK_LOOK")));
+    return (int)syscall(SYS_statx, folder, name, flags, mask, info);
+}
+
+FILE *fopen(const char *name, const char *mode) {
+    static char text[128];
+    const char *swap = getenv("DISK_SWAP");
+    if (!getenv("DISK_MEMORY") || strcmp(name, "/proc/meminfo"))
+        return fopen64(name, mode);
+    snprintf(text, sizeof text, "MemTotal: 1 kB\nMemAvailable: %s kB\nSwapTotal: %s kB\n", getenv("DISK_MEMORY"), swap ? swap : "0");
+    return fmemopen(text, strlen(text), "r");
+}
+
+int mlock(const void *data, size_t bytes) {
+    if (getenv("DISK_SWAP")) {
+        errno = ENOMEM;
+        return -1;
+    }
+    return (int)syscall(SYS_mlock, data, bytes);
 }

@@ -316,18 +316,25 @@ kill %1
 
 - **How much it is:** with 8 bits the three bands are 61.44 MB a second, 3.7 GB a minute and 221 GB an hour. That is half of what a network of 1 Gbit/s can take. The
   wide stream has 123 MB a second, which is too much for it.
-- **The rings are the buffer.** 1 GB holds 8.7 s, because a sample has 4 bytes there. `/dev/shm` usually has room for half of the memory, so a computer with 2 GB
-  needs a smaller `--bytes`.
+- **There are two buffers,** for the time in which a file server takes nothing. The first one belongs to `record_samples` and has the format of the files: with
+  8 bits, 256 MB hold 4.2 s. When it is full the samples stay in the rings, where they need twice as much: 1 GB holds 8.7 s. `/dev/shm` usually has room for
+  half of the memory, so a computer with 2 GB needs a smaller `--bytes`.
+- **`--buffer 400`** makes the first one 400 MB large. If not given it has 256 MB, but no more than a third of the memory that is available, and the first line
+  says how much that is. With 0 it is as small as possible. It is taken at the start, and if it would need more than three quarters of what is available the
+  program ends right then: what is on its way to the disk is in memory too.
+- **If Linux can swap the buffer out,** the second line says so. Then it is slow just when it is needed. A larger `ulimit -l` helps, or `LimitMEMLOCK` for a
+  service.
 - **`--memory` is the same file for both programs.** The rings do not know which one it is. If nothing changes there when samples come, `record_samples` says so and waits.
 - **Start nothing else with this memory before `record_samples` has ended.** If the program with the radio has ended or was killed, and another one begins to write there,
   the recording ends. But if both write, the wrong samples get into the files, and into no list. A second `usrp_source` does no harm while the first one has the radio.
 - **First a minute, to see if the file server is fast enough.** Every 10 s a line says by how much the files were behind the rings, at most, since the line before. That
-  has to stay far below what the rings hold.
+  has to stay far below what the rings and the buffer hold, which is in the line too.
 - **If the files are too slow,** the oldest samples in the rings are written over before they are in a file. The radio is not disturbed by that. The program says so at once,
   also while the file server does not answer, and leaves out a quarter of the ring more. So there are a few longer gaps in place of many short ones. It ends with the code 3
   then.
-- **It ends** after `--seconds`, with Ctrl+C, when the program with the radio ends or sends nothing for 3 s, or when a file does not take any more. The files are equally
-  long then too, and `recording.json` says why it has ended. The code is 0 if the recording is complete, and 1 if it has stopped early.
+- **It ends** after `--seconds`, with Ctrl+C, when the program with the radio ends or sends nothing for 3 s, or when a file does not take any more. The files
+  are equally long then too, and `recording.json` says why it has ended. The code is 0 if the recording is complete, and 1 if it has stopped early. What is in
+  the buffer gets into the files first, which can take a while. A second Ctrl+C does not wait for that, and then the rest is lost.
 - **When the power goes off,** the samples up to a few seconds before that can be used: `recording.json` is written again every 2 s, after its samples are on the disk.
 - **`hard`** in the line with `mount` is what NFS does by itself: when the server is away for a moment, the program only waits. With `soft` that is an error, and the
   recording ends.
