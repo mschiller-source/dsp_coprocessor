@@ -51,6 +51,8 @@
             <option value="1" selected>1 / s</option><option value="2">2 / s</option><option value="5">5 / s</option><option value="10">10 / s</option>
           </select></label>
         <label class="tick"><input type="checkbox" id="peak" checked>Peak</label>
+        <label title="Mean of each update, or its highest level: only this shows short signals">Waterfall
+          <select id="waterfall-shows"><option value="mean" selected>mean</option><option value="peak">peak</option></select></label>
       </div>
       <div id="range" role="group" aria-label="Range of the colors in the waterfall">
         <span>Colors</span>
@@ -136,7 +138,15 @@
         <div class="buttons">
           <button type="submit" id="apply" disabled>Apply</button>
           <button type="button" id="undo" disabled>Undo</button>
-          <button type="button" id="gnss" title="Fills in 1582.5, 1575.42, 1561.098 and 1601.71875 MHz">GNSS L1</button>
+        </div>
+        <div id="presets" role="group" aria-labelledby="presets-label">
+          <span class="label" id="presets-label">Presets</span>
+          <button type="button" data-preset="l1" title="GPS L1 and Galileo E1, BeiDou B1I, GLONASS G1">GNSS L1</button>
+          <button type="button" data-preset="l2" title="GPS L2, BeiDou B2I and Galileo E5b, GLONASS G2">GNSS L2</button>
+          <button type="button" data-preset="l5" title="GPS L5 and Galileo E5a, Galileo E5b">GNSS L5</button>
+          <button type="button" data-preset="zwave" title="Z-Wave in the USA: 908.4 and 916 MHz, and Long Range at 912 and 920 MHz">Z-Wave</button>
+          <button type="button" data-preset="zigbee" title="Zigbee channels 11, 12, 15 and 20">Zigbee</button>
+          <button type="button" data-preset="wifi" title="Most of the 2.4 GHz band">Wi-Fi, Bluetooth</button>
         </div>
       </fieldset>
       <div id="end-question" class="question" role="group" aria-labelledby="end-text" hidden>

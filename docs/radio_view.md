@@ -87,9 +87,13 @@ there. It has two places for recordings in `/var/tmp`, a slow and a fast one, an
   `usrp_source --channelizer`. `Full radio` is the wide stream, with all that the radio receives.
 - **Reading a value:** a mouse, a finger or the arrow keys set a marker. It jumps to the strongest frequency close by, and in the waterfall it also says when that
   was. Without a marker, or after `Escape`, the strongest frequency of all is shown. `P` puts the marker there.
+- **`Waterfall`** shows the mean of each update, which is best for weak signals that are always there, or the peak, the only one that shows short signals. The marker
+  there then jumps to the strongest peak.
 - **Zoom:** a drag sideways over a part of the spectrum or of the waterfall shows only this part, but with [all of the bins](#zoom-and-move).
 - **Tuning:** the center of the radio, that of each subchannel, the mode and the gain are typed in, and `Apply` sends them together. If only the center is typed, the
-  subchannels move along with it. `GNSS L1` fills in the four frequencies for navigation satellites, also for `Apply`.
+  subchannels move along with it.
+- **[Presets](#presets)** fill in all of these at once, for navigation satellites, Z-Wave, Zigbee, and Wi-Fi with Bluetooth. `Apply` sends them too, so the gain
+  can be changed before, and `Undo` takes all back.
 - **When something is not possible,** the page says which values are, and all stays as it was. If the radio refuses a setting, it gets the old ones again, which
   takes some seconds.
 - **The level** should be between -60 and -12 dB. Otherwise there is a hint at the subchannel and at the gain. The page does not see if a signal beside it is too strong
@@ -101,6 +105,27 @@ there. It has two places for recordings in `/var/tmp`, a slow and a fast one, an
 - **At most 5 pages and downloads together in one browser,** side by side. It makes only 6 connections to one computer, and a list or another download needs one
   too. If none is left, `Apply`, `Stop` and `Delete` take 2 s longer: the page gives its own back for that. A page that nobody sees, in another tab or on a phone
   that is locked, does that after 5 s. So its waterfall has a gap then.
+
+### Presets
+
+| Button | Mode | Center in MHz | Subchannels 0, 1 and 2 in MHz | Gain in dB | What is there |
+| --- | --- | --- | --- | --- | --- |
+| `GNSS L1` | 3 subchannels | 1582.5 | 1575.42, 1561.098, 1601.71875 | 50 | GPS L1 and Galileo E1; BeiDou B1I; GLONASS G1 |
+| `GNSS L2` | 3 subchannels | 1234 | 1227.6, 1207.14, 1245.78125 | 50 | GPS L2; BeiDou B2I and the middle of Galileo E5b; GLONASS G2 |
+| `GNSS L5` | Full radio | 1191.795 | | 50 | GPS L5 and Galileo E5a at 1176.45, Galileo E5b at 1207.14 |
+| `Z-Wave` | 3 subchannels | 925 | 914.2, 908.4, 916 | 70 | The channels in the USA: all in subchannel 0; 908.4 also in 1; 912, 916 and 920 also in 2 |
+| `Zigbee` | 3 subchannels | 2431 | 2408, 2450, 2425 | 65 | Channels 11 and 12; 20; 15 |
+| `Wi-Fi, Bluetooth` | Full radio | 2437 | | 65 | About 2409 to 2465 MHz, so Wi-Fi channel 6, and most of 1 and 11 |
+
+- **The gain** is for an antenna without an amplifier. An active one for navigation satellites needs less: then change it before `Apply`.
+- **Satellites cannot be seen in the spectrum.** They are far below the noise. The presets are for recordings and for the receiver, and to look for disturbances.
+- **Z-Wave, Zigbee and Bluetooth send only some milliseconds at a time.** The mean of a second hides that, so their buttons switch the waterfall of this page to the
+  peak, and those for satellites back to the mean.
+- **Shorter packets can be missing,** because the page looks at [a part of the time](#how-much-it-costs). On a Raspberry Pi 4 these are about 600 short pieces a
+  second, on average one in 1.6 ms. A [recording](#recordings) has everything.
+- **Lines that are always there can come from the radio itself:** the multiples of its clock of 40 MHz and of its sample rate of 61.44 MHz. Measured with a B210:
+  920 and 921.6 MHz with `Z-Wave`, 1560 and 1600 MHz with `GNSS L1`, all exact to 1 Hz.
+- **The 2.4 GHz band is wider than the radio:** 2400 to 2483.5 MHz. For its upper end, type 2453 as the center.
 
 ## Recordings
 

@@ -858,6 +858,24 @@ class Requests(Served):
                                  ["nosniff", "no-referrer", "no-cache", "DENY"])
                 self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+    def test_presets(self):
+        """Each button has settings that the radio takes, and the oscillator of the radio, at its center, is not in the middle of a subchannel"""
+        html, js = ((radio_view.PAGE / f"radio_view_1_0.{kind}").read_text() for kind in ("html", "js"))
+        block = re.search(r"^const PRESETS = \{\n(.*?)^\};", js, re.M | re.S).group(1)
+        presets = {name: json.loads("{" + re.sub(r"(\w+):", r'"\1":', values) + "}") for name, values in re.findall(r"^  (\w+): \{(.*)\},$", block, re.M)}
+        self.assertEqual(len(presets), block.count("\n"))
+        self.assertEqual(re.findall(r'data-preset="(\w+)"', html), list(presets))
+        for name, preset in presets.items():
+            with self.subTest(name):
+                bands = {f"band{n}": rate for n, rate in enumerate((15.36e6, 5.12e6, 10.24e6))} if preset["mode"] == "bands" else {}
+                self.assertEqual(set(preset), {"mode", "center", "gain", "waterfall", *bands})
+                self.assertIn(preset["waterfall"], ("mean", "peak"))
+                self.assertTrue(50e6 <= preset["center"] <= 6e9 and 0 <= preset["gain"] <= 76)
+                for band, rate in bands.items():
+                    away = abs(preset[band] - preset["center"])
+                    self.assertLessEqual(away, (61.44e6 - rate) / 2, band)
+                    self.assertGreater(away, 0.35 * rate, band)
+
     def test_wrong_requests(self):
         self.serve()
         for method, path, code in (("GET", "/other", 404), ("GET", "/radio_view_1_0.html", 404), ("GET", "/../radio_view_1_0.py", 404),

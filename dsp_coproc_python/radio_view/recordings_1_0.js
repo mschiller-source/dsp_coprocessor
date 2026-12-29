@@ -556,7 +556,7 @@ const recordings = (() => {
     $("end-question").addEventListener("keydown", event => { if (event.key === "Escape") closeQuestion(true); });
     // The question was about other settings
     $("fields").addEventListener("input", () => closeQuestion());
-    for (const id of ["undo", "gnss"]) $(id).addEventListener("click", () => closeQuestion());
+    for (const id of ["undo", "presets"]) $(id).addEventListener("click", () => closeQuestion());
   }
 
   return {take, show, askToEnd, makeWay, setUp, query: () => shown ? "&spectra=0" : ""};

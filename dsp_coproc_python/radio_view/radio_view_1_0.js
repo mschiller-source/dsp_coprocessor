@@ -6,7 +6,16 @@
 "use strict";
 
 const MHZ = 1e6;
-const GNSS_L1 = {center: 1582500000, band0: 1575420000, band1: 1561098000, band2: 1601718750};  // Hz
+// Hz and dB. The center of the radio, where its own oscillator leaks in, is beside what each subchannel is there for. The gains are for an antenna without an amplifier
+// waterfall: what this page then shows there. Signals that last some milliseconds are only seen in the peak
+const PRESETS = {
+  l1: {mode: "bands", center: 1582500000, band0: 1575420000, band1: 1561098000, band2: 1601718750, gain: 50, waterfall: "mean"},
+  l2: {mode: "bands", center: 1234000000, band0: 1227600000, band1: 1207140000, band2: 1245781250, gain: 50, waterfall: "mean"},
+  l5: {mode: "wide", center: 1191795000, gain: 50, waterfall: "mean"},
+  zwave: {mode: "bands", center: 925000000, band0: 914200000, band1: 908400000, band2: 916000000, gain: 70, waterfall: "peak"},
+  zigbee: {mode: "bands", center: 2431000000, band0: 2408000000, band1: 2450000000, band2: 2425000000, gain: 65, waterfall: "peak"},
+  wifi: {mode: "wide", center: 2437000000, gain: 65, waterfall: "peak"},
+};
 const BANDS = ["band0", "band1", "band2"];
 const BAND_RATES = [15360000, 5120000, 10240000];  // samples a second, for when the server does not say them (in the mode wide)
 const TOO_HIGH = -12, TOO_LOW = -60;               // dB of full scale: above it the samples are cut off, below it they have too few bits
@@ -60,12 +69,13 @@ function decode(text) {
 
 // ---- What somebody has chosen, also for the next time ----
 
-const choice = {channel: 0, bins: 1024, rate: 1, peak: true, auto: true, low: -100, high: -50};
+const choice = {channel: 0, bins: 1024, rate: 1, peak: true, waterfall: "mean", auto: true, low: -100, high: -50};
 
 function loadChoice() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem("radio_view")) || {}; } catch { /* without a memory it begins with the usual ones */ }
-  const allowed = {channel: [0, 1, 2], bins: [256, 512, 1024, 2048, 4096], rate: [1, 2, 5, 10], peak: [true, false], auto: [true, false]};
+  const allowed = {channel: [0, 1, 2], bins: [256, 512, 1024, 2048, 4096], rate: [1, 2, 5, 10], peak: [true, false], waterfall: ["mean", "peak"],
+    auto: [true, false]};
   for (const [key, values] of Object.entries(allowed)) if (values.includes(saved[key])) choice[key] = saved[key];
   if (Number.isFinite(saved.low) && Number.isFinite(saved.high) && saved.low < saved.high) Object.assign(choice, {low: saved.low, high: saved.high});
 }
@@ -471,9 +481,13 @@ function quantiles(values, shares) {
   return found;
 }
 
+// What the waterfall shows of a line
+const inWaterfall = line => choice.waterfall === "peak" ? line.peak : line.mean;
+
 function findLevels(line) {
-  const [least, floor, most] = quantiles(line.mean, [0.02, 0.3, 1]).map(value => line.low + value * line.step);
-  const highest = Math.max(most, line.low + quantiles(line.peak, [1])[0] * line.step);
+  const find = (values, shares) => quantiles(values, shares).map(value => line.low + value * line.step);
+  const [least, highestMean] = find(line.mean, [0.02, 1]), highest = Math.max(highestMean, find(line.peak, [1])[0]);
+  const [floor, most] = find(inWaterfall(line), [0.3, 1]);
 
   // The axis of the spectrum goes in steps of 10 dB. It grows at once, and gets smaller only when it was too large for a while
   const low = Math.floor((least - 4) / 10) * 10, high = Math.max(low + 40, Math.ceil((highest + 4) / 10) * 10);
@@ -737,16 +751,17 @@ function drawMarker(context, x, from, to) {
 // One line of the waterfall into the picture, at the place of its frequencies on the axis. from: the column that is the first one in target
 function paintLine(target, line, axis, from = 0) {
   if (!line) return target.fill(0);
-  // Noise is weaker in a narrower bin. So that it has the same color in all lines, those from before a zoom get as much darker as their bins are wider
+  // Noise is weaker in a narrower bin. So that it has the same color in all lines, those from before a zoom get as much darker as their bins are wider.
+  // That is right for the mean. The peak of the noise is also lower with fewer transforms, so there old lines stay up to 4 dB brighter
   const own = axisOf(line), shift = line.low + 10 * Math.log10(latest.rate / latest.bins / own.bin);
-  const table = Uint32Array.from({length: 256}, (_, value) => COLORS[colorOf(shift + line.step * value)]);
+  const table = Uint32Array.from({length: 256}, (_, value) => COLORS[colorOf(shift + line.step * value)]), values = inWaterfall(line);
   if (own.first === axis.first && own.span === axis.span && own.bins === axis.bins && own.bins <= target.length) {
-    for (let column = 0; column < target.length; column++) target[column] = table[line.mean[Math.floor((column + 0.5) * own.bins / target.length)]];
+    for (let column = 0; column < target.length; column++) target[column] = table[values[Math.floor((column + 0.5) * own.bins / target.length)]];
     return undefined;
   }
   for (let column = 0; column < target.length; column++) {
-    const bin = binAt(line, axis, from + column);
-    target[column] = bin < 0 ? 0 : table[line.mean[bin]];
+    const bin = binAt(line, axis, from + column, values);
+    target[column] = bin < 0 ? 0 : table[values[bin]];
   }
   return undefined;
 }
@@ -877,11 +892,11 @@ function pointAt(event, stays) {
     const y = event.clientY >= lower.top ? Math.min(event.clientY - lower.top, lower.height - 1) : null, line = y === null ? latest : lineAt(y);
     let frequency = axis.first + (column + 0.5) / sizes.width * axis.span, bin = axis.bin, best = -Infinity;
     // Nobody hits a carrier exactly: the strongest bin close by, more so with a finger. Then the marker stays on this frequency
-    const reach = Math.round((stays ? 5 : 1) * sizes.scale);
+    const reach = Math.round((stays ? 5 : 1) * sizes.scale), values = line && (y === null ? line.mean : inWaterfall(line));
     for (let near = -reach; line && near <= reach; near++) {
-      const at = binAt(line, axis, Math.min(sizes.width - 1, Math.max(0, column + near)));
-      if (at < 0 || line.mean[at] < best || (line.mean[at] === best && near > 0)) continue;
-      best = line.mean[at];
+      const at = binAt(line, axis, Math.min(sizes.width - 1, Math.max(0, column + near)), values);
+      if (at < 0 || values[at] < best || (values[at] === best && near > 0)) continue;
+      best = values[at];
       // In a line from before the zoom a bin is so wide that its middle can be far from the pointer
       if (line.rate / line.bins <= 2 * axis.bin) [frequency, bin] = [frequencyOf(line, at), line.rate / line.bins];
     }
@@ -1134,7 +1149,30 @@ function takeRange(event) {
   draw();
 }
 
+// The level of the peak is also needed without its line, if the waterfall shows it
+function showPeak() {
+  $("read-peak-part").hidden = !choice.peak && choice.waterfall !== "peak";
+}
+
+function chooseWaterfall(shows) {
+  $("waterfall-shows").value = shows;
+  if (choice.waterfall === shows) return;
+  choice.waterfall = shows;
+  saveChoice();
+  showPeak();
+  // The peak of the noise is higher than its mean: other colors at once, and all lines anew
+  colorRange.floor = null;
+  drawnLines = -1;
+  if (latest) findLevels(latest);
+  draw();
+}
+
 function setUpOptions() {
+  $("waterfall-shows").value = choice.waterfall;
+  $("waterfall-shows").addEventListener("change", () => {
+    waterfallBefore = "";
+    chooseWaterfall($("waterfall-shows").value);
+  });
   $("bins").value = String(choice.bins);
   $("rate").value = String(choice.rate);
   $("peak").checked = choice.peak;
@@ -1142,7 +1180,6 @@ function setUpOptions() {
   if (!choice.auto) Object.assign(colorRange, {low: choice.low, high: choice.high});
   $("bins").addEventListener("change", () => choose("bins", Number($("bins").value)));
   $("rate").addEventListener("change", () => choose("rate", Number($("rate").value)));
-  const showPeak = () => { $("read-peak-part").hidden = !choice.peak; };
   $("peak").addEventListener("change", () => {
     choice.peak = $("peak").checked;
     saveChoice();
@@ -1172,7 +1209,10 @@ function setUpOptions() {
 const settings = {known: {}, typed: {}, checked: {}, sending: false, accepted: false, answer: "", bad: false};
 const NUMBERS = ["center", ...BANDS, "gain"];
 
+let waterfallBefore = "";   // what the waterfall showed before a preset that is not sent yet, for Undo
+
 function forget() {
+  waterfallBefore = "";
   settings.typed = {};
   settings.checked = {};
 }
@@ -1262,6 +1302,10 @@ function answer(text, bad = false) {
 }
 
 function setUpSettings() {
+  // An error that appears moves the buttons below it, and one that is just being pressed would not get its click. They forget what was typed anyway
+  let isPressing = false;
+  addEventListener("mousedown", event => { isPressing = Boolean(event.target.closest("#presets, #undo")); }, true);
+  addEventListener("mouseup", () => { isPressing = false; }, true);
   for (const field of NUMBERS) {
     const input = $(field);
     input.addEventListener("input", () => {
@@ -1272,6 +1316,7 @@ function setUpSettings() {
       showSettings();
     });
     input.addEventListener("blur", () => {
+      if (isPressing) return;
       if (settings.typed[field] !== undefined) {
         // Written back to what it was: as if nothing had been written. With a new center it means that this subchannel stays where it is
         if (valueOf(field) === settings.known[field] && !(BANDS.includes(field) && settings.typed.center !== undefined)) delete settings.typed[field];
@@ -1294,23 +1339,29 @@ function setUpSettings() {
     showSettings();
   }));
   $("undo").addEventListener("click", () => {
+    const before = waterfallBefore;
     forget();
+    if (before) chooseWaterfall(before);
     answer("");
     showSettings();
   });
-  $("gnss").addEventListener("click", () => {
-    for (const [field, value] of Object.entries(GNSS_L1)) {
-      settings.typed[field] = megahertz(value);
-      $(field).value = settings.typed[field];
-      settings.checked[field] = false;
+  document.querySelectorAll("#presets button").forEach(button => button.addEventListener("click", () => {
+    const {waterfall, ...preset} = PRESETS[button.dataset.preset], before = waterfallBefore || choice.waterfall;
+    forget();
+    waterfallBefore = before;
+    chooseWaterfall(waterfall);
+    for (const [field, value] of Object.entries(preset)) {
+      settings.typed[field] = field === "mode" ? value : toText(field, value);
+      if (field !== "mode") $(field).value = settings.typed[field];
     }
-    if (NUMBERS.some(changed)) answer("Filled in. Apply sends it to the radio.");
+    // The mode stays typed even if the radio has it: somebody else can change it before this is sent
+    if ((radio && radio.changing) || settings.typed.mode !== settings.known.mode || NUMBERS.some(changed)) answer(`Filled in: ${button.textContent}. Apply sends it to the radio.`);
     else {
       forget();
       answer("The radio is there already.");
     }
     showSettings();
-  });
+  }));
   $("form").addEventListener("submit", event => {
     event.preventDefault();
     send();
@@ -1335,7 +1386,7 @@ async function send(sure = false) {
     return;
   }
   const wanted = {}, typed = field => settings.typed[field] !== undefined;
-  if (settings.typed.mode) wanted.mode = settings.typed.mode;
+  if (settings.typed.mode && settings.typed.mode !== settings.known.mode) wanted.mode = settings.typed.mode;
   if (changed("gain")) wanted.gain = valueOf("gain");
   if (changed("center")) wanted.center = valueOf("center");
   // With a new center and some of the subchannels: all of them, as the fields show them. So nobody has to know what happens to the others
