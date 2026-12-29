@@ -74,17 +74,19 @@ jobs:
   sim:
     needs: lint
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.simulator == 'ghdl' && 360 || 90 }}  # NVC takes about 45. 360 are the most that GitHub allows.
+    timeout-minutes: ${{ matrix.simulator == 'ghdl' && 360 || 90 }}  # 360 are the most that GitHub allows
     strategy:
       fail-fast: false
       matrix:
         simulator: ${{ fromJSON(inputs.ghdl && '["nvc", "ghdl"]' || '["nvc"]') }}
+        part: [signals, coprocessor, dma, radio, blocks]  # PARTS in run.py
     container:
       image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
       options: --user root
     env:
       VUNIT_SIMULATOR: ${{ matrix.simulator }}
       TEST_PATTERN: ${{ inputs.test_pattern }}
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -93,8 +95,9 @@ jobs:
       - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
       - name: Run the testbenches
         run: |
-          python run.py --xunit-xml sim.xml --num-threads "$(nproc)" ${TEST_PATTERN:+"$TEST_PATTERN"}
-          grep -q "<testcase" sim.xml  # run.py is also content if no test matches the pattern
+          python run.py --xunit-xml sim.xml --num-threads "$(nproc)" --part "$PART" ${TEST_PATTERN:+"$TEST_PATTERN"}
+          # run.py is also content if no test matches the pattern. That is right for a part if another one has the tests
+          grep -q "<testcase" sim.xml || python run.py --list ${TEST_PATTERN:+"$TEST_PATTERN"} | grep "^Listed [1-9]"
       # GitHub does not read test reports: this puts the result on the page of the run
       - name: Show the results
         if: always()
@@ -103,7 +106,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ${{ matrix.simulator }}_sim
+          name: ${{ matrix.simulator }}_sim_${{ matrix.part }}
           path: |
             sim.xml
             vunit_out/**/output.txt

@@ -11,6 +11,9 @@
 #               when a push to main changes something in the folders that it is made from, otherwise started by hand
 # vivado_ooc    synthesis, place and route of the coprocessor alone, out of context, started by hand
 #
+# nvc_sim, ghdl_sim and questa_sim are several jobs each, one for each of the PARTS in run.py. They run at the same time on
+# all runners that are free, and a faster one takes more of them.
+#
 # .github/workflows/ci.yml has lint, nvc_sim and ghdl_sim for GitHub: keep the two in step.
 #
 # To run only some tests, start a pipeline or a manual job with the variable TEST_PATTERN set, for
@@ -63,21 +66,28 @@ lint:
   variables:
     RUN_ARGS: ""
   script:
-    - python run.py --xunit-xml "$CI_JOB_NAME.xml" --num-threads "$(nproc)" $RUN_ARGS ${TEST_PATTERN:+"$TEST_PATTERN"}
-    - grep -q "<testcase" "$CI_JOB_NAME.xml"  # run.py is also content if no test matches the pattern
+    - python run.py --xunit-xml sim.xml --num-threads "$(nproc)" ${PART:+--part "$PART"} $RUN_ARGS ${TEST_PATTERN:+"$TEST_PATTERN"}
+    # run.py is also content if no test matches the pattern. That is right for a part if another one has the tests
+    - grep -q "<testcase" sim.xml || python run.py --list ${TEST_PATTERN:+"$TEST_PATTERN"} | grep "^Listed [1-9]"
   artifacts:
     when: always
     paths:
-      - $CI_JOB_NAME.xml
+      - sim.xml
       - vunit_out/**/output.txt
       - vunit_out/*.png  # plots of results, see plot_results_1_0.py
     expire_in: 1 week
     reports:
-      junit: $CI_JOB_NAME.xml
+      junit: sim.xml
+
+.parts:
+  extends: .sim
+  parallel:
+    matrix:
+      - PART: [signals, coprocessor, dma, radio, blocks]  # PARTS in run.py
 
 nvc_sim:
-  extends: .sim
-  timeout: 2h  # an hour on the slower runner
+  extends: .parts
+  timeout: 2h
   variables:
     VUNIT_SIMULATOR: nvc
 
@@ -91,19 +101,29 @@ nvc_long:
     VUNIT_SIMULATOR: nvc
     RUN_ARGS: "--long"
 
+# Each of the ten long tests in "signals" takes 70 to 90 minutes on a fast computer. They need one with 16 threads, where they
+# all run at the same time. With 8 threads the last ones would have to wait for the first ones.
 ghdl_sim:
   extends: .sim
   when: manual
   allow_failure: true
-  timeout: 3h  # more than an hour on the slower runner
+  timeout: 3h
+  parallel:
+    matrix:
+      - PART: signals
+        RUNNER: fpga-16-threads
+      - PART: [coprocessor, dma, radio, blocks]
+        RUNNER: fpga
+  tags:
+    - $RUNNER
   variables:
     VUNIT_SIMULATOR: ghdl
 
 questa_sim:
-  extends: .sim
+  extends: .parts
   when: manual
   allow_failure: true
-  timeout: 3h  # more than an hour on the slower runner
+  timeout: 3h
   variables:
     VUNIT_SIMULATOR: modelsim
     RUN_ARGS: "--unique-sim"  # a simulator per test, see dsp_coproc_python/questa_1_0.py

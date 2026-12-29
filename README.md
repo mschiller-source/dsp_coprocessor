@@ -106,6 +106,7 @@ The Python package versions are pinned in `requirements_ci.txt` and `requirement
 VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)      # all tests but the long one
 python run.py "*skidbuffer*"                                  # the tests that match a pattern
 python run.py --list                                          # list the tests
+python run.py --part radio                                    # one of the five parts that the CI runs at the same time, see PARTS in run.py
 python run.py --long                                          # only the tests that take more than 45 minutes each
 python run.py --known-failures                                # also the tests that show a known, open problem
 python run.py --seed <seed> <test>                            # repeat a run with the seed it printed
@@ -115,7 +116,7 @@ Things to know:
 
 - `run.py` draws the results of some tests, or of all of them after a run of everything: `vunit_out/correlator.png` after `python run.py "*.lfm_*"`, `down_converter.png` after `"*.down_converter"`, `nco.png` after `"*tone_quality*"`, `fir.png` after `"*frequency_response*"`, `resampler.png` after `"*tone_error*"`, `detections.png` after `"*detected_echoes*"` and `gps.png` after `--long`. In CI they are among the artifacts of the job.
 - Results and each test's output are in `vunit_out/test_output/<test>/`. Tests write their debug files (`.mat`, `.npy`) there too. With `DSP_COPROC_LOG_BUSES=1` in the environment the output also has every transfer on the AXI buses.
-- GHDL is much slower than NVC and Questa: up to 45 minutes for one test at the full size, and more on a slower machine.
+- GHDL is much slower than NVC and Questa: up to 90 minutes for one test at the full size, if the computer is busy with others, and more on a slower machine.
 - A test counts as long if it takes more than 45 minutes on its own. Such tests only run with `--long`. There is one: `gps_one_second` sends one second of a GPS recording through all blocks, which takes about five hours with NVC.
 - The tests `gps_*` need the recording in [test_data](test_data/README.md). `git lfs pull` gets it. `--without-attributes .recording` leaves them out.
 - Tests with the attribute `.known_failure` fail because of a known, open problem in a design; `run.py` names each one where it sets the attribute, and leaves them out unless `--known-failures` is given. At the moment no test has it.
@@ -177,7 +178,9 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | `vivado_board` | the bitstream for the KR260. Its artifacts are the reports, and the archive for the board | after `nvc_sim`: for a tag, and when a push to `main` changes something in the folders of the design, the Python code, the build or the board. Otherwise started by hand |
 | `vivado_ooc` | the build of the coprocessor alone, see above. Its artifacts are the reports and the routed design | started by hand |
 
-All jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free. If no runner is on, GitLab gives up after one to three hours, and the pipeline fails.
+The jobs with the three simulators are divided into the five `PARTS` of `run.py`, each a job of its own: `signals` has the slow tests of the whole coprocessor at its full size. With GHDL these take 70 to 90 minutes each. They run at the same time, for which that job needs a runner with 16 threads and the tag `fpga-16-threads`.
+
+All other jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free. If no runner is on, GitLab gives up after one to three hours, and the pipeline fails.
 
 **A bitstream for a board comes from a tag** such as `v1.2.3`, on a commit whose pipeline on `main` has passed. Before that, start its `questa_sim` and `ghdl_sim` too, because each simulator can find a mistake that the others do not show. Then `git tag -a v1.2.3 -m "..." && git push origin v1.2.3`. The version is in the bitstream then. GitLab keeps every archive with a bitstream for good, but only the one of a tag is easy to find again.
 
