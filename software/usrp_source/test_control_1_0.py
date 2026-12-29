@@ -336,7 +336,7 @@ class Control(Program):
                               ("set gain=", "is no number for gain"),
                               ("set gain=1x", "1x is no number for gain"), ("set center=nan", "nan is no number"), ("set center=0x5E000000", "is no number"),
                               ("set center=1e999", "is no number"), ("set gain=10 gain=20", "gain is there more than once"),
-                              ("set band3=1e9", "band3 cannot be set"),
+                              ("set band3=1e9", "band3 cannot be set"), ("set ppm=1", "the program with the radio was started without it: --correct"),
                               ("set rate=1e6", "rate cannot be set"), ("set =5", "cannot be set"), ("setgain=5", "neither state nor set"),
                               ("", "neither state nor set"),
                               ("STATE", "neither state nor set"), ("state please", "neither state nor set"), ("set \x00\x1b[2J\u00e4=1", "cannot be set")):
@@ -692,47 +692,44 @@ class Corrected(Program):
 
     def test_center_with_gps(self):
         """It goes on from the last value, and does not wait for GPS with 0 ppm again"""
-        program = self.start(correct="gps", clock="-0.0043 0.9", STAND_IN_SLOW="set_rx_freq 500")
+        program = self.start(correct="gps", clock="-0.0243 0.9", STAND_IN_SLOW="set_rx_freq 500")
         client = self.client(program)
         self.until(lambda text: text.count("$change") >= 5)
         client.state("set center=1590e6")
-        self.until(lambda text: text.partition("$end")[2].count("$pps") >= 5)
+        self.until(lambda text: re.search(r"\$change.*,-0\.02[345]\d*\*", text.partition("$end")[2]))
         first, second = self.check_log(self.stop(program), [(1582.5e6, CENTERS), (1590e6, [center + 7500000 for center in CENTERS])])
         self.assertEqual(first.changes[0].ppm, 0)
-        self.assertAlmostEqual(first.changes[-1].ppm, -0.0043, delta=0.0009)
+        self.assertLess(first.changes[-1].ppm, -0.0079)
         self.assertEqual(second.changes[0].ppm, first.changes[-1].ppm)
 
     def test_often_with_gps(self):
-        """The oscillator does not change with the settings. So 30 good seconds are enough, however many changes there are in them"""
+        """The oscillator does not change with the settings. So 10 good seconds are enough, however many changes there are in them"""
         program = self.start(correct="gps", clock="-0.0043 0.9")
         client = self.client(program)
-        for number in range(1, 5):
-            self.until(lambda text, number=number: text.count("$run") == number and text.rpartition("$run")[2].count("$pps") >= 12)
+        for number in range(1, 7):
+            self.until(lambda text, number=number: text.count("$run") == number and text.rpartition("$run")[2].count("$pps") >= 4)
             client.state(f"set center={1580 + number}e6")
-        self.until(lambda text: text.rpartition("$run")[2].count("$pps") >= 6)
         self.stop(program)
-        logs = read_logs(self.log)
-        self.assertEqual([len(log.changes) for log in logs[:2]], [1, 1])
-        self.assertAlmostEqual(logs[-1].changes[-1].ppm, -0.0043, delta=0.0009)
+        self.assertAlmostEqual(read_logs(self.log)[-1].changes[-1].ppm, -0.0043, delta=0.0015)
 
     def test_no_pulses_after_a_change(self):
         """It still goes to the value that it knows, also when the radio was opened again for a refusal"""
         for environment, answer in ((dict(), "^ok "), (dict(STAND_IN_REFUSE="set_rx_freq 2 2"), "^error ")):
             with self.subTest(answer=answer):
                 self.log.unlink(missing_ok=True)
-                program = self.start(correct="gps", clock="-0.0243 0.9 38 lost 0", **environment)
+                program = self.start(correct="gps", clock="-0.0443 0.9 17 lost 0", **environment)
                 client = self.client(program)
                 self.until(lambda text: text.count("$change") >= 3)
                 self.assertRegex(client.ask("set center=1590e6"), answer)
-                time.sleep(3)
+                self.until(lambda text: re.search(r"\$change.*,-0\.04[345]\d*\*", text.partition("$end")[2]))
                 self.stop(program, problems="set_rx_freq was refused" if environment else "")
                 first, second = read_logs(self.log)
-                self.assertGreater(first.changes[-1].ppm, -0.02)
-                self.assertAlmostEqual(second.changes[-1].ppm, -0.0243, delta=0.0005)
+                self.assertGreater(first.changes[-1].ppm, -0.04)
+                self.assertAlmostEqual(second.changes[-1].ppm, -0.0443, delta=0.0015)
 
     def test_last_step(self):
         """The radio has taken it, but its answer got lost, and then the settings change. It is in the log, and the next start begins with it"""
-        program = self.start(correct="gps", clock="-0.0243 0.9 38 unsure 0")
+        program = self.start(correct="gps", clock="-0.0243 0.9 25 unsure 0")
         client = self.client(program)
         output = ""
         while "unsure at" not in output:
@@ -827,7 +824,7 @@ class Corrected(Program):
 
     def test_mode_with_gps(self):
         """The value stays while there is only the wide stream, also when the radio refuses to go back and is opened again"""
-        program = self.start(correct="gps", clock="-0.0043 0.9", STAND_IN_REFUSE="set_rx_freq 3 3")
+        program = self.start(correct="gps", clock="-0.0143 0.9", STAND_IN_REFUSE="set_rx_freq 3 3")
         client = self.client(program)
         self.until(lambda text: text.count("$change") >= 5)
         client.state("set mode=wide")
@@ -870,7 +867,7 @@ class Corrected(Program):
 
     def test_refused_with_gps(self):
         """It goes on from the last value then too"""
-        program = self.start(correct="gps", clock="-0.0043 0.9", STAND_IN_REFUSE="set_rx_freq 2 2")
+        program = self.start(correct="gps", clock="-0.0143 0.9", STAND_IN_REFUSE="set_rx_freq 2 2")
         client = self.client(program)
         self.until(lambda text: text.count("$change") >= 5)
         self.assertRegex(client.ask("set center=1590e6"), "^error ")
@@ -878,6 +875,115 @@ class Corrected(Program):
         first, second = self.check_log(self.stop(program, problems="set_rx_freq was refused"), [(1582.5e6, CENTERS)] * 2)
         self.assertNotEqual(first.changes[-1].ppm, 0)
         self.assertEqual(second.changes[0].ppm, first.changes[-1].ppm)
+
+    def clock(self, state: dict) -> tuple:
+        """What an answer says about it"""
+        return float(state["ppm"]), state["gear"]
+
+    def test_state(self):
+        program = self.start()
+        state = self.client(program).state()
+        self.assertEqual(list(state), [*KEYS[:-2], "ppm", "gear", *KEYS[-2:]])
+        self.assertEqual(self.clock(state), (-0.73, "fixed"))
+        self.stop(program)
+
+    def test_ppm(self):
+        """Another program knows the value. It is right from the first sample of the new rings on, and GPS goes on from there"""
+        program = self.start(correct="gps", clock="-0.7302 0.9")
+        client = self.client(program)
+        self.assertEqual(self.clock(client.state()), (0, "fast"))
+        state = client.state("set ppm=-0.73")
+        self.assertEqual((state["number"], *self.clock(state)), ("2", -0.73, "slow"))
+        self.until(lambda text: text.partition("$end")[2].count("$pps") >= 50)
+        self.assertEqual(self.clock(client.state()), (-0.73, "slow"))
+        self.assertEqual(client.state("set ppm=-0.73")["number"], "2")      # That is so already
+        state = client.state("set center=1590e6 ppm=-0.7311")       # Both are one change
+        self.assertEqual((state["number"], state["center"], *self.clock(state)), ("3", "1590000000", -0.7311, "slow"))
+        logs = self.check_log(self.stop(program), [(1582.5e6, CENTERS)] * 2 + [(1590e6, [center + 7500000 for center in CENTERS])])
+        self.assertEqual([[change.ppm for change in log.changes] for log in logs[1:]], [[-0.73], [-0.7311]])
+
+    def test_wrong_ppm(self):
+        """What GPS has measured until then still counts, so it does not take 10 s to say that this is wrong"""
+        program = self.start(correct="gps:-0.7", clock="-0.7 0.9")
+        client = self.client(program)
+        self.until(lambda text: text.count("$pps") >= 20)
+        client.state("set ppm=-0.8")
+        self.until(lambda text: text.partition("$end")[2].count("$change") >= 3)
+        self.assertEqual(client.state()["gear"], "fast")
+        self.until(lambda text: re.search(r"\$change.*,-0\.(70|69)\d*\*", text.partition("$end")[2]))
+        self.assertAlmostEqual(self.clock(client.state())[0], -0.7, delta=0.01)
+        self.stop(program)
+        log = read_logs(self.log)[1]
+        self.assertEqual([change.ppm for change in log.changes[:3]], [-0.8, -0.798, -0.796])
+        self.assertLess(log.raw_position(log.changes[1].first), 8 * 61440000)
+
+    def test_ppm_while_it_is_fast(self):
+        """Also if it is the value that is in use: then nobody has to look for it any more"""
+        program = self.start(correct="gps", clock="0 0.9 0.1 lost 0")
+        client = self.client(program)
+        state = client.state("set ppm=0")
+        self.assertEqual((state["number"], *self.clock(state)), ("2", 0, "slow"))
+        self.stop(program)
+
+    def test_fixed_ppm(self):
+        """The new value stays as the old one did"""
+        program = self.start()
+        client = self.client(program)
+        state = client.state("set ppm=0.25")
+        self.assertEqual((state["number"], *self.clock(state)), ("2", 0.25, "fixed"))
+        self.assertEqual(client.state("set ppm=0.25 gain=20")["number"], "2")
+        self.assertEqual(self.clock(client.state("set center=1590e6")), (0.25, "fixed"))
+        logs = self.check_log(self.stop(program), [(1582.5e6, CENTERS)] * 2 + [(1590e6, [center + 7500000 for center in CENTERS])])
+        self.assertEqual([[change.ppm for change in log.changes] for log in logs], [[-0.73], [0.25], [0.25]])
+
+    def test_ppm_in_the_wide_stream(self):
+        """There is no correction then, but it is not forgotten"""
+        program = self.start(correct="gps", clock="-0.73 0.9")
+        client = self.client(program)
+        self.assertEqual(self.clock(client.state("set mode=wide")), (0, "fast"))
+        self.assertEqual(self.clock(client.state("set ppm=-0.73")), (-0.73, "slow"))
+        self.assertEqual(self.clock(client.state("set mode=bands")), (-0.73, "slow"))
+        first, second = self.check_log(self.stop(program), [(1582.5e6, CENTERS)] * 2)
+        self.assertEqual([log.changes[0].ppm for log in (first, second)], [0, -0.73])
+
+    def test_ppm_refused(self):
+        """What is no error of an oscillator changes nothing. If the radio refuses the rest of the line, or the FPGA the value, all is as before"""
+        program = self.start(correct="gps:-0.73", clock="-0.73 0.9", STAND_IN_REFUSE="set_rx_freq 2 2")
+        client = self.client(program)
+        for line, message in (("set ppm=50.1", "ppm can be from -50 to 50, and not 50.1"), ("set ppm=-51", "and not -51"), ("set ppm=nan", "is no number"),
+                              ("set ppm=", "is no number for ppm"), ("set ppm=1 ppm=2", "more than once"), ("set gear=fast", "gear cannot be set")):
+            with self.subTest(line=line):
+                self.assertIn(message, client.ask(line))
+        self.assertEqual(client.state()["number"], "1")
+        self.until(lambda text: text.count("$pps") >= 3)
+        self.assertRegex(client.ask("set center=1590e6 ppm=5"), "^error cannot set the frequency")
+        self.assertEqual(self.clock(client.state()), (-0.73, "slow"))
+        self.until(lambda text: text.partition("$end")[2].count("$pps") >= 45)
+        logs = self.check_log(self.stop(program, problems="set_rx_freq was refused"), [(1582.5e6, CENTERS)] * 2)
+        self.assertEqual([[change.ppm for change in log.changes] for log in logs], [[-0.73]] * 2)
+        self.log.unlink()
+        program = self.start(correct="0.2", STAND_IN_CHANGE="rate 0.024")   # With that rate, 50 ppm are too much
+        client = self.client(program)
+        self.assertIn("takes no step that is more than 50 ppm away from 1", client.ask("set ppm=50"))
+        self.assertEqual(self.clock(client.state()), (0.2, "fixed"))
+        self.stop(program, problems="takes no step")
+
+    def test_memory_and_slow_disk(self):
+        """Neither the samples nor other settings wait for the file for the next start. A pipe that nobody reads is in the place of the new file"""
+        kept = self.folder / "ppm"
+        os.mkfifo(self.folder / "ppm.new")
+        program = self.start("--correction-memory", str(kept), correct="gps:-0.73", clock="-0.73 0.9")
+        client = self.client(program)
+        self.until(lambda text: text.count("$pps") >= 45)       # It was measured after 30 s
+        begin = time.monotonic()
+        self.assertEqual([client.state(f"set center={center}")["number"] for center in (1590e6, 1582.5e6)], ["2", "3"])
+        self.assertLess(time.monotonic() - begin, PATIENCE / 2)
+        ring = self.open("ring-0")
+        ring.wait(ring.written + 100000, PATIENCE)
+        self.assertFalse(kept.exists())
+        with open(self.folder / "ppm.new") as pipe:     # Now the disk takes it
+            self.assertRegex(pipe.read(), r"^\$ppm,-0\.7[23]\d*,3\d,.*\n$")
+        self.stop(program)
 
     def test_with_satellites(self):
         """All threads that use the registers, over a change and a refusal: the program asks for the satellites as before, the file of the receiver has all

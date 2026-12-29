@@ -19,6 +19,7 @@ bool clock_registers::set(const char *text) {
     if (std::sscanf(text, "%lf %lf %n", &ppm, &pace, &length) != 2)
         return false;
     events = text + length;
+    asked_at = std::chrono::steady_clock::now();
     return true;
 }
 
@@ -215,7 +216,9 @@ int clock_registers::delay() {
 
 /* Some time, between two questions for the state */
 void clock_registers::pass() {
-    const long double end = now + static_cast<long double>(pace), rate = oscillator * (1 + static_cast<long double>(ppm) * 1e-6L);
+    const auto before_this = std::exchange(asked_at, std::chrono::steady_clock::now());
+    const long double passed = pace > 0 ? static_cast<long double>(pace) : std::chrono::duration<long double>(asked_at - before_this).count();
+    const long double end = now + passed, rate = oscillator * (1 + static_cast<long double>(ppm) * 1e-6L);
     for (; next_pulse + shift <= end; next_pulse++) {
         if (has_pulses)
             pulse(cycles + (next_pulse + shift - now) * rate);

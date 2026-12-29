@@ -11,9 +11,11 @@
 #include <fcntl.h>
 #include <getopt.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cinttypes>
@@ -72,12 +74,15 @@ void on_signal(int) {
                "  --stream ARGS      for UHD, spp=4080 for sc8 (what fits into such a frame) and nothing for the others if not given. Not with --channelizer\n"
                "  --gps FILE         puts what the GPS receiver on the board of the radio says behind the end of this file: where it is, the time, and by how\n"
                "                     much the oscillator of the radio is wrong. Only with an FPGA that has registers for it. It changes no samples\n"
-               "  --correct gps|PPM  only with --channelizer: the FPGA makes the samples that a radio with a right oscillator would have. PPM is how wrong\n"
-               "                     it is, such as -0.73 if it is too slow. With gps the radio measures that with its GPS receiver, all the time\n"
+               "  --correct gps|gps:PPM|PPM   only with --channelizer: the FPGA makes the samples that a radio with a right oscillator would have. PPM is\n"
+               "                     how wrong it is, such as -0.73 if it is too slow. With gps the radio measures that with its GPS receiver, all the time.\n"
+               "                     With gps:PPM it begins with this value\n"
+               "  --correction-memory FILE   only with --correct gps: keeps there what GPS has measured, and begins with it the next time. One for each radio\n"
                "  --correction-log FILE   puts behind the end of this file what --correct does, and when the pulses of the GPS receiver came. From it\n"
                "                     clock_log_1_0.py calculates which sample of the radio each one was, and its time\n"
                "  --control PATH     makes a Unix socket there, over which other programs of the same user can ask for the settings and change them while\n"
-               "                     samples come: the center, that of each band, the gain, and wide or --channelizer. Not with --cached. See README.md\n"
+               "                     samples come: the center, that of each band, the gain, wide or --channelizer, and the PPM of --correct. Not with\n"
+               "                     --cached. See README.md\n"
                "  --seconds X        stop after so much time. Without it, it runs until SIGINT or SIGTERM\n"
                "  --report X         seconds between two lines about losses and level: 10 if not given\n",
                code ? stderr : stdout);
@@ -96,10 +101,16 @@ std::string text(const char *format, Values... values) {
     return result;
 }
 
-double number(const char *value, const char *option) {
+/* All of the text has to be a number. NAN if it is not */
+double number_in(const std::string &all) {
     char *end;
-    const double result = std::strtod(value, &end);
-    if (end == value || *end || !std::isfinite(result) || result < 0) {
+    const double result = std::strtod(all.c_str(), &end);
+    return all.empty() || *end ? NAN : result;
+}
+
+double number(const char *value, const char *option) {
+    const double result = number_in(value);
+    if (!std::isfinite(result) || result < 0) {
         std::fprintf(stderr, "usrp_source: %s is no number for --%s\n", value, option);
         std::exit(2);
     }
@@ -170,14 +181,21 @@ constexpr auto patience = std::chrono::seconds(1);  /* for something that takes 
 /* When the radio does not answer or refuses a step, the next try comes after the first time, and from the fifth one on after the second time */
 constexpr int many = 5;
 constexpr std::chrono::milliseconds soon(500), later(5000);
-/* With GPS. A receiver of satellites has to follow each change: 0.001 ppm are 1.6 Hz at L1, and ten of them in a second are as when a car
- * speeds up with 3 m/s^2 */
+/* With GPS there are two gears. The slow one is for a value that is nearly right: it takes the mean of many seconds. The fast one is for a value that nobody
+ * knows, or that is wrong. Receivers of satellites have to follow each change: 0.001 ppm are 1.6 Hz at L1, and ten of them in a second are as when a car
+ * speeds up with 3 m/s^2. Twice as much is the most that the loops of our own receiver follow. With 0.003 it gives BeiDou B1C up, whose loop is the slowest */
 constexpr double largest_change = 0.001;            /* ppm in each pause */
+constexpr double fast_change = 0.002;               /* the same in the fast gear */
 constexpr double smallest_change = 0.0005;          /* Less is not worth it */
+constexpr double far = 0.05;                        /* ppm. If the newest seconds are so far away from the value, it is wrong. Noise of 30 ns never does that */
+constexpr int64_t short_seconds = 10;               /* that are enough for the fast gear, and to see if the value is wrong */
 constexpr double wild = 0.2;                        /* ppm away from the median: such a second does not count, */
 constexpr double wild_deviations = 9;               /* if this is also so many times as far as half of the others are */
 constexpr int64_t least_seconds = 30, most_seconds = 120, seconds_between = 10;
 constexpr auto too_old = std::chrono::seconds(60);
+/* The file for the next start gets the first good value at once, and then a new one each minute: in a car the power just goes off */
+constexpr int measurements_between = 6;             /* There is one each 10 s */
+constexpr double most_remembered = 49;              /* ppm. With 50 the FPGA could refuse it, and what is in a file must not keep the program from beginning */
 }  // namespace correction
 
 /* Whole numbers, so that the steps are the same to the last bit on every processor, and in dsp_coproc_python/clock_log_1_0.py. With doubles they are
@@ -235,12 +253,13 @@ std::string argument(const std::string &arguments, const std::string &key) {
 
 struct settings {
     double rate = 61.44e6, center = channelizer::usual_center, gain = 50, seconds = INFINITY, report = 10, repeat = 65536, bytes = 0;
-    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring, gps, control, correction_log;
+    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring, gps, control, correction_log, correction_memory;
     std::string device = "type=b200";
     uint32_t bits = 8;
     bool cached = false, channelizer = false, has_stream = false;
     bool correct = false, correct_with_gps = false;     /* for the bands. The wide stream is as the radio takes it */
     double ppm = 0;     /* to begin with */
+    bool knows_ppm = false;     /* that is what somebody has said or measured, and not only a beginning */
     double away[channelizer::number_of_bands];   /* Hz: the centers of the bands from that of the radio */
 
     settings() {
@@ -421,6 +440,7 @@ public:
         }
         result.bits = now.bits;
         result.antenna = now.antenna;
+        result.most_ppm = now.correct ? correction::limit : 0;
         result.no_bands = now.rate == channelizer::rate ? "" : "the mode bands is only for --rate 61.44e6";
         result.number = number;
         return result;
@@ -607,6 +627,34 @@ unsigned checksum(const std::string &characters) {
     return result;
 }
 
+/* A line with $ and a right checksum */
+bool is_right(const std::string &line) {
+    const size_t star = line.size() - 3;
+    return line.size() > 8 && line[0] == '$' && line[star] == '*' && line.substr(star + 1) == text("%02X", checksum(line.substr(1, star - 1)));
+}
+
+/* Of such a line, with the $ and without the checksum */
+std::vector<std::string> fields_of(const std::string &line) {
+    std::vector<std::string> fields(1);
+    for (const char character : line.substr(0, line.size() - 3)) {
+        if (character == ',')
+            fields.emplace_back();
+        else
+            fields.back() += character;
+    }
+    return fields;
+}
+
+std::string computer_time() {
+    timespec now;
+    std::tm parts_of_it;
+    clock_gettime(CLOCK_REALTIME, &now);
+    gmtime_r(&now.tv_sec, &parts_of_it);
+    char result[32];
+    std::strftime(result, sizeof result, "%Y-%m-%dT%H:%M:%S", &parts_of_it);
+    return result + text(".%03dZ", static_cast<int>(now.tv_nsec / 1000000));
+}
+
 /* On the disk every second, so not more gets lost when the power goes off. Whether that worked: if not, errno says why */
 bool save(std::FILE *file, std::chrono::steady_clock::time_point &synced) {
     if (std::fflush(file))
@@ -744,20 +792,9 @@ private:
         sentence.clear();
     }
 
-    static bool is_right(const std::string &line) {
-        const size_t star = line.size() - 3;
-        return line.size() > 8 && line[0] == '$' && line[star] == '*' && line.substr(star + 1) == text("%02X", checksum(line.substr(1, star - 1)));
-    }
-
     /* The satellites of GGA, and the time of RMC for the next line about the clock */
     void understand() {
-        std::vector<std::string> fields(1);
-        for (const char character : sentence.substr(0, sentence.size() - 3)) {
-            if (character == ',')
-                fields.emplace_back();
-            else
-                fields.back() += character;
-        }
+        const std::vector<std::string> fields = fields_of(sentence);
         const std::string kind = fields[0].size() == 6 ? fields[0].substr(3) : "";
         {
             const std::lock_guard<std::mutex> lock(mutex);
@@ -787,11 +824,14 @@ private:
     }
 };
 
-/* How wrong the oscillator is, from the seconds of the GPS receiver on the board. The radio has counted how long they were */
+/* How wrong the oscillator is, from the seconds of the GPS receiver on the board. The radio has counted how long they were.
+ *
+ * It has two gears, see namespace correction. It begins in the fast one, or in the slow one if somebody knows the value. It is slow as soon as there are 30 s
+ * and the value is in use, and only fast again if the newest seconds are far away from it. The numbers come from a simulation with noise on the pulses */
 class clock_average {
 public:
-    /* The register of gps::CLOCK now, and when it was read. Whether there is a new value */
-    bool take(uint64_t reading, std::chrono::steady_clock::time_point now) {
+    /* The register of gps::CLOCK now, when it was read, and the ppm that are in use. Whether there is a new value */
+    bool take(uint64_t reading, std::chrono::steady_clock::time_point now, double in_use) {
         const auto count = static_cast<uint16_t>((reading >> 48) - (last >> 48));
         const uint64_t periods = (reading - last) & 0xFFFFFFFFFFFF;
         if (known && !count)
@@ -811,13 +851,32 @@ public:
             return false;
         seconds.push_back(next);
         since += count;
-        while (length() - seconds.front().count >= correction::most_seconds)
-            seconds.pop_front();
-        if (length() < correction::least_seconds || (has_value && since < correction::seconds_between))
+        keep(correction::most_seconds);
+        if (length() < correction::short_seconds)
+            return false;
+        if (has_value && is_far()) {
+            keep(correction::short_seconds);    /* What was before does not count any more */
+            fast = true;
+        } else if (fast && has_value && length() >= correction::least_seconds && std::fabs(value - in_use) <= correction::largest_change) {
+            fast = false;
+        }
+        if (!fast && (length() < correction::least_seconds || since < correction::seconds_between))
             return false;
         since = 0;
         return calculate();
     }
+
+    /* Somebody knows the value. GPS goes on from there */
+    void begins_with(double ppm) {
+        value = ppm;
+        has_value = true;
+        fast = false;
+    }
+
+    bool is_fast() const { return fast; }
+
+    /* Seconds in the last mean of the slow gear, once for each one, and otherwise 0. So the value has been measured, and is not only what somebody has said */
+    int64_t take_measured() { return std::exchange(measured_seconds, 0); }
 
     /* The radio was opened again, so the register has begun anew. The seconds from before still count */
     void register_begins_anew() { known = false; }
@@ -829,6 +888,8 @@ public:
             result += one.count;
         return result;
     }
+    /* So many that they say something */
+    bool is_enough() const { return length() >= least(); }
     /* There are pulses */
     bool alive(std::chrono::steady_clock::time_point now) const { return known && now - heard < gps::silence; }
 
@@ -840,9 +901,35 @@ private:
     std::deque<measured> seconds;
     uint64_t last = 0;
     int64_t since = 0;          /* seconds since the value */
-    bool known = false, has_value = false;
+    int64_t measured_seconds = 0;
+    bool known = false, has_value = false, fast = true;
     double value = 0;
     std::chrono::steady_clock::time_point heard;
+
+    int64_t least() const { return fast ? correction::short_seconds : correction::least_seconds; }
+
+    /* The newest ones, as few as make so many seconds */
+    void keep(int64_t wanted) {
+        while (length() - seconds.front().count >= wanted)
+            seconds.pop_front();
+    }
+
+    /* Both halves of the newest seconds are far away from the value, on the same side. One pulse that is wrong changes only one half, or both in opposite
+     * directions, and so do all pulses if they are later from one on */
+    bool is_far() const {
+        measured halves[2] = {};
+        int64_t taken = 0;
+        for (auto one = seconds.rbegin(); one != seconds.rend() && taken < correction::short_seconds; ++one) {
+            measured &half = halves[taken < correction::short_seconds / 2 ? 0 : 1];
+            half.count += one->count;
+            half.excess += one->excess;
+            taken += one->count;
+        }
+        if (!halves[1].count) /* The newest one is very long, because the program was busy or there was no correction for a while */
+            return false;
+        const double a = halves[0].ppm() - value, b = halves[1].ppm() - value;
+        return std::min(a, b) > correction::far || std::max(a, b) < -correction::far;
+    }
 
     static double median(std::vector<double> values) {
         const auto place = values.begin() + static_cast<ptrdiff_t>(values.size() / 2);
@@ -867,7 +954,11 @@ private:
                 sum.excess += one.excess;
             }
         }
-        if (2 * sum.count < correction::least_seconds || (has_value && std::fabs(sum.ppm() - value) <= correction::smallest_change))
+        if (2 * sum.count < least())
+            return false;
+        if (!fast && sum.count >= correction::least_seconds) /* also if that changes nothing, because the value was right */
+            measured_seconds = sum.count;
+        if (has_value && std::fabs(sum.ppm() - value) <= correction::smallest_change)
             return false;
         value = std::round(sum.ppm() * 1e6) / 1e6;
         has_value = true;
@@ -958,6 +1049,122 @@ private:
     }
 };
 
+/* The file of --correction-memory: what GPS has measured, for the next start. It has one line, like those of the log:
+ *
+ *     $ppm,-0.729963,120,2026-12-29T10:03:11.250Z*5A      the oscillator was 0.729963 ppm too slow, a mean of 120 seconds, and the time of this computer
+ *
+ * A thread of its own writes it, as with the log. It is always a new file that takes the place of the old one, so one of them is there, and whole, whenever the
+ * power goes off */
+class correction_memory {
+public:
+    /* Only an ordinary file: another one would take the place of /dev/null */
+    explicit correction_memory(const std::string &where) : path(where) {
+        struct stat info;
+        if (!stat(path.c_str(), &info) && !S_ISREG(info.st_mode))
+            throw failure(text("cannot keep the correction of the clock in %s: it is no ordinary file", path.c_str()));
+        thread = std::thread([this] { work(); });
+    }
+
+    /* The last value is in the file then */
+    ~correction_memory() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            ends = true;
+        }
+        wake.notify_all();
+        thread.join();
+    }
+    correction_memory(const correction_memory &) = delete;
+    correction_memory &operator=(const correction_memory &) = delete;
+
+    /* What was measured the last time. NAN if nobody knows, and then a line says why */
+    double ppm() const {
+        std::FILE *file = std::fopen(path.c_str(), "r");
+        if (!file && errno == ENOENT) {
+            std::printf("correction of the clock: there is no value in %s yet\n", path.c_str());
+            return NAN;
+        }
+        std::string reason = file ? "it is damaged" : std::strerror(errno);
+        if (file) {
+            char bytes[200];    /* more than a line has */
+            const std::string all(bytes, std::fread(bytes, 1, sizeof bytes, file)), first = all.substr(0, all.find('\n'));
+            std::fclose(file);
+            const std::vector<std::string> fields = is_right(first) ? fields_of(first) : std::vector<std::string>();
+            const double result = fields.size() == 4 && fields[0] == "$ppm" ? number_in(fields[1]) : NAN;
+            if (std::fabs(result) <= correction::most_remembered) {
+                std::printf("correction of the clock: %+.4f ppm from %s, a mean of %s s until %s\n", result, path.c_str(), fields[2].c_str(),
+                            fields[3].c_str());
+                return result;
+            }
+            if (!std::isnan(result))
+                reason = "no oscillator is wrong by " + fields[1] + " ppm";
+        }
+        std::fprintf(stderr, "usrp_source: the correction of the clock begins without %s: %s\n", path.c_str(), reason.c_str());
+        return NAN;
+    }
+
+    /* Another measurement, which comes each 10 s. Never waits for the disk */
+    void keep(double ppm, int64_t seconds) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        line = text("ppm,%.6f,%" PRId64 ",%s", ppm, seconds, computer_time().c_str());
+        if (!(measurements++ % correction::measurements_between)) {
+            due = true;
+            wake.notify_all();
+        }
+    }
+
+private:
+    const std::string path;
+    std::thread thread;
+    std::mutex mutex;           /* for all below */
+    std::condition_variable wake;
+    bool ends = false, due = false;
+    uint64_t measurements = 0;
+    std::string line;           /* that is not in the file yet */
+
+    void work() {
+        take_ordinary_priority();
+        std::string problem;
+        for (std::unique_lock<std::mutex> lock(mutex);;) {
+            wake.wait(lock, [this] { return ends || due; });
+            due = false;
+            const std::string next = std::exchange(line, "");
+            if (next.empty()) /* It ends, and all is written */
+                return;
+            lock.unlock();
+            const std::string reason = write(text("$%s*%02X\n", next.c_str(), checksum(next)));
+            if (!reason.empty() && reason != problem)
+                std::fprintf(stderr, "usrp_source: the correction of the clock is not kept for the next start: %s\n", reason.c_str());
+            problem = reason;
+            lock.lock();
+        }
+    }
+
+    /* Why that did not work, or nothing. It is tried again with the next value */
+    std::string write(const std::string &all) const {
+        const std::string other = path + ".new";
+        std::FILE *file = std::fopen(other.c_str(), "w");
+        if (!file)
+            return std::strerror(errno);
+        std::chrono::steady_clock::time_point never;
+        std::string reason;
+        if (std::fputs(all.c_str(), file) < 0 || !save(file, never))
+            reason = std::strerror(errno);
+        std::fclose(file);
+        if (reason.empty() && std::rename(other.c_str(), path.c_str()))
+            reason = std::strerror(errno);
+        if (!reason.empty())
+            (void)std::remove(other.c_str());
+        return reason;
+    }
+};
+
+/* What the correction is now, for other threads that want to know it at any time */
+struct clock_in_use {
+    std::atomic<double> ppm{0};
+    std::atomic<bool> fast{false};
+};
+
 /* What --correct has to do while samples come, in a thread of its own, because an answer of the radio can take long and the samples do not wait. It belongs to
  * one "on" of the channelizer: it has to end before the radio gets other settings.
  *
@@ -975,9 +1182,10 @@ private:
  * then nobody knows any more which time the samples have. */
 class clock_correction {
 public:
-    /* seconds: what was measured before, and what gets measured. file: nullptr if there is none */
-    clock_correction(radio &with, const settings &wanted, clock_average &seconds, correction_log *file)
-        : usrp(with), has_gps(wanted.correct_with_gps), log(file), average(seconds), current(wanted.ppm), target(seconds.ppm(wanted.ppm)) {
+    /* seconds: what was measured before, and what gets measured. now: what others can read. The two files are nullptr if there is none */
+    clock_correction(radio &with, const settings &wanted, clock_average &seconds, clock_in_use &now, correction_log *file, correction_memory *next_start)
+        : usrp(with), has_gps(wanted.correct_with_gps), log(file), memory(next_start), average(seconds), shown(now), current(wanted.ppm),
+          target(seconds.ppm(wanted.ppm)) {
         using namespace correction;
         const uint64_t state = usrp.read(STATE);
         start = state >> 16 & 0xFFFF;
@@ -1062,10 +1270,12 @@ private:
     radio &usrp;
     const bool has_gps;
     correction_log *const log;
+    correction_memory *const memory;
     uint64_t start;             /* the number of it */
     uint32_t changes = 0, pulse = 0;
     position in_use{};
     clock_average &average;
+    clock_in_use &shown;
     double current, target;     /* ppm. The first one is only changed with the mutex */
     /* An APPLY that has not happened yet */
     bool asked = false, said = false;
@@ -1142,12 +1352,16 @@ private:
         if (has_gps) {
             const uint64_t reading = usrp.read(gps::CLOCK);
             const auto now = std::chrono::steady_clock::now();
-            if (average.take(reading, now))
+            if (average.take(reading, now, current))
                 target = average.ppm(target);
-            const int64_t length = average.length();
-            const std::string from = !average.alive(now)                        ? ", no pulses from GPS"
-                                     : length < correction::least_seconds ? ", waits for GPS"
-                                                                          : text(", from %d s of GPS", static_cast<int>(length));
+            shown.fast = average.is_fast();
+            const int64_t measured = average.take_measured();
+            if (measured && memory)
+                memory->keep(average.ppm(target), measured);
+            const std::string gear = average.is_fast() ? ", fast" : ", slow";
+            const std::string from = !average.alive(now)    ? ", no pulses from GPS"
+                                     : !average.is_enough() ? gear + ", waits for GPS"
+                                                            : gear + text(", from %d s of GPS", static_cast<int>(average.length()));
             const std::lock_guard<std::mutex> lock(mutex);
             source = from;
         }
@@ -1183,6 +1397,7 @@ private:
                 current = asked_ppm;
                 refusing.clear();
             }
+            shown.ppm = current;
             add_change();
         } else if (asked && state & (STEP_REFUSED | APPLY_REFUSED)) {
             asked = said = false;
@@ -1214,7 +1429,7 @@ private:
         using namespace correction;
         if (asked || current == target || std::chrono::steady_clock::now() < not_before)
             return;
-        const double next = std::clamp(target, current - largest_change, current + largest_change);
+        const double most = average.is_fast() ? fast_change : largest_change, next = std::clamp(target, current - most, current + most);
         asked_ppm = std::round(next * 1e6) / 1e6;
         usrp.write_steps(asked_ppm);
         asked = true; /* also if the radio gets it and its answer gets lost */
@@ -1229,16 +1444,6 @@ private:
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             look();
         }
-    }
-
-    static std::string computer_time() {
-        timespec now;
-        std::tm parts_of_it;
-        clock_gettime(CLOCK_REALTIME, &now);
-        gmtime_r(&now.tv_sec, &parts_of_it);
-        char result[32];
-        std::strftime(result, sizeof result, "%Y-%m-%dT%H:%M:%S", &parts_of_it);
-        return result + text(".%03dZ", static_cast<int>(now.tv_nsec / 1000000));
     }
 
     void add(const std::string &line) {
@@ -1538,8 +1743,10 @@ struct reception {
     std::unique_ptr<file_to_write> gps_file;
     std::unique_ptr<gps_log> gps;
     std::unique_ptr<correction_log> log;
+    correction_memory *memory = nullptr;    /* if there is one */
     clock_average average;  /* of the oscillator, which does not change with the settings */
-    std::unique_ptr<clock_correction> correction;   /* if there is one: not for the wide stream. It uses the two above */
+    std::shared_ptr<clock_in_use> clock = std::make_shared<clock_in_use>();     /* The control socket has it too, and may live longer */
+    std::unique_ptr<clock_correction> correction;   /* if there is one: not for the wide stream. It uses the four above */
     progress state;
     uint64_t number = 1;    /* how often there were rings */
 
@@ -1573,15 +1780,20 @@ void report(const reception &now, radio &usrp, bool has_bands) {
     std::fflush(stdout);
 }
 
-/* ppm, and negative for an oscillator that is too slow */
-double error_of_clock(const char *value) {
-    char *end;
-    const double result = std::strtod(value, &end);
-    if (end == value || *end || !(std::fabs(result) <= correction::limit)) {
-        std::fprintf(stderr, "usrp_source: --correct %s is neither gps nor a number from %.0f to %.0f ppm\n", value, -correction::limit, correction::limit);
+/* --correct: gps, gps:PPM or PPM, which is negative for an oscillator that is too slow */
+void read_correction(const char *value, settings &wanted) {
+    wanted.correct = true;
+    wanted.correct_with_gps = !std::strncmp(value, "gps", 3);
+    wanted.knows_ppm = std::strcmp(value, "gps") != 0;
+    wanted.ppm = 0;
+    if (!wanted.knows_ppm)
+        return;
+    wanted.ppm = number_in(!std::strncmp(value, "gps:", 4) ? value + 4 : value);
+    if (!(std::fabs(wanted.ppm) <= correction::limit)) {
+        std::fprintf(stderr, "usrp_source: --correct %s is not gps, gps:PPM or PPM, with a number from %.0f to %.0f\n", value, -correction::limit,
+                     correction::limit);
         std::exit(2);
     }
-    return result;
 }
 
 settings read_options(int argc, char **argv) {
@@ -1590,7 +1802,7 @@ settings read_options(int argc, char **argv) {
                                      {"format", 1, nullptr, 'f'}, {"antenna", 1, nullptr, 'a'}, {"clock", 1, nullptr, 'k'},  {"device", 1, nullptr, 'd'},
                                      {"stream", 1, nullptr, 's'}, {"seconds", 1, nullptr, 'S'}, {"report", 1, nullptr, 'e'}, {"channelizer", 0, nullptr, 'n'},
                                      {"gps", 1, nullptr, 'G'},    {"help", 0, nullptr, 'h'},    {"control", 1, nullptr, 'O'}, {"correct", 1, nullptr, 'o'},
-                                     {"correction-log", 1, nullptr, 'l'}, {nullptr, 0, nullptr, 0}};
+                                     {"correction-log", 1, nullptr, 'l'}, {"correction-memory", 1, nullptr, 'M'}, {nullptr, 0, nullptr, 0}};
     settings wanted;
     bool has_repeat = false;
     for (int found; (found = getopt_long(argc, argv, "", options, nullptr)) != -1;) {
@@ -1613,12 +1825,9 @@ settings read_options(int argc, char **argv) {
         case 'e': wanted.report = number(optarg, "report"); break;
         case 'G': wanted.gps = optarg; break;
         case 'O': wanted.control = optarg; break;
-        case 'o':
-            wanted.correct = true;
-            wanted.correct_with_gps = !std::strcmp(optarg, "gps");
-            wanted.ppm = wanted.correct_with_gps ? 0 : error_of_clock(optarg);
-            break;
+        case 'o': read_correction(optarg, wanted); break;
         case 'l': wanted.correction_log = optarg; break;
+        case 'M': wanted.correction_memory = optarg; break;
         case 'h': usage(0);
         default: usage(2);
         }
@@ -1633,6 +1842,10 @@ settings read_options(int argc, char **argv) {
     }
     if ((wanted.correct && !wanted.channelizer) || (!wanted.correction_log.empty() && !wanted.correct)) {
         std::fputs("usrp_source: --correct is only for --channelizer, and --correction-log only for --correct\n", stderr);
+        std::exit(2);
+    }
+    if (!wanted.correction_memory.empty() && (!wanted.correct_with_gps || wanted.correction_memory == wanted.correction_log)) {
+        std::fputs("usrp_source: --correction-memory is only for --correct gps, and needs a file of its own\n", stderr);
         std::exit(2);
     }
     if (!wanted.control.empty() && wanted.cached) { /* The channelizer cannot do that, and the rings could not tell their readers that they are over */
@@ -1672,8 +1885,10 @@ void read_registers(radio &usrp, const settings &wanted, reception &running) {
         running.gps = std::make_unique<gps_log>(usrp, running.gps_file->number);
     if (!running.log && !wanted.correction_log.empty())
         running.log = std::make_unique<correction_log>(wanted.correction_log);
+    running.clock->ppm = wanted.ppm;
+    running.clock->fast = running.average.is_fast();
     if (wanted.channelizer && wanted.correct)
-        running.correction = std::make_unique<clock_correction>(usrp, wanted, running.average, running.log.get());
+        running.correction = std::make_unique<clock_correction>(usrp, wanted, running.average, *running.clock, running.log.get(), running.memory);
 }
 
 /* Other settings while samples come: the rings end, and there are new ones, which begin at sample 0. When this returns, samples come into them. The radio
@@ -1684,13 +1899,19 @@ void read_registers(radio &usrp, const settings &wanted, reception &running) {
  * to another frequency after that: samples would come, but nothing would be in them. The log is for the radio as it was, whose counters begin anew then.
  *
  * The correction of the clock begins anew in both cases, but with the error of the oscillator that it had, and what was measured: that does not change with
- * the settings */
+ * the settings. If somebody knows the error, it begins with that, and what was measured still says if it is right */
 std::string change(radio &usrp, const change_of_radio &wish, settings &now, const sample_memory &memory, reception &running) {
     if (running.correction) {
         running.correction->finish();   /* because its thread uses what changes now */
         now.ppm = running.correction->ppm();
     }
-    const settings before = with(now, wish.from), wanted = with(now, wish.to);
+    const settings before = with(now, wish.from);
+    settings wanted = with(now, wish.to);
+    const clock_average measured = running.average;
+    if (!std::isnan(wish.ppm)) {
+        wanted.ppm = wish.ppm;
+        running.average.begins_with(wish.ppm);
+    }
     std::string problem;
     const auto begin = [&](const settings &next) {
         running.correction.reset();
@@ -1716,6 +1937,7 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
         running.correction.reset();
         running.gps.reset();
         usrp.open(before);
+        running.average = measured;
         running.average.register_begins_anew();
         begin(before);
     }
@@ -1727,6 +1949,15 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
 
 /* Until it is stopped, or the radio fails */
 void run(settings wanted, const sample_memory &memory) {
+    std::unique_ptr<correction_memory> remembered;
+    if (!wanted.correction_memory.empty()) {
+        remembered = std::make_unique<correction_memory>(wanted.correction_memory);
+        const double ppm = wanted.knows_ppm ? NAN : remembered->ppm(); /* What somebody has said counts more */
+        if (!std::isnan(ppm)) {
+            wanted.ppm = ppm;
+            wanted.knows_ppm = true;
+        }
+    }
     radio usrp(wanted);
     std::unique_ptr<control_socket> control; /* It ends before the radio, because it uses it */
     if (!wanted.control.empty())
@@ -1736,11 +1967,18 @@ void run(settings wanted, const sample_memory &memory) {
     std::memset(memory.ring.data, 0, memory.ring.bytes);
     reception running;
     running.samples = make_output(usrp, wanted, memory);
+    running.memory = remembered.get();
+    if (wanted.knows_ppm)
+        running.average.begins_with(wanted.ppm);
     read_registers(usrp, wanted, running);
     try {
         usrp.start();
-        if (control)
-            control->begin(usrp.state(wanted, running.number), [&](double gain) { return usrp.set_gain(gain); });
+        if (control) {
+            const auto clock = [now = running.clock, has_gps = wanted.correct_with_gps] {
+                return clock_state{now->ppm, !has_gps ? "fixed" : now->fast ? "fast" : "slow"};
+            };
+            control->begin(usrp.state(wanted, running.number), [&](double gain) { return usrp.set_gain(gain); }, clock);
+        }
         for (double next = wanted.report; !stop && running.seconds() < wanted.seconds;) {
             if (control && control->wants()) {
                 report(running, usrp, wanted.channelizer);

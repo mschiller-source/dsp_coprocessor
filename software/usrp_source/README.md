@@ -101,11 +101,14 @@ connection. A line has at most 1000 bytes with its end, `\n`.
 
 | Line | Answer |
 | --- | --- |
-| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 number=1 busy=0` |
+| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 ppm=-0.73 gear=slow number=1 busy=0` |
 | `set KEY=VALUE`, and more of them | The same with the new settings, as soon as samples come with them. Or `error` and why, and then all is as before |
 | Anything else | `error` and why |
 
 - **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, and `gain` in dB. All of a line happen together, or none.
+- **`ppm` and `gear`** are only there with [`--correct`](#as-if-the-oscillator-had-been-right): what the correction is now, and `fixed`, `fast` or `slow`.
+  `set ppm=-0.73` is for a program that knows how wrong the oscillator is, such as a receiver with a position. With `--correct gps`, GPS goes on from there.
+  Otherwise it is the new fixed value.
 - **The bands move with `center`,** but for those that are in the same line. A band has to be inside the wide stream: at most 23.04, 28.16 and 25.6 MHz from the center.
 - **`number`** counts how often there were new rings, and `busy=1` says that a change is on its way. In the mode `wide`, the bands are where they would be.
 - **The gain changes at once,** and the samples go on. So do the bands while the mode is `wide`, and what is as asked for already changes nothing.
@@ -158,19 +161,43 @@ build/software/usrp_source --channelizer --correct gps --correction-log clock.lo
 
 **It works with a real radio,** a B210 clone with a Kintex-7 on a Raspberry Pi 4. The radio makes a line at 880 MHz from its own oscillator, and `--correct` moved it as calculated: `-0.71` by
 -624.75 Hz instead of -624.80 Hz, with steps of 0.125 Hz in the measurement. In 4 minutes with `gps` it had the right value after 120 s. From then on there were 61,440,000.15 corrected
-samples in a second of GPS, which is 0.002 ppm off. The accuracy of single times below is calculated.
+samples in a second of GPS, which is 0.002 ppm off. That was before there was a fast gear, which has not run with a radio yet. The times and the accuracy below
+are calculated.
 
 | `--correct` | |
 | --- | --- |
 | not given | Everything as without this. If a program that was killed has left the correction switched on, it is switched off |
 | `-0.73` | The oscillator is 0.73 ppm too slow. A positive number is for one that is too fast, as in `$PDSPC` above. Up to 50 ppm |
 | `gps` | The FPGA measures it with the pulses of the GPS receiver on the board. No `--gps` is necessary for that, but both together work |
+| `gps:-0.73` | The same, but it begins with this value and not with 0. So the samples are right from the first one on |
 
-**With `gps`** the program begins with 0 ppm and waits for 30 good seconds. From then on it takes the mean of up to 120 s, and looks every 10 s if it has changed by more than
-0.0005 ppm. It gets there in steps of up to 0.001 ppm, ten in a second. At L1 such a step is 1.6 Hz, and all together are as when a car speeds up with 3 m/s², so a receiver
-that follows satellites should keep them. The first 0.73 ppm take about 75 s. When there are no pulses any more, the last value stays.
+**With `gps` there are two gears.** The line every 10 seconds says which one it is, and how many seconds of GPS it has:
 
-How accurate that is, with 30 ns of noise on each pulse. This number is a guess, and has to be measured:
+| | `fast` | `slow` |
+| --- | --- | --- |
+| When | Nobody knows the value yet, or it was wrong: both halves of the last 10 s are more than 0.05 ppm away from it, on the same side | It begins with a value, or it is there and has 30 s of GPS |
+| Mean of | 10 s and more, a new one each second | 30 to 120 s, a new one each 10 s. Less than 0.0005 ppm is no reason to change something |
+| Steps, ten in a second | Up to 0.002 ppm. At L1 that is as when a car speeds up with 6 m/s² | Up to 0.001 ppm, as with 3 m/s² |
+
+When there are no pulses any more, the last value stays. How long it takes, for an oscillator that is wrong by 0.7 ppm:
+
+| | Within 0.05 ppm | Within 0.01 ppm | Within 0.005 ppm |
+| --- | --- | --- | --- |
+| `gps`, only with the slow gear, as it was before | 99 s | 103 s | 103 s |
+| `gps` | 45 s | 47 s | 47 s |
+| `gps:PPM` that is right | At once | At once | At once |
+| `gps:PPM` that is wrong by 0.02 ppm | At once | 32 s | 32 s |
+| `gps:PPM` that is wrong by 0.1 ppm | 13 s | 15 s | 16 s |
+| `gps:PPM` that is wrong by 1 ppm | 60 s | 62 s | 63 s |
+
+This is the median of 1000 simulations with 30 ns of noise on each pulse, as the data sheet of the receiver says. The program with the stand-in for UHD needs as
+long as the simulation with the same pulses, to 0.3 s. After a cold start of the GPS receiver, its first pulse comes about 30 s later.
+
+**A receiver of satellites has to follow while the correction moves.** In a simulation the loops of ours do that in both gears, for signals of 33 dB-Hz or more.
+In the fast gear it lost 8 of 96 satellites with 32 dB-Hz, and BeiDou B1C if the car also brakes. But its position gets wrong by up to 140 m, and in the slow
+gear by 120 m, because its filter expects a clock that is steadier than that. If the correction begins with the right value, nothing moves.
+
+How accurate the slow gear is, with the same noise. The real receiver had only 5 ns of it in 4 minutes:
 
 | | Error (one sigma) | At L1 | Corrected samples in a second |
 | --- | --- | --- | --- |
@@ -192,11 +219,11 @@ The AD9361 makes 61,440,000.048 Hz in place of 61.44 MHz, also with a right osci
   seconds says so when that takes long.
 - **The program ends** if somebody else has switched the correction or has changed it, or if a FIFO in the FPGA was full. Nobody knows then which time the samples have.
 - **[Other settings while samples come](#other-settings-while-samples-come)** begin the correction anew, because the new rings begin with sample 0 again. In the log that is
-  the `end` of one start and the `run` of the next one. The value stays, and with `gps` so do the seconds that were measured: it goes on from the last value to the right one,
-  however often somebody tunes.
+  the `end` of one start and the `run` of the next one. The value stays, and with `gps` so do the gear and the seconds that were measured: it goes on from
+  the last value to the right one, however often somebody tunes. `set ppm=` is such a change too, also in the mode `wide`.
   - **In the mode `wide` there is no correction.** The samples are as the radio takes them, and the log has nothing about them. `--correct` is not forgotten: back in the mode
     `bands` it is on again, with the value from before. So it cannot be switched off or on over the socket, and the program has to begin with `--channelizer`. After more
-    than a minute in this mode, the next measurement needs 30 good seconds again.
+    than a minute in this mode, the next measurement needs 30 good seconds again, or 10 if the value is far off.
   - **If the radio refuses the new settings,** the correction begins anew with the old ones, also with the value from before. If the new ones had already begun, the log
     has a `run` for them too, without a line `first` if no samples came.
   - **The gain** changes nothing about it.
@@ -204,6 +231,23 @@ The AD9361 makes 61,440,000.048 Hz in place of 61.44 MHz, also with a right osci
   that is: UHD resets the FPGA then, and the channelizer and the correction are off after a reset.
 - **Leave `--clock` out** in the [program for a drive](../../docs/live_samples.md#the-program-for-a-drive): the file of `--gps` still says how wrong the oscillator
   itself is, but the samples do not have this error any more.
+
+### The value for the next start
+
+`--correction-memory FILE` keeps what GPS has measured, and the next start begins with it, as with `gps:PPM`:
+
+```
+build/software/usrp_source --channelizer --correct gps --correction-memory radio.ppm --memory /dev/dsp-coproc-bands --device type=b200,fpga=b210_k7.bin
+```
+
+The file has one line, `$ppm,-0.729963,120,2026-12-29T10:03:11.250Z*5A`: the ppm, the seconds of the mean, and when that was by the clock of this computer.
+
+- **Only what was measured** gets into it, in the slow gear and with 30 good seconds. So a short run changes nothing, and neither does what somebody has said
+  with `gps:PPM` or `set ppm=`.
+- **It is written** as soon as there is a value, then once a minute, and at the end. A new file takes the place of the old one, so it is whole also if the power
+  goes off. The samples do not wait for the disk. If it does not take the file, a line on the screen says so, and the program tries it again.
+- **If the file is missing or damaged,** or says more than 49 ppm, the program begins without it, and says so. A value in `gps:PPM` counts more than the file.
+- **Each radio needs its own file.** With that of another one it begins with a wrong value, until GPS says so. An oscillator that is cold can be a bit off too.
 
 ### The log of the correction
 

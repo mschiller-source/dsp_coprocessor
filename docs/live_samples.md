@@ -227,7 +227,8 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
 
 **With the right frequency and rate:** the FPGA of the radio can also correct its oscillator before it makes the bands, with the
 [model above](#samples-as-if-the-oscillator-had-been-right) in hardware. `usrp_source --channelizer --correct gps --correction-log clock.log` does that with the GPS receiver on
-the board, and `--correct -0.73` with a value that is known. The receiver for navigation satellites does not need it, but other signals do. Without `--correct` nothing changes. The
+the board, and `--correct -0.73` with a value that is known. With `--correction-memory FILE` it begins with what GPS has measured the last time. The receiver
+for navigation satellites does not need it, but other signals do. Without `--correct` nothing changes. The
 [description of the program](../software/usrp_source/README.md#as-if-the-oscillator-had-been-right) says how accurate it is, and how to get the exact time of a sample.
 
 ## Over the network

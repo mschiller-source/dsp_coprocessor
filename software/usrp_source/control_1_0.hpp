@@ -6,7 +6,7 @@
  * All of this is in a thread of its own, which never waits for one client. The thread that takes the samples only asks wants() at each packet:
  *
  *     control_socket control(path);
- *     control.begin(state, set_gain);                              from now on there are answers
+ *     control.begin(state, set_gain, clock);                       from now on there are answers
  *     for (;;) {
  *         if (control.wants()) {
  *             const change_of_radio change = control.take();
@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -49,11 +50,19 @@ struct radio_state : radio_settings {
     uint32_t bits = 0;                      /* over USB */
     std::string antenna;
     std::string no_bands;                   /* why the mode `bands` is not possible, or nothing */
+    double most_ppm = 0;                    /* so wrong the oscillator may be for the correction of its clock. 0: there is no correction */
     uint64_t number = 0;                    /* how often rings were made */
 };
 
 struct change_of_radio {
     radio_settings from, to;
+    double ppm = NAN;                       /* how wrong the oscillator is, if somebody has said it. Negative: too slow */
+};
+
+/* The correction of the clock, which goes on changing by itself */
+struct clock_state {
+    double ppm;                             /* that are in use */
+    std::string gear;                       /* one word: fixed, fast or slow */
 };
 
 class control_socket {
@@ -65,8 +74,9 @@ public:
     control_socket(const control_socket &) = delete;
     control_socket &operator=(const control_socket &) = delete;
 
-    /* set_gain is called by the thread of the socket, as the samples do not have to stop for that. It returns the gain that the radio has made of it */
-    void begin(const radio_state &now, std::function<double(double)> set_gain);
+    /* set_gain and clock are called by the thread of the socket, as the samples do not have to stop for that. The first one returns the gain that the radio has
+     * made of it. The second one is only for a radio with a correction of the clock, and must not wait for anything */
+    void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock);
 
     /* For the thread that takes the samples. The first one costs nothing. The others wait for the thread of the socket, but only while it copies numbers */
     bool wants() const { return wish.load(std::memory_order_acquire); }
@@ -100,6 +110,7 @@ private:
     std::list<client> clients;
     radio_state state;
     std::function<double(double)> gain_setter;
+    std::function<clock_state()> clock_reader;
     bool busy = false;                      /* a change is on its way */
 
     void listen_there();

@@ -5,8 +5,8 @@
  * that it refuses. The numbers of samples and of clocks are right to the last bit. Samples are not in it.
  *
  *     STAND_IN_CLOCK    "-0.0213 0.25 40 shift 30,60 lost 0": the oscillator is 0.0213 ppm too slow, and 0.25 seconds pass each time that the program
- *                       asks for the state, which is register 113. So a test does not take as long as with a radio. Behind it is what happens
- *                       after how many of these seconds, in this order:
+ *                       asks for the state, which is register 113. So a test does not take as long as with a radio. With 0 instead, the time goes
+ *                       on as on the clock of the computer. Behind it is what happens after how many of these seconds, in this order:
  *                       error: from now on the oscillator is wrong by so many ppm
  *                       shift: the next pulse of the GPS receiver comes so many us too late
  *                       lost, found: there are no pulses any more, and there are some again
@@ -22,6 +22,7 @@
 #ifndef STAND_IN_CLOCK_CORRECTION_HPP
 #define STAND_IN_CLOCK_CORRECTION_HPP
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -73,6 +74,7 @@ private:
     /* Seconds, and periods of the oscillator of 40 MHz since the FPGA was loaded */
     long double now = 0.6L, cycles = 123456789.3L, start_cycles = 0, next_pulse = 1, shift = 0;
     double ppm = 0, pace = 0;
+    std::chrono::steady_clock::time_point asked_at;
     bool has_pulses = true, seen = false;
     uint64_t last_pulse = 0;                /* in periods of 100 MHz */
     uint16_t good_seconds = 0xFFF8;

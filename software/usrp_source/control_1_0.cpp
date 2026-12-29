@@ -138,9 +138,10 @@ void control_socket::close_all() {
             close(file);
 }
 
-void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain) {
+void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock) {
     state = now;
     gain_setter = std::move(set_gain);
+    clock_reader = std::move(clock);
     thread = std::thread([this] { work(); });
 }
 
@@ -312,15 +313,18 @@ std::string control_socket::handle(client &from, const std::string &line) {
 
 std::string control_socket::set(client &from, const std::string &line) {
     radio_settings to = state;
+    double ppm = NAN;
     std::set<std::string> given;
     std::istringstream words(line);
     for (std::string word; words >> word;) {
         const size_t equal = word.find('=');
         const std::string key = word.substr(0, equal), value = equal == std::string::npos ? "" : word.substr(equal + 1);
         const int band = key.size() == 5 && !key.compare(0, 4, "band") ? key[4] - '0' : -1;
-        double *const place = key == "center" ? &to.center : key == "gain" ? &to.gain : band >= 0 && band < 3 ? &to.band[band] : nullptr;
+        double *const place = key == "center" ? &to.center : key == "gain" ? &to.gain : key == "ppm" ? &ppm : band >= 0 && band < 3 ? &to.band[band] : nullptr;
         if (!place && key != "mode")
-            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2 and gain");
+            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain and ppm");
+        if (place == &ppm && !(state.most_ppm > 0))
+            return error("ppm is for the correction of the clock, and the program with the radio was started without it: --correct");
         if (!given.insert(key).second)
             return error(key + " is there more than once");
         if (!place) {
@@ -329,7 +333,7 @@ std::string control_socket::set(client &from, const std::string &line) {
             to.bands = value == "bands";
         } else if (!read_number(value, *place)) {
             return error(printable(value, 40) + " is no number for " + key);
-        } else if (key != "gain") {
+        } else if (key != "gain" && key != "ppm") {
             *place = std::round(*place);
         }
     }
@@ -341,9 +345,15 @@ std::string control_socket::set(client &from, const std::string &line) {
     if (to.gain < state.least_gain || to.gain > state.most_gain)
         return error("the radio can have a gain from " + short_number(state.least_gain) + " to " + short_number(state.most_gain) + " dB, and not " +
                      short_number(to.gain));
+    if (std::fabs(ppm) > state.most_ppm)
+        return error("ppm can be from " + short_number(-state.most_ppm) + " to " + short_number(state.most_ppm) + ", and not " + short_number(ppm));
     if (to.bands && !state.no_bands.empty())
         return error(state.no_bands);
     bool same = to.bands == state.bands && to.center == state.center;
+    if (!std::isnan(ppm)) { /* The fast gear is still looking for the value */
+        const clock_state clock = clock_reader();
+        same = same && clock.ppm == ppm && clock.gear != "fast";
+    }
     for (size_t n = 0; n < radio_settings::number_of_bands; n++) {
         const std::string name = "band" + std::to_string(n);
         if (!given.count(name)) /* It moves with the center */
@@ -356,7 +366,7 @@ std::string control_socket::set(client &from, const std::string &line) {
     if (!same) {
         {
             const std::lock_guard<std::mutex> lock(mutex);
-            change = {state, to};
+            change = {state, to, ppm};
         }
         wish.store(true, std::memory_order_release);
         busy = from.waits = true;
@@ -385,5 +395,9 @@ std::string control_socket::tell() const {
                          " antenna=" + state.antenna;
     for (size_t n = 0; n < radio_settings::number_of_bands; n++)
         result += " band" + std::to_string(n) + "=" + whole(state.band[n]);
+    if (state.most_ppm > 0) {
+        const clock_state clock = clock_reader();
+        result += " ppm=" + short_number(clock.ppm) + " gear=" + clock.gear;
+    }
     return result + " number=" + std::to_string(state.number) + " busy=" + (busy ? "1" : "0");
 }
