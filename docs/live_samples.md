@@ -275,6 +275,8 @@ when the program with the radio was started again, see below. It does not matter
   A ring whose radio has up to 8 bits is sent with 8, and gets its 16 in the memory of the other side again. Any other one is sent with 16.
 - **The rings upstairs are the buffer.** 512 MB hold 4.4 s of the three bands. A break of the network may take almost as long without a loss.
 - **The rings in the basement** have the rates, centers and gaps of those upstairs. They begin with sample 0 when `receive_samples` begins, all at the same instant.
+  Their `begin` says how many seconds that was after the first sample upstairs. The [log of the correction](../software/usrp_source/README.md#the-log-of-the-correction)
+  stays upstairs, and needs this number for the time of a sample.
 - **The GPS receiver on the board of the radio** writes its file upstairs. `--clock` of the drive program can use it if a copy of it grows in the basement:
 
   ```
@@ -394,7 +396,7 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `utc_remark` | How exact that is, as far as Linux knows. A Raspberry Pi has no clock that goes on without power, so without a network this may be wrong by any amount |
 | `files` | An entry for each file, with what follows |
 | `name`, `format`, `rate`, `center`, `bits` | `rate` and `center` in Hz. `bits` is what the radio had for I and for Q each |
-| `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later |
+| `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later. With `usrp_source --correct`, its [exact time](../software/usrp_source/README.md#the-log-of-the-correction) needs this number |
 | `samples` | How many of them there are |
 | `lost_by_radio` | `[first, count]` for each gap that was in the ring already, in samples of the file |
 | `unlisted_gaps_of_radio` | More gaps, whose places nobody knows: the ring only keeps the last 256. Over a network, `send_samples` may have missed some too. It should be 0. If not, `record_samples` ends with the code 3 |

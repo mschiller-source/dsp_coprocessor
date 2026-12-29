@@ -628,11 +628,9 @@ bool save(std::FILE *file, std::chrono::steady_clock::time_point &synced) {
  * comes later. */
 class gps_log {
 public:
-    gps_log(radio &with, const std::string &path)
-        : usrp(with), file(open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666)),
+    gps_log(radio &with, int into)
+        : usrp(with), file(into),
           sky([this](uint32_t number) { return usrp.read(number); }, [this](uint32_t number, uint32_t value) { usrp.write(number, value); }) {
-        if (file < 0)
-            throw failure(text("cannot write %s: %s", path.c_str(), std::strerror(errno)));
         have = static_cast<uint32_t>(usrp.read(gps::RECEIVED));
         clock = usrp.read(gps::CLOCK);
         thread = std::thread([this] { work(); });
@@ -645,7 +643,6 @@ public:
         }
         wake.notify_all();
         thread.join();
-        close(file);
     }
     gps_log(const gps_log &) = delete;
     gps_log &operator=(const gps_log &) = delete;
@@ -800,8 +797,10 @@ public:
         if (known && !count)
             return false;
         last = reading;
-        if (now - heard > correction::too_old) /* Something may have changed since then */
+        if (now - heard > correction::too_old) { /* Something may have changed since then */
             seconds.clear();
+            known = false;
+        }
         heard = now;
         if (!known) {
             known = true;
@@ -820,7 +819,10 @@ public:
         return calculate();
     }
 
-    double ppm() const { return value; }
+    /* The radio was opened again, so the register has begun anew. The seconds from before still count */
+    void register_begins_anew() { known = false; }
+
+    double ppm(double without_a_value) const { return has_value ? value : without_a_value; }
     int64_t length() const {
         int64_t result = 0;
         for (const measured &one : seconds)
@@ -873,6 +875,89 @@ private:
     }
 };
 
+/* The file of --correction-log. A thread of its own writes it: the disk can take long, and then neither the samples nor other settings wait for it.
+ *
+ * When the file fails, nothing more gets into it until the next `run`, as changes would not fit each other if one was missing. Then it is tried again */
+class correction_log {
+public:
+    explicit correction_log(const std::string &where) : path(where), file(std::fopen(path.c_str(), "a")) {
+        if (!file)
+            throw failure(text("cannot write %s: %s", path.c_str(), std::strerror(errno)));
+        thread = std::thread([this] { work(); });
+    }
+
+    ~correction_log() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            ends = true;
+        }
+        wake.notify_all();
+        thread.join();
+        if (file)
+            std::fclose(file);
+    }
+    correction_log(const correction_log &) = delete;
+    correction_log &operator=(const correction_log &) = delete;
+
+    void add(const std::string &line) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        lines.push_back(line);
+        wake.notify_all();
+    }
+
+    /* For the line about the state */
+    std::string state() const {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return problem.empty() ? "" : "; its file has ended: " + problem;
+    }
+
+private:
+    const std::string path;
+    std::FILE *file;
+    std::chrono::steady_clock::time_point synced;
+    std::thread thread;
+    mutable std::mutex mutex;   /* for all below */
+    std::condition_variable wake;
+    bool ends = false;
+    std::deque<std::string> lines;
+    std::string problem;
+
+    void work() {
+        take_ordinary_priority();
+        for (std::unique_lock<std::mutex> lock(mutex);;) {
+            wake.wait(lock, [this] { return ends || !lines.empty(); });
+            if (lines.empty())
+                return;
+            const std::string line = lines.front();
+            lines.pop_front();
+            if (!file && line.compare(0, 4, "run,") != 0)
+                continue;
+            lock.unlock();
+            const std::string reason = write(line);
+            if (!reason.empty() && reason != problem)
+                std::fprintf(stderr, "usrp_source: nothing more about the correction of the clock in its file: %s\n", reason.c_str());
+            lock.lock();
+            problem = reason;
+        }
+    }
+
+    /* Why that did not work, or nothing */
+    std::string write(const std::string &line) {
+        if (!file)
+            file = std::fopen(path.c_str(), "a");
+        if (file && !line.compare(0, 4, "run,"))
+            std::fputs("# The correction of the clock of the radio, for dsp_coproc_python/clock_log_1_0.py. Sample n of band b in the rings, counted from 0,\n"
+                       "# is corrected sample S = first + n * decimation of b - 1/2. The decimations are 4, 12 and 6\n", file);
+        if (file && std::fprintf(file, "$%s*%02X\n", line.c_str(), checksum(line)) > 0 && save(file, synced))
+            return "";
+        const std::string reason = std::strerror(errno);
+        if (file)
+            std::fclose(file);
+        file = nullptr;
+        return reason;
+    }
+};
+
 /* What --correct has to do while samples come, in a thread of its own, because an answer of the radio can take long and the samples do not wait. It belongs to
  * one "on" of the channelizer: it has to end before the radio gets other settings.
  *
@@ -890,39 +975,38 @@ private:
  * then nobody knows any more which time the samples have. */
 class clock_correction {
 public:
-    clock_correction(radio &with, const settings &wanted) : usrp(with), has_gps(wanted.correct_with_gps), current(wanted.ppm), target(wanted.ppm) {
+    /* seconds: what was measured before, and what gets measured. file: nullptr if there is none */
+    clock_correction(radio &with, const settings &wanted, clock_average &seconds, correction_log *file)
+        : usrp(with), has_gps(wanted.correct_with_gps), log(file), average(seconds), current(wanted.ppm), target(seconds.ppm(wanted.ppm)) {
         using namespace correction;
         const uint64_t state = usrp.read(STATE);
         start = state >> 16 & 0xFFFF;
         in_use = {usrp.read(STEP_IN_USE), usrp.read(FIRST), usrp.read(WHOLE), usrp.read(FRACTION)};
-        if (!wanted.correction_log.empty()) {
-            log = std::fopen(wanted.correction_log.c_str(), "a");
-            if (!log)
-                throw failure(text("cannot write %s: %s", wanted.correction_log.c_str(), std::strerror(errno)));
+        if (log) {
+            pulse = static_cast<uint32_t>(usrp.read(PULSE)); /* This one may be from before the start */
             std::string bands;
             for (size_t n = 0; n < channelizer::number_of_bands; n++)
                 bands += "," + shortest(wanted.band(n));
-            std::fputs("# The correction of the clock of the radio, for dsp_coproc_python/clock_log_1_0.py. Sample n of band b in the rings, counted from 0, is\n"
-                       "# corrected sample S = first + n * decimation of b - 1/2. The decimations are 4, 12 and 6\n", log);
             add("run," + std::to_string(start) + "," + shortest(usrp.rate) + "," + shortest(usrp.center) + bands + "," + computer_time());
             add_change();
-            pulse = static_cast<uint32_t>(usrp.read(PULSE)); /* This one may be from before the start */
         }
         thread = std::thread([this] { work(); });
     }
 
-    ~clock_correction() {
+    ~clock_correction() { finish(); }
+    clock_correction(const clock_correction &) = delete;
+    clock_correction &operator=(const clock_correction &) = delete;
+
+    /* When this returns, nothing here uses the registers any more. The radio goes on with what it has, and that is ppm() */
+    void finish() {
         {
             const std::lock_guard<std::mutex> lock(mutex);
             ends = true;
         }
         wake.notify_all();
-        thread.join();
-        if (log)
-            std::fclose(log);
+        if (thread.joinable())
+            thread.join();
     }
-    clock_correction(const clock_correction &) = delete;
-    clock_correction &operator=(const clock_correction &) = delete;
 
     /* Ends the program if the samples have no meaning any more */
     void check() const {
@@ -962,7 +1046,8 @@ public:
 
     std::string state() {
         const std::lock_guard<std::mutex> lock(mutex);
-        return text("correction %+.4f ppm%s", current, std::exchange(resampler_too_large, false) ? " (too large!)" : "") + source + silent + refusing + file_ended;
+        return text("correction %+.4f ppm%s", current, std::exchange(resampler_too_large, false) ? " (too large!)" : "") + source + silent + refusing +
+               (log ? log->state() : "");
     }
 
 private:
@@ -976,12 +1061,11 @@ private:
 
     radio &usrp;
     const bool has_gps;
-    std::FILE *log = nullptr;
-    std::chrono::steady_clock::time_point synced;
+    correction_log *const log;
     uint64_t start;             /* the number of it */
     uint32_t changes = 0, pulse = 0;
     position in_use{};
-    clock_average average;
+    clock_average &average;
     double current, target;     /* ppm. The first one is only changed with the mutex */
     /* An APPLY that has not happened yet */
     bool asked = false, said = false;
@@ -990,12 +1074,12 @@ private:
     int refused = 0;            /* one after the other */
     std::thread thread;
 
-    mutable std::mutex mutex;   /* for all below. Nobody has it while a register or the disk takes its time */
+    mutable std::mutex mutex;   /* for all below. Nobody has it while a register takes its time */
     std::condition_variable wake, round_done;
     bool ends = false, has_first = false, resampler_too_large = false;
     uint64_t rounds = 0, first = 0;
     uint32_t too_large = 0;
-    std::string fatal, source, silent, refusing, file_ended;   /* The last four are parts of the line about the state */
+    std::string fatal, source, silent, refusing;   /* The last three are parts of the line about the state */
 
     void work() {
         take_ordinary_priority();
@@ -1021,8 +1105,9 @@ private:
                 fatal = reason;
                 break;
             } catch (const std::exception &what) {
-                reason = what.what();
                 pause = ++failures < correction::many ? correction::soon : correction::later;
+                if (failures >= correction::many)
+                    reason = what.what();
                 if (failures == correction::many)
                     std::fprintf(stderr, "usrp_source: the correction of the clock stays as it is until the radio answers: %s\n", what.what());
             }
@@ -1033,6 +1118,12 @@ private:
             round_done.notify_all();
         }
         round_done.notify_all();
+        try { /* The radio may have taken the last step, and its answer got lost */
+            if (fatal.empty())
+                look_for_change();
+        } catch (const std::exception &what) {
+            reason = what.what();
+        }
         for (char &character : reason)
             character = character == '$' || character == '*' || character == '\n' ? ' ' : character;
         add_first(); /* The samples may only just have come */
@@ -1052,7 +1143,7 @@ private:
             const uint64_t reading = usrp.read(gps::CLOCK);
             const auto now = std::chrono::steady_clock::now();
             if (average.take(reading, now))
-                target = average.ppm();
+                target = average.ppm(target);
             const int64_t length = average.length();
             const std::string from = !average.alive(now)                        ? ", no pulses from GPS"
                                      : length < correction::least_seconds ? ", waits for GPS"
@@ -1129,7 +1220,11 @@ private:
         asked = true; /* also if the radio gets it and its answer gets lost */
         asked_at = std::chrono::steady_clock::now();
         usrp.write(APPLY, 1);
-        /* It comes with the next block, so nearly always it is there at once. Otherwise the next round finds it */
+        look_for_change();
+    }
+
+    /* It comes with the next block, so nearly always it is there at once. Otherwise the next round finds it */
+    void look_for_change() {
         for (int tries = 0; asked && tries < 5; tries++) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             look();
@@ -1147,17 +1242,8 @@ private:
     }
 
     void add(const std::string &line) {
-        if (!log)
-            return;
-        std::fprintf(log, "$%s*%02X\n", line.c_str(), checksum(line));
-        if (save(log, synced))
-            return;
-        const std::string reason = std::strerror(errno);
-        std::fprintf(stderr, "usrp_source: nothing more about the correction of the clock in its file: %s\n", reason.c_str());
-        std::fclose(log);
-        log = nullptr;
-        const std::lock_guard<std::mutex> lock(mutex);
-        file_ended = "; its file has ended: " + reason;
+        if (log)
+            log->add(line);
     }
 
     void add_change() {
@@ -1433,11 +1519,27 @@ private:
     }
 };
 
+/* It is only opened when the program begins, and not again with the radio: the folder may have gone since then */
+struct file_to_write {
+    const int number;
+
+    explicit file_to_write(const std::string &path) : number(open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0666)) {
+        if (number < 0)
+            throw failure(text("cannot write %s: %s", path.c_str(), std::strerror(errno)));
+    }
+    ~file_to_write() { close(number); }
+    file_to_write(const file_to_write &) = delete;
+    file_to_write &operator=(const file_to_write &) = delete;
+};
+
 /* What goes on while samples come */
 struct reception {
     std::unique_ptr<output> samples;
+    std::unique_ptr<file_to_write> gps_file;
     std::unique_ptr<gps_log> gps;
-    std::unique_ptr<clock_correction> correction;   /* if there is one: not for the wide stream */
+    std::unique_ptr<correction_log> log;
+    clock_average average;  /* of the oscillator, which does not change with the settings */
+    std::unique_ptr<clock_correction> correction;   /* if there is one: not for the wide stream. It uses the two above */
     progress state;
     uint64_t number = 1;    /* how often there were rings */
 
@@ -1561,11 +1663,17 @@ settings with(settings result, const radio_settings &wish) {
 }
 
 /* Begins what reads registers in threads of its own, for settings that the radio has already. Before the samples come, because it begins with some registers
- * itself. The file of the GPS receiver goes on when it is there. For the correction there is a new one each time, as the radio counts from its "on" on */
+ * itself. The file of the GPS receiver goes on when it is there. For the correction there is a new one each time, as the radio counts from its "on" on.
+ * Only when the program begins it is a failure if a file cannot be opened */
 void read_registers(radio &usrp, const settings &wanted, reception &running) {
-    if (!running.gps && !wanted.gps.empty())
-        running.gps = std::make_unique<gps_log>(usrp, wanted.gps);
-    running.correction = wanted.channelizer && wanted.correct ? std::make_unique<clock_correction>(usrp, wanted) : nullptr;
+    if (!running.gps_file && !wanted.gps.empty())
+        running.gps_file = std::make_unique<file_to_write>(wanted.gps);
+    if (!running.gps && running.gps_file)
+        running.gps = std::make_unique<gps_log>(usrp, running.gps_file->number);
+    if (!running.log && !wanted.correction_log.empty())
+        running.log = std::make_unique<correction_log>(wanted.correction_log);
+    if (wanted.channelizer && wanted.correct)
+        running.correction = std::make_unique<clock_correction>(usrp, wanted, running.average, running.log.get());
 }
 
 /* Other settings while samples come: the rings end, and there are new ones, which begin at sample 0. When this returns, samples come into them. The radio
@@ -1575,14 +1683,17 @@ void read_registers(radio &usrp, const settings &wanted, reception &running) {
  * For the old ones the radio is opened again. If its PLL does not lock, for example, UHD leaves the AD9361 without a signal path, and also when it is tuned
  * to another frequency after that: samples would come, but nothing would be in them. The log is for the radio as it was, whose counters begin anew then.
  *
- * The correction of the clock begins anew in both cases, but with the error of the oscillator that it had: that does not change with the settings */
+ * The correction of the clock begins anew in both cases, but with the error of the oscillator that it had, and what was measured: that does not change with
+ * the settings */
 std::string change(radio &usrp, const change_of_radio &wish, settings &now, const sample_memory &memory, reception &running) {
-    if (running.correction)
+    if (running.correction) {
+        running.correction->finish();   /* because its thread uses what changes now */
         now.ppm = running.correction->ppm();
+    }
     const settings before = with(now, wish.from), wanted = with(now, wish.to);
     std::string problem;
     const auto begin = [&](const settings &next) {
-        running.correction.reset();     /* first, because its thread uses what changes now */
+        running.correction.reset();
         usrp.end_stream();
         running.samples->end(SAMPLE_RING_ENDED); /* What is in them can still be read while the radio is set */
         usrp.set(next);
@@ -1605,6 +1716,7 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
         running.correction.reset();
         running.gps.reset();
         usrp.open(before);
+        running.average.register_begins_anew();
         begin(before);
     }
     std::printf("new settings%s, rings number %" PRIu64 ": the bands are at %.6f, %.6f and %.6f MHz%s\n", problem.empty() ? "" : " refused", running.number,

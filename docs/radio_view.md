@@ -81,6 +81,8 @@ there.
 - **The level** should be between -60 and -12 dB. Otherwise there is a hint at the subchannel and at the gain. The page does not see if a signal beside it is too strong
   for the filter of a subchannel. Then the lines of `usrp_source` say `(too large!)`.
 - **GPS:** position, height, speed and time, and all satellites by system with their strength, and if they are used, only tracked, or only in view.
+- **`Oscillator`** is how wrong that of the radio itself is. With `usrp_source --correct` the subchannels do not have this error any more, and the page does not say so. `Full radio`
+  always has it, for all programs that use the samples.
 - **More than one page** can be open. Each has its own subchannel, bins and updates, but there is only one radio: if somebody tunes it, all see that.
 - **At most 5 in one browser** can be seen at the same time, side by side. It makes only 6 connections to one computer, and `Apply` needs one too. A page that nobody
   sees, in another tab or on a phone that is locked, gives its own back after 5 s. So its waterfall has a gap then.

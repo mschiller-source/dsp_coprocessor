@@ -132,6 +132,7 @@ class Log(unittest.TestCase):
         log = self.read()
         self.assertEqual((log.start, log.rate, log.center, log.bands, log.first, log.end),
                          (7, RATE, CENTER, tuple(band.center for band in BANDS), 5 * PERIOD, "stopped"))
+        self.assertEqual(log.begun, BEGIN - datetime.timedelta(seconds=0.3))
         self.assertEqual(log.changes, self.radio.changes)
         self.assertEqual((len(log.pulses), len(log.seconds)), (40, 40))
         self.assertEqual(log.oscillator_steps(log.changes[-1]), [oscillator_step(CENTER, band.center, -0.7300123) for band in BANDS])
@@ -170,6 +171,9 @@ class Log(unittest.TestCase):
         for decimation in (4, 12, 6):
             for n in (0, 1, 100000):
                 self.assertEqual(log.sample_of_ring(61.44e6 / decimation, n), 5 * PERIOD + n * decimation - Fraction(1, 2))
+                # In a file that begins with sample 10^12 + 4 of the ring
+                begin = (10 ** 12 + 4) / (61.44e6 / decimation)
+                self.assertEqual(log.sample_of_ring(61.44e6 / decimation, n, begin), 5 * PERIOD + (10 ** 12 + 4 + n) * decimation - Fraction(1, 2))
         log.first = None
         with self.assertRaisesRegex(ValueError, "no samples"):
             log.sample_of_ring(15.36e6, 0)
@@ -277,6 +281,8 @@ class Log(unittest.TestCase):
         with mock.patch("sys.argv", ["clock_log", str(self.file)]), contextlib.redirect_stdout(io.StringIO()) as output:
             main()
         self.assertIn("start 7: 1 changes, the last correction -0.7300 ppm, 40 pulses, 40 of them fit each other. End: stopped", output.getvalue())
+        self.assertIn("  from 2026-12-28 11:59:59 UTC on, the radio at 1582.500000 MHz and the bands at 1575.420000, 1561.098000, 1601.718750 MHz\n",
+                      output.getvalue())
         self.assertRegex(output.getvalue(), r"in the 39 s after the last change the oscillator was -0\.7300 ppm off. There were 6144(0000|39999)\.\d+ ")
 
 

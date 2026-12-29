@@ -4,7 +4,8 @@
  * A radio that is not there, for tests of usrp_source_1_0.cpp. It sends as fast as it is asked, and what the environment says goes wrong:
  *
  *     STAND_IN_REFUSE   the name of a function that fails, such as set_rx_rate. Behind it can be which calls fail: "set_rx_freq 2 3" is the second and
- *                       the third one. switch_correction_off: the register that does that, when it is on
+ *                       the third one. switch_correction_off: the register that does that, when it is on. read_pulse_7: the number of the pulse, after
+ *                       start 7 of the correction
  *     STAND_IN_SLOW     "set_rx_freq 500": from the second call on, this function takes 500 ms
  *     STAND_IN_CHANGE   what the radio makes of a setting: "rate 1.5" or "freq -200", in Hz, is added
  *     STAND_IN_CARRIER  "1577e6 -30": in place of the numbers below, the samples come as fast as those of a radio, and have what it would receive from a
@@ -329,6 +330,8 @@ void rx_streamer::issue_stream_cmd(const stream_cmd_t &command) {
         const uint64_t first = clock_block.run(streams);
         if (streams) {
             radio.corrected = clock_block.corrects() ? first : 0;
+            if (radio.corrected)
+                std::printf("stand-in for UHD: the first corrected sample is %" PRIu64 "\n", first);
             radio.start = clock_block.number_of_starts();
             radio.thread = std::thread::id();
         }
@@ -420,6 +423,8 @@ uint64_t wb_iface::peek64(uint32_t address) {
     const std::lock_guard<std::mutex> lock(in_use);
     const uint32_t number = address / 8;
     const char *fpga = environment("STAND_IN_FPGA");
+    if (number == 123)
+        answer(("read_pulse_" + std::to_string(clock_block.number_of_starts())).c_str());
     if (!std::strcmp(fpga, "none"))
         return 0;
     if (number == 104 && !std::strcmp(fpga, "size"))

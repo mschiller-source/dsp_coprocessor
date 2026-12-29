@@ -43,7 +43,7 @@ public:
     uint64_t measured() const { return uint64_t{good_seconds} << 48 | (periods & 0xFFFFFFFFFFFF); }
     /* The radio chip goes off and on, and comes back with samples of full scale, as the real one does */
     void stream_opens() { saturated |= correction_on; }
-    /* Somebody takes samples. The number of the first one, if the correction is on */
+    /* Somebody takes samples. The number of the first one, if the correction is on: each stream begins a block later than the one before */
     uint64_t run(bool on);
     bool corrects() const { return correction_on; }
     bool has_stopped() const { return overflown; }
@@ -61,7 +61,7 @@ private:
     uint64_t oscillators[3] = {}, waiting = 0;
     bool pending = false, refused_step = false, overflown = false, saturated = false, refused_switch = false, snapshot_waits = false, refused_apply = false;
     uint16_t starts = 65534;
-    uint32_t changes = 0;
+    uint32_t changes = 0, streams = 0;
     int questions = 0;                      /* until the APPLY happens */
     uint64_t asked = one, step = one, first = 0;
     uint64_t in_force = one;                /* for the next start: the step of the last APPLY, or when it was switched on */

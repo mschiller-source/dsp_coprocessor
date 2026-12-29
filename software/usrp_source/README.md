@@ -192,9 +192,11 @@ The AD9361 makes 61,440,000.048 Hz in place of 61.44 MHz, also with a right osci
   seconds says so when that takes long.
 - **The program ends** if somebody else has switched the correction or has changed it, or if a FIFO in the FPGA was full. Nobody knows then which time the samples have.
 - **[Other settings while samples come](#other-settings-while-samples-come)** begin the correction anew, because the new rings begin with sample 0 again. In the log that is
-  the `end` of one start and the `run` of the next one. The value stays: with `gps` it goes on from the last one, and the next measurement counts after 30 good seconds.
+  the `end` of one start and the `run` of the next one. The value stays, and with `gps` so do the seconds that were measured: it goes on from the last value to the right one,
+  however often somebody tunes.
   - **In the mode `wide` there is no correction.** The samples are as the radio takes them, and the log has nothing about them. `--correct` is not forgotten: back in the mode
-    `bands` it is on again, with the value from before. So it cannot be switched off or on over the socket, and the program has to begin with `--channelizer`.
+    `bands` it is on again, with the value from before. So it cannot be switched off or on over the socket, and the program has to begin with `--channelizer`. After more
+    than a minute in this mode, the next measurement needs 30 good seconds again.
   - **If the radio refuses the new settings,** the correction begins anew with the old ones, also with the value from before. If the new ones had already begun, the log
     has a `run` for them too, without a line `first` if no samples came.
   - **The gain** changes nothing about it.
@@ -224,18 +226,36 @@ $end,7,stopped*31
 | `pps` | Number of the pulse, N, T, fifths of a period of T, and the time of this computer. If the program was too slow for a pulse, its number is missing |
 | `end` | Start, and why there is nothing more |
 
+Neither the samples nor other settings wait for the disk. If it does not take any more, the log ends, the samples go on, and the line every 10 seconds says so. The next
+start after other settings tries it again.
+
 Corrected sample S is where sample P0 + (S - S0) * step of the radio would be. These are whole numbers, so everything can be calculated to the last bit:
 
 ```
 from dsp_coproc_python.clock_log_1_0 import read_logs
-log = read_logs("clock.log")[-1]
+log = read_logs("clock.log")[-1]               # for the rings of the bands that are there now
 sample = log.sample_of_ring(15.36e6, 1000)     # number 1000 of the ring with 15.36 MSPS, as a corrected sample
 log.raw_position(sample), log.utc(sample)      # as a sample of the radio, and its time by GPS
 ```
 
+**After other settings the last start is not the one of older samples,** and nothing would say that their time is wrong. Theirs is the last one that had `begun` before them.
+Files of `record_samples` and rings of `receive_samples` also begin later than the rings here. How much later is their `begin`:
+
+```
+import json
+from datetime import datetime
+from pathlib import Path
+recording = json.loads(Path("window/recording.json").read_text())
+log = [log for log in read_logs("clock.log") if log.begun <= datetime.fromisoformat(recording["utc"])][-1]
+sample = log.sample_of_ring(15.36e6, 1000, recording["files"][0]["begin"])     # number 1000 of the first file
+```
+
+The wide stream has no start in the log, so nothing there is for its samples.
+
 The clock of the computer only says which second a pulse was. It must not be wrong by more than 0.4 s, or `utc()` needs the second from somewhere else.
 
-`python -m dsp_coproc_python.clock_log_1_0 clock.log` says how many corrected samples there were from pulse to pulse. It should be 61,440,000.
+`python -m dsp_coproc_python.clock_log_1_0 clock.log` says for each start when it was and with which frequencies, and how many corrected samples there were from pulse to
+pulse. It should be 61,440,000.
 
 ## Without a KR260, on a PC
 

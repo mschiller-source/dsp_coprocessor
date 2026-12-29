@@ -520,6 +520,7 @@ class Corrected(Bands):
         log = self.logged()
         self.assertEqual(log.changes, [(0, FIRST_POSITION, resampler_step(-0.73), -0.73)])
         self.assertEqual((log.start, log.rate, log.center, log.bands, log.end), (0, 61.44e6, 1582.5e6, tuple(band.center for band in BANDS), "stopped"))
+        self.assertIn(f"stand-in for UHD: the first corrected sample is {log.first}\n", output)
 
     def test_example(self):
         """In the README. All lines are read, so their sums are right too"""

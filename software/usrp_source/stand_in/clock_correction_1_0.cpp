@@ -199,7 +199,8 @@ uint64_t clock_registers::read(uint32_t number) {
 
 uint64_t clock_registers::run(bool on) {
     runs = on;
-    return (corrected_sample() / period + 1) * period;
+    streams += on;
+    return (corrected_sample() / period + streams) * period;
 }
 
 int clock_registers::delay() {

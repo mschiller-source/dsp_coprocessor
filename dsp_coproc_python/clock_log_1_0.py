@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Which sample of the radio a corrected sample was, and at what time it was taken: the file of usrp_source --correction-log
 
-    log = read_logs("clock.log")[-1]              # each start of usrp_source is one
+    log = read_logs("clock.log")[-1]              # each time that the rings begin anew is one, and `begun` says when. The last one is for the rings of now
     sample = log.sample_of_ring(15.36e6, 1000)    # number 1000 of the ring with this rate, as a corrected sample
     log.raw_position(sample)                      # the same as a sample of the radio
     log.utc(sample)                               # its time: whole second and fraction
@@ -90,13 +90,14 @@ def _error(seconds: list) -> float:
 
 class ClockLog:
     def __init__(self, start: int, rate: float, center: float, bands: tuple, changes: list, pulses: list, first: Optional[int] = None,
-                 end: Optional[str] = None):
+                 end: Optional[str] = None, begun: Optional[datetime.datetime] = None):
         """start: number of the start of the correction, 16 bits
         rate, center: of the radio by its own clock, in Hz. bands: their centers
         first: S of the first samples in the rings. None if no samples came
-        end: why the file has ended. None if the program was killed"""
+        end: why the file has ended. None if the program was killed
+        begun: just before the rings were filled, by the clock of the computer"""
         self.start, self.rate, self.center, self.bands = start, rate, center, bands
-        self.changes, self.pulses, self.first, self.end = changes, pulses, first, end
+        self.changes, self.pulses, self.first, self.end, self.begun = changes, pulses, first, end, begun
         if not changes or changes[0][:2] != (0, FIRST_POSITION):
             raise ValueError("the first step is missing")
         for one, following in zip(changes, changes[1:]):
@@ -137,11 +138,13 @@ class ClockLog:
         """Of all bands, times 2**48 turns for each corrected sample"""
         return [oscillator_step(self.center, band, change.ppm) for band in self.bands]
 
-    def sample_of_ring(self, rate: float, number: int) -> Fraction:
-        """The corrected sample that a sample in the ring with this rate belongs to. The filters of the channelizer are why it is between two of them"""
+    def sample_of_ring(self, rate: float, number: int, begin: float = 0) -> Fraction:
+        """The corrected sample that a sample in the ring with this rate belongs to. The filters of the channelizer are why it is between two of them
+
+        begin: of the ring or the file, in seconds. It is 0 for the rings of usrp_source, but not for those of receive_samples and files of record_samples"""
         if self.first is None:
             raise ValueError("no samples came")
-        return self.first + number * Fraction(RATE) / Fraction(rate) - Fraction(1, 2)
+        return self.first + (number + round(begin * rate)) * Fraction(RATE) / Fraction(rate) - Fraction(1, 2)
 
     def raw_position(self, sample: Number) -> Fraction:
         """N for this S"""
@@ -200,7 +203,7 @@ def _time(text: str) -> datetime.datetime:
 
 
 def _runs(path: Path) -> Iterator[list]:
-    """The lines from one start of the program to the next. Damaged ones, as when the power went off, are not there"""
+    """The lines from one start of the correction to the next. Damaged ones, as when the power went off, are not there"""
     lines = None
     for fields in sentences(path):
         if fields[0] == "run":
@@ -214,9 +217,9 @@ def _runs(path: Path) -> Iterator[list]:
 
 
 def read_logs(path: Path) -> list:
-    """One ClockLog for each time that usrp_source was started with this file"""
+    """One ClockLog for each start of the correction: when usrp_source begins with this file, and when its settings change, but not for the gain"""
     result = []
-    for (_, start, rate, center, *bands, _), *lines in _runs(path):
+    for (_, start, rate, center, *bands, begun), *lines in _runs(path):
         changes, pulses, first, end = [], [], None, None
         for kind, *fields in lines:
             if kind == "change":
@@ -230,13 +233,16 @@ def read_logs(path: Path) -> list:
             elif kind == "end":
                 end = ",".join(fields[1:])
         if changes:  # or the power went off right then
-            result.append(ClockLog(int(start), float(rate), float(center), tuple(float(band) for band in bands), changes, pulses, first, end))
+            result.append(ClockLog(int(start), float(rate), float(center), tuple(float(band) for band in bands), changes, pulses, first, end,
+                                   _time(begun)))
     return result
 
 
 def describe(log: ClockLog) -> str:
     lines = [f"start {log.start}: {len(log.changes) - 1} changes, the last correction {log.changes[-1].ppm:+.4f} ppm, {len(log.pulses)} pulses, "
-             f"{len(log.seconds)} of them fit each other. End: {log.end or 'none, the program was killed'}"]
+             f"{len(log.seconds)} of them fit each other. End: {log.end or 'none, the program was killed'}",
+             f"  from {log.begun:%Y-%m-%d %H:%M:%S} UTC on, the radio at {log.center / 1e6:.6f} MHz and the bands at "
+             f"{', '.join(f'{band / 1e6:.6f}' for band in log.bands)} MHz"]
     if log.first is not None:
         lines.append(f"  the rings begin with corrected sample {log.first}, sample {float(log.raw_position(log.first)):.3f} of the radio")
     settled = log.changes[-1].position / ONE
