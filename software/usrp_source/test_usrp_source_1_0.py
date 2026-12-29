@@ -4,6 +4,7 @@
 import os
 import random
 import re
+import resource
 import signal
 import subprocess
 import tempfile
@@ -11,7 +12,9 @@ import threading
 import time
 import unittest
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -67,8 +70,8 @@ class Source(unittest.TestCase):
         self.addCleanup(ring.close)
         self.assertEqual(ring.gaps(), gaps)
         first = max(0, ring.written - ring.capacity)
-        if not ring.intact(first):  # It has ended with a part of a packet, and there was already room for a whole one
-            first += 4090
+        if not ring.intact(first):  # it was stopped while it waited for samples, which would have been written over these
+            first += REPEAT
         count = ring.written - first
         expected = samples(first, count).copy()
         for gap in gaps:
@@ -82,12 +85,12 @@ class Source(unittest.TestCase):
         output, problems = self.run_it("--seconds", "1.7", "--report", "0.5")
         ring = self.check([])
         self.assertGreaterEqual(ring.written, 1.7e6)
-        self.assertLess(ring.written, 1.7e6 + 4090)
+        self.assertLess(ring.written, 1.7e6 + 4080)
         self.assertEqual((ring.rate, ring.center, ring.bits, ring.state), (RATE, 1582.5e6, 8, ENDED))
         self.assertEqual(problems, "")
-        self.assertIn("stand-in for UHD: type=b200,num_recv_frames=1000,recv_frame_size=16360,master_clock_rate=1000000\n", output)
-        self.assertIn("stand-in for UHD: sc8 to sc16, spp=4090\n", output)
-        self.assertIn("1.000000 MSPS around 1582.500000 MHz, sc8 over USB, gain 50.0 dB, 4090 samples in a packet\n", output)
+        self.assertIn("stand-in for UHD: type=b200,num_recv_frames=1000,recv_frame_size=8176,master_clock_rate=1000000\n", output)
+        self.assertIn("stand-in for UHD: sc8 to sc16, spp=4080\n", output)
+        self.assertIn("1.000000 MSPS around 1582.500000 MHz, sc8 over USB, gain 50.0 dB, 4080 samples in a packet\n", output)
         self.assertEqual(output.count(": 0 gaps with 0 samples, 0 of all; 0 overflows, 0 bad packets; level -4.8 dB\n"), 4)
 
     def test_other_formats(self):
@@ -96,25 +99,37 @@ class Source(unittest.TestCase):
                 output, _ = self.run_it("--seconds", "0.1", "--format", name)
                 self.assertEqual(self.check([]).bits, bits)
                 self.assertIn(f"stand-in for UHD: {name} to sc16, \n", output)
+                self.assertIn("num_recv_frames=1000,recv_frame_size=16360,", output)
+
+    def test_frames(self):
+        """What --device does not say is added, and a packet is never larger than a frame"""
+        for given, taken, packet in (("type=b200,fpga=x.bin", "type=b200,fpga=x.bin,num_recv_frames=1000,recv_frame_size=8176", 4080),
+                                     ("type=b200,recv_frame_size=16360,num_recv_frames=7", "type=b200,recv_frame_size=16360,num_recv_frames=7", 4090),
+                                     ("type=b200,recv_frame_size=4096", "type=b200,recv_frame_size=4096,num_recv_frames=1000", 2040),
+                                     ("type=n200,xrecv_frame_size=99", "type=n200,xrecv_frame_size=99", 4090)):
+            with self.subTest(given=given):
+                output, _ = self.run_it("--seconds", "0.01", "--device", given)
+                self.assertIn(f"stand-in for UHD: {taken},master_clock_rate=1000000\n", output)
+                self.assertIn(f"stand-in for UHD: sc8 to sc16, spp={packet}\n", output)
 
     def test_lost_samples(self):
         """With a word from UHD and without, also more than a packet, more than one time in a row, and where the ring begins again"""
         around = CAPACITY - 100
-        events = f"8180 overflow 500,12000 jump 1,12000 jump 5000,30000 bad 4090,50000 overflow 0,60000 overflow 3,60000 overflow 9,{around} jump 60"
+        events = f"8160 overflow 500,12000 jump 1,12000 jump 5000,30000 bad 4090,50000 overflow 0,60000 overflow 3,60000 overflow 9,{around} jump 60"
         output, _ = self.run_it("--seconds", "0.4", STAND_IN_EVENTS=events)
         ring = SampleRing.open(self.file, self.memory)
         self.addCleanup(ring.close)
         gaps = ring.gaps()
         self.assertEqual([gap.count for gap in gaps], [500, 1, 5000, 4090, 12, 60])
-        self.assertEqual(gaps[0], Gap(8180, 500))
+        self.assertEqual(gaps[0], Gap(8160, 500))
         self.assertGreaterEqual(gaps[-1].first, around)
         self.check(gaps)
         self.assertIn("6 gaps with 9663 samples", output)
         self.assertIn("4 overflows, 1 bad packets", output)
 
     def test_around_the_end_after_a_gap(self):
-        self.run_it("--seconds", "0.3", STAND_IN_EVENTS=f"204500 to {CAPACITY - 2000}")
-        self.check([Gap(204500, CAPACITY - 2000 - 204500)])
+        self.run_it("--seconds", "0.3", STAND_IN_EVENTS=f"204000 to {CAPACITY - 2000}")
+        self.check([Gap(204000, CAPACITY - 2000 - 204000)])
 
     def test_lost_more_than_the_ring(self):
         self.run_it("--seconds", "3", STAND_IN_EVENTS=f"300000 overflow {5 * CAPACITY},1700000 jump {CAPACITY + 1}")
@@ -132,7 +147,7 @@ class Source(unittest.TestCase):
                 self.assertIn(message, problems)
                 self.assertIn("stand-in for UHD: stopped", output)
                 ring = self.check([])  # what came before that is good
-                self.assertEqual((ring.written, ring.state), (5 * 4090, FAILED))
+                self.assertEqual((ring.written, ring.state), (5 * 4080, FAILED))
 
     def test_refused_settings(self):
         for name in ("make", "set_clock_source", "set_rx_rate", "get_rx_rate", "set_rx_freq", "get_rx_freq", "set_rx_antenna", "set_rx_bandwidth",
@@ -157,6 +172,13 @@ class Source(unittest.TestCase):
         self.assertEqual(self.run_it("--seconds", "0.1", STAND_IN_CHANGE="rate 0.048")[1], "")
         self.assertEqual(self.check([]).rate, 1e6)
 
+    def test_radio_in_use(self):
+        """This may be the memory of the program that has the radio. So nothing changes there"""
+        samples = b"\x55" * (1 << 24)
+        Path(self.memory).write_bytes(samples)
+        self.run_it(code=1, STAND_IN_REFUSE="make")
+        self.assertTrue(Path(self.memory).read_bytes() == samples)
+
     def test_options(self):
         for options in (("--format", "sc32"), ("--rate", "1000000.5"), ("--rate", "0"), ("--gain", "x"), ("--repeat", "0"), ("more",)):
             with self.subTest(options=options):
@@ -179,6 +201,8 @@ class Source(unittest.TestCase):
                 while drive.splitlines()[-1] not in log.read_text() and time.monotonic() < end:
                     self.assertIsNone(program.poll())
                     time.sleep(0.02)
+                with SampleRing.open(self.file, self.memory) as ring:
+                    ring.wait(1, 20)
                 program.send_signal(signal.SIGTERM)
                 output, problems = program.communicate(timeout=20)
                 self.assertEqual((program.returncode, problems), (0, ""))
@@ -210,6 +234,8 @@ class Source(unittest.TestCase):
                 while not log.exists() or len(log.read_text()) < len(text):
                     self.assertIsNone(program.poll())
                     time.sleep(0.02)
+                with SampleRing.open(self.file, self.memory) as ring:
+                    ring.wait(1, 20)
                 program.send_signal(signal.SIGTERM)
                 output, problems = program.communicate(timeout=20)
                 self.assertEqual((program.returncode, problems, log.read_text()), (0, "", text))
@@ -220,21 +246,51 @@ class Source(unittest.TestCase):
         """While samples come, that only ends the log. Before that it is a mistake in how the program was started"""
         sent, log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
         sent.write_text(nmea(points()[:9]))
-        for name, environment, message in ((log, dict(STAND_IN_GPS_GONE="4"), "the radio does not answer"), ("/dev/full", {}, "cannot write its file: No space")):
+        for name, environment, message in ((log, dict(STAND_IN_GPS_GONE="4"), "cannot read a register of the radio: the radio does not answer"),
+                                           ("/dev/full", {}, "cannot write its file: No space")):
             with self.subTest(message=message):
                 program = self.start("--gps", str(name), "--report", "1000", STAND_IN_GPS=f"200 {sent}", **environment)
-                self.assertIn(f"nothing more from the GPS receiver: {'' if name == '/dev/full' else 'cannot read a register of the radio: '}{message}",
-                              program.stderr.readline())
-                time.sleep(0.05)
+                self.assertRegex(program.stderr.readline(), f"^usrp_source: (nothing more from the GPS receiver|GPS): {message}")
+                with SampleRing.open(self.file, self.memory) as ring:
+                    ring.wait(ring.written + 1, 20)
                 self.assertIsNone(program.poll())
                 program.send_signal(signal.SIGTERM)
-                output, _ = program.communicate(timeout=20)
-                self.assertEqual(program.returncode, 0)
-                self.assertRegex(output, f"dB; GPS: .*{message}.*\n")
+                output, more = program.communicate(timeout=20)
+                self.assertEqual((program.returncode, more), (0, ""))   # It has said that only once
+                self.assertRegex(output, f"dB; GPS: {message}.*\n")
                 self.check([])
         for path, environment, message in ((str(log), {}, "no registers for a GPS receiver"), (str(log), dict(STAND_IN_GPS=f"9 {sent}", STAND_IN_FPGA="old"),
                                            "no registers for a GPS receiver"), ("/nowhere/x", dict(STAND_IN_GPS=f"9 {sent}"), "cannot write /nowhere/x: No such")):
             self.assertIn(message, self.run_it("--gps", path, "--seconds", "0.1", code=1, **environment)[1])
+
+    def test_disk_that_is_full_for_a_while(self):
+        """Only what came in this time is missing. In place of a full disk there is a limit for the size of a file. Python has switched the signal for it off"""
+        sent, log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
+        drive = nmea(points(rate=2)[:200])
+        sent.write_text(drive)
+        with mock.patch("subprocess.Popen", partial(subprocess.Popen, restore_signals=False)):
+            program = self.start("--gps", str(log), "--report", "1000", STAND_IN_GPS=f"100 {sent}")
+        while not log.exists() or log.stat().st_size < 1000:
+            self.assertIsNone(program.poll())
+            time.sleep(0.01)
+        most = resource.prlimit(program.pid, resource.RLIMIT_FSIZE)
+        resource.prlimit(program.pid, resource.RLIMIT_FSIZE, (log.stat().st_size + 10, most[1]))
+        self.assertEqual(program.stderr.readline(), "usrp_source: GPS: cannot write its file: File too large\n")
+        time.sleep(0.1)
+        size = log.stat().st_size
+        resource.prlimit(program.pid, resource.RLIMIT_FSIZE, most)
+        end = time.monotonic() + 40
+        while drive.splitlines()[-1] not in log.read_text():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
+        program.send_signal(signal.SIGTERM)
+        output, problems = program.communicate(timeout=20)
+        self.assertEqual((program.returncode, problems), (0, ""))
+        self.assertIn("GPS: 12 satellites, oscillator +0.700 ppm\n", output)
+        self.assertGreater(log.stat().st_size, size + 5000)
+        there, before = read_positions(log), read_positions(sent)
+        self.assertEqual((there[0], there[-1]), (before[0], before[-1]))
+        self.assertLess(set(there), set(before))
 
     def test_stopped(self):
         program = self.start()
@@ -255,7 +311,7 @@ class Bands(Source):
     BLOCK = CHANNELIZER.samples
 
     # Those of the wide stream are not for this one
-    test_all_samples = test_gps = test_other_formats = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
+    test_all_samples = test_gps = test_other_formats = test_frames = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
     test_the_radio_fails = test_refused_settings = test_options = test_stopped = None
     test_gps_without_a_position = test_gps_fails = None
 
@@ -297,7 +353,7 @@ class Bands(Source):
         self.assertGreater(rings[0].written, rings[0].capacity)
         self.assertEqual([ring.bits for ring in rings], [8] * 3)
         self.assertEqual(problems, "")
-        self.assertIn("recv_frame_size=16360,master_clock_rate=61440000,enable_user_regs=1\n", output)
+        self.assertIn("recv_frame_size=8176,master_clock_rate=61440000,enable_user_regs=1\n", output)
         self.assertIn("stand-in for UHD: oscillator in the FPGA at 0.0 Hz\n", output)
         self.assertIn("stand-in for UHD: sc8 to sc16, spp=3840\n", output)
         self.assertIn("61.440000 MSPS around 1582.500000 MHz, three bands of it, sc8 over USB, gain 50.0 dB, 3840 samples in a packet\n", output)
@@ -341,8 +397,14 @@ class Bands(Source):
             self.assertIn(f"stand-in for UHD: register {98 + 2 * number} is {step:012x}\n", output)
 
     def test_16_bits(self):
-        self.run_it("--seconds", "0.01", "--format", "sc16")
+        output, _ = self.run_it("--seconds", "0.01", "--format", "sc16")
         self.assertEqual([ring.bits for ring in self.check([], 80)], [16] * 3)
+        self.assertIn("recv_frame_size=16360,", output)
+
+    def test_block_too_large_for_a_frame(self):
+        for options in (("--format", "sc12", "--device", "type=b200,recv_frame_size=8176"), ("--device", "type=b200,recv_frame_size=4096")):
+            with self.subTest(options=options):
+                self.assertIn("fit into recv_frame_size", self.run_it(*options, code=1)[1])
 
     def test_lost_blocks(self):
         block = self.BLOCK
@@ -401,6 +463,7 @@ class Corrected(Bands):
     """With --correct. The clock of the stand-in goes on by some time with each question for the state, see stand_in/clock_correction_1_0.hpp"""
     test_all_blocks = test_with_gps = test_same_bands_as_the_front_end = test_frequency_of_the_radio = test_another_center = test_16_bits = None
     test_packets_that_end_early = test_failures = test_without_a_channelizer = test_names_of_the_rings = test_what_does_not_go_together = None
+    test_radio_in_use = test_disk_that_is_full_for_a_while = test_block_too_large_for_a_frame = None
 
     def setUp(self):
         super().setUp()

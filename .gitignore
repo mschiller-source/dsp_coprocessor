@@ -15,6 +15,11 @@ vunit_out/
 *.gpx
 drive*.csv
 receiver_state.json
+# Recordings of record_samples, which show the same
+recording.json
+recording.json.new
+samples-*.sc8
+samples-*.sc16
 # Vivado
 *.jou
 *.log

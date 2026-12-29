@@ -1,0 +1,943 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""The radio in a web browser: spectrum and waterfall, its settings, and what its GPS receiver says. See docs/radio_view.md
+
+    python -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /dev/shm/bands --gps radio.nmea --control /dev/shm/radio-control
+
+It runs beside usrp_source on the same computer, and only reads the rings that this one writes. There is no password: whoever can reach the port sees where
+the antenna is and can tune the radio, unless it is started with --view-only. So this is only for a network where you trust everybody.
+"""
+import argparse
+import base64
+import collections
+import contextlib
+import ctypes
+import errno
+import io
+import ipaddress
+import json
+import math
+import mmap
+import os
+import select
+import signal
+import socket
+import socketserver
+import stat
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Callable, NamedTuple, Optional
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+
+from dsp_coproc_python.c_library_1_0 import compiled
+from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
+from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing
+
+PAGE = Path(__file__).resolve().parent / "radio_view"
+FILES = {"/": ("radio_view_1_0.html", "text/html"), "/radio_view_1_0.css": ("radio_view_1_0.css", "text/css"),
+         "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript")}
+# Nothing on the page may come from another computer, and no other page may show this one inside itself
+HEADERS = {"Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff",
+           "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Frame-Options": "DENY"}
+
+WIDE_RATE = 61.44e6                        # of the stream that the channelizer makes the bands of
+BAND_RATES = (15.36e6, 5.12e6, 10.24e6)
+BINS, RATES = (256, 512, 1024, 2048, 4096), (1, 2, 5, 10)
+FULL_SCALE = 32768.0
+LOW, STEP = -120.0, 0.5                    # dB: of the value 0 in a spectrum, and from one value to the next
+WINDOW = (0.35875, -0.48829, 0.14128, -0.01168)  # Blackman-Harris: what is beside a carrier is 92 dB below it, and between two bins it is 0.8 dB too weak
+SHARE = 0.12                               # of one core, for all of this program. The transforms get what the rest does not need
+BATCH = 32768                              # samples that are transformed in one go. More would not fit into the cache of a small processor
+TICK = 0.1                                 # seconds: the samples of so much time are looked at together
+STANDSTILL = 2.0                           # seconds without a sample, after which the program with the radio does not run
+SILENT = 10.0                              # seconds without a sentence, after which the last position is none any more
+OLD = 30.0                                 # seconds, also for the satellites and the oscillator, which come less often
+
+MOST_VIEWERS, MOST_CONNECTIONS = 8, 64
+PATIENCE = 10.0                            # seconds that a browser has to send its request, or to take an event
+WAITING = 1 << 16                          # bytes of events that wait for a viewer, in Linux. The rest is only ever the newest event of each kind
+LONGEST = 10000                            # bytes in a request with settings
+STATE_TIME, CHANGE_TIME = 3.0, 60.0        # seconds for an answer of the program with the radio
+
+
+def event(kind: str, content: dict) -> bytes:
+    return f"event: {kind}\ndata: {json.dumps(content, allow_nan=False, separators=(',', ':'))}\n\n".encode()
+
+
+# ---------------------------------------------------------------- samples ----------------------------------------------------------------
+
+class Ring:
+    """One ring, only for reading"""
+
+    def __init__(self, path: str, memory: str):
+        self.identity = self.identity_of(path)
+        if stat.S_ISCHR(os.stat(memory).st_mode):
+            self.ring = SampleRing.open(path, memory, cached=False)     # What another program writes there is not in our part of the cache
+        else:
+            # Only for reading, so a mistake here cannot change a sample. And it does not make the file if there is none yet
+            with open(memory, "rb") as file:
+                self.bytes = np.frombuffer(mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ), np.uint8)
+            self.ring = SampleRing.open(path, RingMemory(self.bytes.ctypes.data, len(self.bytes), 0, None, None))
+        count = 2 * (self.ring.capacity + self.ring.repeat)
+        self.samples = np.frombuffer((ctypes.c_int16 * count).from_address(self.ring.library.sample_ring_samples(self.ring.ring, 0)), np.int16)
+        self.rate, self.center, self.bits, self.capacity = self.ring.rate, self.ring.center, self.ring.bits, self.ring.capacity
+        self.written = self.ring.written
+        self.gaps, self.known, self.unsure = collections.deque(), 0, 0     # unsure: before this sample there can be other gaps
+        self.level: Optional[float] = None
+        self.look()
+
+    @staticmethod
+    def identity_of(path: str) -> tuple:
+        """Another program that begins makes another file"""
+        info = os.stat(path)
+        return info.st_dev, info.st_ino, info.st_ctime_ns
+
+    def close(self) -> None:
+        self.samples = None
+        self.ring.close()
+
+    def look(self) -> None:
+        """First what is written, then the gaps: so all gaps before the last sample are known"""
+        self.written = self.ring.written
+        number, _ = self.ring.missing
+        if number != self.known:
+            new = self.ring.gaps(self.known)
+            if len(new) < number - self.known:    # There were more than the ring remembers. Zeros can be anywhere before those that it knows
+                self.unsure = new[0].first if new else self.written
+            self.gaps.extend(new)
+            self.known = number
+        while self.gaps and (len(self.gaps) > 2 * KNOWN_GAPS or self.gaps[0].first + self.gaps[0].count < self.written - self.capacity):
+            gap = self.gaps.popleft()
+            self.unsure = max(self.unsure, gap.first + gap.count)
+
+    def pieces(self, first: int, count: int, size: int, random: np.random.Generator) -> np.ndarray:
+        """Where up to `count` pieces of this size begin, over all of the samples from `first` on, but not in gaps. Not at regular distances: something
+        that comes every millisecond would be in all of them, or in none"""
+        first = max(first, self.unsure)
+        count = min(count, (self.written - first) // size)
+        if count < 1:
+            return np.zeros(0, np.int64)
+        part = (self.written - first) / count
+        places = first + (np.arange(count) * part + random.random(count) * (part - size)).astype(np.int64)
+        for gap in self.gaps:
+            places = places[(places + size <= gap.first) | (places >= gap.first + gap.count)]
+        return places
+
+    def copy(self, places: np.ndarray, buffer: np.ndarray) -> bool:
+        """Pieces of the size of the buffer's rows. False if they were not there any more. buffer: of any type of numbers, I and Q in turns"""
+        size = buffer.shape[1]
+        for row, place in zip(buffer, (2 * (places % self.capacity)).tolist()):
+            row[:] = self.samples[place:place + size]
+        # Another program may write into the same memory after this one has ended
+        return self.ring.intact(int(places[0])) and self.ring.state == RUNS
+
+    def measure(self, random: np.random.Generator) -> None:
+        """The level as usrp_source says it: of I and Q alone. A carrier of full scale has -3 dB"""
+        buffer = np.empty((32, 512), np.float32)
+        places = self.pieces(self.written - int(min(self.written, self.capacity / 2, self.rate)), len(buffer), buffer.shape[1] // 2, random)
+        buffer = buffer[:len(places)]
+        if len(places) and self.copy(places, buffer):
+            self.level = max(LOW, 10 * math.log10(float(np.mean(np.square(buffer))) / FULL_SCALE ** 2 + 1e-20))
+
+
+class RingSet:
+    """The rings that go together: those of the three bands, or that of the wide stream"""
+
+    def __init__(self, mode: str, paths: list, memory: str):
+        self.mode, self.paths, self.memory = mode, paths, memory
+        self.rings, self.identities, self.file, self.problem = [], None, None, None     # file: which one the memory was
+        self.moved, self.written = -math.inf, 0     # when there were new samples the last time
+        self.runs = False                           # as look() found it, so that all that is said about one look fits together
+
+    def close(self) -> None:
+        for ring in self.rings:
+            ring.close()
+        self.rings, self.identities, self.file, self.runs = [], None, None, False
+
+    def look(self) -> None:
+        try:
+            identities = [Ring.identity_of(path) for path in self.paths]
+        except OSError:                 # Those that somebody has deleted can still be written
+            identities = self.identities
+        try:
+            file = Ring.identity_of(self.memory)[:2]
+        except OSError:
+            file = self.file
+        # Another memory than before: the old one was deleted, and is only free when nobody has it open any more, also for rings that are not in use now
+        if identities is not None and (identities, file) != (self.identities, self.file):
+            self._open(identities, file)
+        for ring in self.rings:
+            ring.look()
+        if self.rings and self.rings[0].written != self.written:
+            self.moved, self.written = time.monotonic(), self.rings[0].written
+        self.runs = self.states == {RUNS} and time.monotonic() - self.moved < STANDSTILL
+
+    def _open(self, identities: list, file: Optional[tuple]) -> None:
+        self.close()
+        self.moved, self.problem = -math.inf, None
+        try:
+            for path in self.paths:
+                self.rings.append(Ring(path, self.memory))
+        except (OSError, ValueError) as problem:
+            self.close()
+            self.identities, self.file = identities, file    # not again before there are others
+            if getattr(problem, "errno", None) == errno.EPROTO:
+                self.problem = f"the samples of {self.paths[0]} are not in {self.memory}: see --memory"
+            elif not os.path.exists(self.memory):
+                self.problem = f"there is no {self.memory} with the samples: see --memory"
+            else:
+                self.problem = str(problem)
+            return
+        self.identities, self.file = [ring.identity for ring in self.rings], file
+        self.written = self.rings[0].written
+        with contextlib.suppress(TimeoutError):    # So that it is known at once if somebody writes there
+            self.rings[0].ring.wait(self.written + 1, 0.1)
+
+    @property
+    def states(self) -> set:
+        return {ring.ring.state for ring in self.rings}
+
+    @property
+    def age(self) -> tuple:
+        """The larger, the better: samples that come, or else what was made last"""
+        return self.runs, max((made for _, _, made in self.identities or []), default=0)
+
+    @property
+    def trouble(self) -> Optional[str]:
+        if self.runs:
+            return None
+        if not self.rings:
+            return self.problem
+        if FAILED in self.states:
+            return "the program with the radio has ended because of a problem with the radio"
+        if self.states != {RUNS}:
+            return "the program with the radio has ended"
+        return "no new samples come: the program with the radio stands still, or was killed"
+
+
+class Choice(NamedTuple):
+    channel: int
+    bins: int
+    rate: int
+
+
+class Spectrum:
+    """What all viewers with the same choice see. mean and peak are of single transforms that are spread over the time from one event to the next"""
+
+    def __init__(self, choice: Choice):
+        self.choice = choice
+        n = 2 * np.pi * np.arange(choice.bins) / choice.bins
+        window = sum(factor * np.cos(k * n) for k, factor in enumerate(WINDOW))
+        self.window = (window / (window.sum() * FULL_SCALE)).astype(np.float32)
+        self.buffer = np.empty((max(1, BATCH // choice.bins), 2 * choice.bins), np.float32)
+        self.random = np.random.default_rng()
+        self.cost = 5e-8 * choice.bins           # seconds of the processor for one transform. It is measured all the time
+        self.ring: Optional[Ring] = None
+        self.begun = 0.0
+        self.sum, self.peak, self.count, self.next = np.zeros(choice.bins), np.zeros(choice.bins, np.float32), 0, 0
+
+    def _begin(self) -> None:
+        self.sum[:], self.peak[:], self.count = 0, 0, 0
+
+    def take(self, ring: Ring, share: float) -> float:
+        """The samples since the last time, as many as this share of a core can do. Returns the seconds that this took of the processor"""
+        if ring is not self.ring:
+            self.ring, self.next, self.begun = ring, ring.written, time.monotonic()
+            self._begin()
+            return 0.0
+        first, self.next = max(self.next, ring.written - ring.capacity * 3 // 4), ring.written
+        size, begin, done = self.choice.bins, time.thread_time(), 0
+        places = ring.pieces(first, max(1, int(share * (ring.written - first) / ring.rate / self.cost)), size, self.random)
+        for start in range(0, len(places), len(self.buffer)):
+            part = places[start:start + len(self.buffer)]
+            buffer = self.buffer[:len(part)]
+            if not ring.copy(part, buffer):
+                break
+            result = np.fft.fft(buffer.view(np.complex64) * self.window, axis=1)
+            power = np.square(result.real) + np.square(result.imag)
+            self.sum += power.sum(axis=0)
+            np.maximum(self.peak, power.max(axis=0), out=self.peak)
+            done += len(part)
+        self.count += done
+        used = time.thread_time() - begin
+        if done:
+            self.cost += 0.2 * (used / done - self.cost)
+        return used
+
+    def _bytes(self, power: np.ndarray) -> str:
+        values = np.rint((10 * np.log10(np.fft.fftshift(power) + 1e-20) - LOW) / STEP)
+        return base64.b64encode(np.clip(values, 0, 255).astype(np.uint8).tobytes()).decode()
+
+    def event(self, now: float) -> Optional[bytes]:
+        """If it is time for one, and there were samples"""
+        period, result = 1 / self.choice.rate, None
+        if self.ring is None or now - self.begun < period - TICK / 4:
+            return None
+        if self.count:
+            result = event("spectrum", {
+                "channel": self.choice.channel, "center": self.ring.center, "rate": self.ring.rate, "bins": self.choice.bins, "time": round(time.time(), 3),
+                "seconds": round(self.count * self.choice.bins / self.ring.rate, 6), "low": LOW, "step": STEP,
+                "mean": self._bytes(self.sum / self.count), "peak": self._bytes(self.peak)})
+        self.begun = max(self.begun + period, now - period / 2)
+        self._begin()
+        return result
+
+
+# ------------------------------------------------------------- settings and GPS -------------------------------------------------------------
+
+class Refused(Exception):
+    """These settings are not possible, or not now"""
+
+    def __init__(self, code: int, text: str):
+        super().__init__(text)
+        self.code = code
+
+
+class State(NamedTuple):
+    """What the program with the radio says about itself"""
+    mode: str
+    center: int
+    rate: int
+    gain: float
+    least_gain: float
+    most_gain: float
+    least_center: int
+    most_center: int
+    bits: int
+    band0: int
+    band1: int
+    band2: int
+    busy: int
+
+    @classmethod
+    def of(cls, line: str) -> "State":
+        """ValueError if it is not a state"""
+        word, *rest = line.split()
+        values = dict(part.partition("=")[::2] for part in rest)
+        if word != "ok" or not set(cls._fields) <= set(values) or values["mode"] not in ("bands", "wide"):
+            raise ValueError(f"no state: {line[:200]}")
+        kinds = cls.__annotations__
+        numbers = {name: values[name] if kinds[name] is str else kinds[name](float(values[name])) for name in cls._fields}
+        return cls(**numbers)
+
+    @property
+    def bands(self) -> list:
+        return [self.band0, self.band1, self.band2]
+
+
+class Control:
+    """The settings of the radio, over the socket of usrp_source --control"""
+
+    def __init__(self, path: Optional[str], changed: Callable):
+        self.path, self.changed = path, changed
+        self.state: Optional[State] = None
+        self.problem: Optional[str] = None
+        self.changing, self.changes = False, 0
+        self.one = threading.Lock()   # change at a time
+
+    def ask(self, line: str, seconds: float) -> str:
+        """A connection for each question, so it does not matter if the program was started again. OSError if there is no answer"""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(seconds)
+            connection.connect(self.path)
+            connection.sendall(line.encode() + b"\n")
+            answer, end = b"", time.monotonic() + seconds
+            while not answer.endswith(b"\n"):
+                part = connection.recv(4096)
+                if not part or len(answer) > 4096 or time.monotonic() > end:
+                    raise OSError("the answer has no end")
+                answer += part
+            return answer.decode("utf-8", "replace").strip()
+
+    def reason(self, problem: Exception) -> str:
+        if isinstance(problem, PermissionError):
+            return f"the settings cannot be changed: {self.path} belongs to another user. Start both programs as the same one"
+        return f"the settings cannot be changed: no program with a radio answers at {self.path}"
+
+    def look(self) -> None:
+        """In a thread of its own, because an answer can take long"""
+        if self.path is None:
+            return
+        before, changes = (self.state, self.problem), self.changes
+        try:
+            now = State.of(self.ask("state", STATE_TIME)), None
+        except (OSError, ValueError) as problem:
+            now = None, self.reason(problem)
+        if self.changing or self.changes != changes:   # Then change() knows better
+            return
+        self.state, self.problem = now
+        if now != before:
+            self.changed()
+
+    def change(self, wanted: dict) -> None:
+        """What POST /set gets. Refused if it does not work"""
+        if self.path is None:
+            raise Refused(409, "the settings cannot be changed: the view was started without --control")
+        if not self.one.acquire(blocking=False):
+            raise Refused(409, "another change is on its way")
+        try:
+            try:
+                state = State.of(self.ask("state", STATE_TIME))
+            except (OSError, ValueError) as problem:
+                raise Refused(409, self.reason(problem)) from None
+            words = self.words(wanted, state)
+            if not words:   # Nobody has to lose samples for that
+                return
+            self.changing = True
+            self.changed()
+            try:
+                answer = self.ask("set " + " ".join(words), CHANGE_TIME)
+            except TimeoutError:
+                raise Refused(409, f"the program with the radio has not answered for {CHANGE_TIME:.0f} s") from None
+            except OSError:
+                raise Refused(409, "the program with the radio has ended before it answered") from None
+            word, _, text = answer.partition(" ")
+            if word != "ok":
+                raise Refused(409, text or "the program with the radio has refused it")
+            with contextlib.suppress(ValueError):
+                self.state = State.of(answer)
+        finally:
+            self.changes += 1
+            was, self.changing = self.changing, False
+            self.one.release()
+            if was:
+                self.changed()
+
+    @staticmethod
+    def words(wanted: dict, state: State) -> list:
+        """What is different from now, for the line to the program"""
+        def number(value, what: str, least: float, most: float, unit: str, scale: float = 1) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not abs(value) < 1e15:
+                raise Refused(400, f"{what} has to be a number")
+            if not least <= value <= most:
+                raise Refused(400, f"{what} can be from {least / scale:g} to {most / scale:g} {unit}, and not {value / scale:g}")
+            return value
+
+        unknown = set(wanted) - {"mode", "center", "bands", "gain"}
+        if unknown:
+            raise Refused(400, f"there is no setting {sorted(unknown)[0][:50]!r}")
+        wanted = {name: value for name, value in wanted.items() if value is not None}
+        if not wanted:
+            raise Refused(400, "there is nothing to set")
+        mode, bands = wanted.get("mode", state.mode), wanted.get("bands", [None] * 3)
+        if mode not in ("bands", "wide"):
+            raise Refused(400, "the mode is bands or wide")
+        if not isinstance(bands, list) or len(bands) != 3:
+            raise Refused(400, "bands has to be a list of three numbers, with null for those that stay")
+        center = round(number(wanted.get("center", state.center), "the center", state.least_center, state.most_center, "MHz", 1e6))
+        # The bands keep their distance to the center, but for those that are given
+        places = [round(old + center - state.center if band is None else number(band, f"the center of subchannel {n}", 0, 1e11, "MHz", 1e6))
+                  for n, (band, old) in enumerate(zip(bands, state.bands))]
+        for n, (band, place, rate) in enumerate(zip(bands, places, BAND_RATES)):
+            room = (WIDE_RATE - rate) / 2
+            if band is not None and abs(place - center) > room:
+                raise Refused(400, f"the center of subchannel {n} can be from {(center - room) / 1e6:.3f} to {(center + room) / 1e6:.3f} MHz while the "
+                                   f"radio is at {center / 1e6:.3f} MHz, and not {place / 1e6:.3f}")
+        gain = number(wanted.get("gain", state.gain), "the gain", state.least_gain, state.most_gain, "dB")
+        moved = center != state.center
+        return ([f"mode={mode}"] if mode != state.mode else []) + ([f"center={center}"] if moved else []) + [
+            f"band{n}={place}" for n, (place, old) in enumerate(zip(places, state.bands)) if moved or place != old] + (
+            [f"gain={gain:g}"] if gain != state.gain else [])
+
+
+class Gps:
+    """What the GPS receiver on the board of the radio says, out of the file of usrp_source --gps, which grows"""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._begin(None)
+
+    def _begin(self, identity: Optional[tuple]) -> None:
+        self.identity, self.place, self.rest = identity, None, b""
+        self.latest, self.looked = Latest(), -math.inf
+        self.times = {}     # when there was something new, of any kind ("heard") and of each kind of Latest.news
+
+    def look(self) -> None:
+        try:
+            with open(self.path, "rb") as file:
+                info, now = os.fstat(file.fileno()), time.monotonic()
+                identity = info.st_dev, info.st_ino
+                if identity != self.identity or info.st_size < self.place:
+                    self._begin(identity)
+                if self.place is None or info.st_size - self.place > NEWEST:
+                    self.place, self.rest = max(0, info.st_size - NEWEST), b""
+                file.seek(self.place)
+                data = file.read(NEWEST)
+        except OSError:
+            return
+        self.place += len(data)
+        *lines, self.rest = (self.rest + data).split(b"\n")
+        self.rest = self.rest[-1000:]
+        before = dict(self.latest.news)
+        right = [self.latest.take(line.decode("ascii", "replace")) for line in lines]
+        # What nobody has looked at for a while may be old. Else the time of the file is not needed: it can be that of a file server, with a clock of its own
+        moment = now if now - self.looked < 3 else now - max(0.0, time.time() - info.st_mtime)
+        self.looked = now
+        if any(right):
+            self.times["heard"] = moment
+        self.times |= {kind: moment for kind, number in self.latest.news.items() if number != before[kind]}
+
+    def event(self) -> bytes:
+        self.look()
+        now = time.monotonic()
+        ages = {kind: now - self.times[kind] if kind in self.times else math.inf for kind in ("heard", *self.latest.news)}
+        speaks, fix, position = ages["heard"] < SILENT, self.latest.fix, None
+        if fix is not None and ages["fix"] < SILENT:
+            position = {"latitude": round(fix.latitude, 7), "longitude": round(fix.longitude, 7), "height": fix.height, "hdop": fix.hdop, "used": fix.used,
+                        "speed": round(fix.speed, 3), "time": fix.time.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"}
+        heard, age = (round(ages[kind], 1) if kind in self.times else None for kind in ("heard", "satellites"))
+        satellites = self.latest.satellites if speaks and ages["satellites"] < OLD else []
+        return event("gps", {"heard": heard, "position": position, "satellites": [each._asdict() for each in satellites], "satellites_age": age,
+                             "oscillator": self.latest.clock if speaks and ages["clock"] < OLD else None})
+
+
+# ----------------------------------------------------------------- viewers -----------------------------------------------------------------
+
+class Viewer:
+    """One page. It has room for the newest event of each kind, so one that reads slowly misses some, and one that does not read costs nothing"""
+
+    def __init__(self, choice: Choice):
+        self.choice, self.new = choice, True
+        self.lock, self.events = threading.Lock(), {}
+        self.signal = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)   # so that one poll() can wait for this and for the browser
+
+    def put(self, kind: str, data: bytes) -> None:
+        with self.lock:
+            if self.signal >= 0:
+                self.events[kind] = data
+                os.eventfd_write(self.signal, 1)
+
+    def take(self) -> bytes:
+        with self.lock:
+            with contextlib.suppress(BlockingIOError):
+                os.eventfd_read(self.signal)
+            data, self.events = b"".join(self.events.values()), {}
+            return data
+
+    def close(self) -> None:
+        with self.lock:
+            os.close(self.signal)
+            self.signal = -1
+
+
+class View:
+    """All that the pages show. It does nothing while there are none"""
+
+    def __init__(self, arguments: argparse.Namespace):
+        self.view_only, self.share = arguments.view_only, arguments.share
+        self.sets = [RingSet("bands", [f"{arguments.rings}-{n}" for n in range(len(BAND_RATES))], arguments.memory),
+                     RingSet("wide", [arguments.wide], arguments.memory)]
+        self.waits_for = f"waiting for the program with the radio: there are no samples at {arguments.rings}-0 and {arguments.wide}"
+        self.gps = Gps(arguments.gps) if arguments.gps else None
+        self.lock, self.viewers = threading.Lock(), []
+        self.ended = False
+        self.wake = {name: threading.Event() for name in ("samples", "control", "gps")}
+        self.control = Control(arguments.control, self.wake["samples"].set)
+        self.random = np.random.default_rng()
+        self._close()
+        self.threads = [threading.Thread(target=self._samples, daemon=True)]
+        if arguments.control:
+            self.threads.append(threading.Thread(target=self._every_second, args=("control", self.control.look), daemon=True))
+        if self.gps:
+            self.threads.append(threading.Thread(target=self._every_second, args=("gps", lambda: self.publish("gps", self.gps.event())), daemon=True))
+        for thread in self.threads:
+            thread.start()
+
+    def end(self) -> None:
+        self.ended = True
+        self._wake_all()
+        for thread in self.threads:
+            thread.join(STATE_TIME)
+
+    def _wake_all(self) -> None:
+        for each in self.wake.values():
+            each.set()
+
+    def join(self, choice: Choice) -> Optional[Viewer]:
+        """None if there are too many"""
+        with self.lock:
+            if len(self.viewers) >= MOST_VIEWERS:
+                return None
+            viewer = Viewer(choice)
+            self.viewers.append(viewer)
+        self._wake_all()
+        return viewer
+
+    def leave(self, viewer: Viewer) -> None:
+        with self.lock:
+            self.viewers.remove(viewer)
+        viewer.close()
+
+    def publish(self, kind: str, data: bytes, viewers: Optional[list] = None) -> None:
+        if viewers is None:
+            with self.lock:
+                viewers = list(self.viewers)
+        for viewer in viewers:
+            viewer.put(kind, data)
+
+    def _every_second(self, name: str, function: Callable) -> None:
+        """While somebody looks. Files and sockets can keep one waiting, so each has a thread"""
+        while not self.ended:
+            self.wake[name].clear()
+            if self.viewers:
+                try:
+                    function()
+                except Exception:   # that nobody has thought of. The next second may be better, and the rest of the page goes on
+                    traceback.print_exc()
+            self.wake[name].wait(1.0 if self.viewers else None)
+
+    def _samples(self) -> None:
+        """The only thread that touches the rings"""
+        wake = self.wake["samples"]
+        while not self.ended:
+            wake.clear()
+            with self.lock:
+                viewers = list(self.viewers)
+            pause = 1.0
+            try:
+                if viewers:
+                    pause = self._look(viewers)
+                else:
+                    self._close()
+                    pause = None
+            except Exception:   # as in _every_second()
+                traceback.print_exc()
+                self._close()
+            wake.wait(pause)
+        self._close()
+
+    def _close(self) -> None:
+        for each in self.sets:
+            each.close()
+        self.spectra, self.told, self.told_at, self.measured_at = {}, None, -math.inf, -math.inf
+        # Of the processor, since one second or less: when that began, what all threads had used then, and what the transforms have used since then
+        self.room, self.counted, self.transforms = self.share / 2, (time.monotonic(), time.process_time()), 0.0
+
+    def _share_out(self, now: float) -> None:
+        """How much of a core the transforms may take, so that all together take `share`"""
+        begin, used = self.counted
+        if now - begin >= 1:
+            total = time.process_time()
+            others = (total - used - self.transforms) / (now - begin)
+            self.room += 0.5 * (max(self.share / 4, self.share - others) - self.room)
+            self.counted, self.transforms = (now, total), 0.0
+
+    def _look(self, viewers: list) -> float:
+        """At the samples since the last time. Returns the seconds until the next one"""
+        for each in self.sets:
+            each.look()
+        rings, now = max(self.sets, key=lambda each: each.age), time.monotonic()
+        wanted = {viewer: viewer.choice if rings.mode == "bands" else viewer.choice._replace(channel=0) for viewer in viewers}
+        self.spectra = {choice: self.spectra.get(choice) or Spectrum(choice) for choice in wanted.values()}
+        self._share_out(now)
+        if rings.runs:
+            for choice, spectrum in self.spectra.items():
+                self.transforms += spectrum.take(rings.rings[choice.channel], self.room / len(self.spectra))
+                if (data := spectrum.event(now)) is not None:
+                    self.publish("spectrum", data, [viewer for viewer in viewers if wanted[viewer] == choice])
+            if now - self.measured_at >= 1 or any(ring.level is None for ring in rings.rings):
+                self.measured_at = now
+                for ring in rings.rings:
+                    ring.measure(self.random)
+        settled, moving = self._describe(rings)
+        if settled != self.told or now - self.told_at >= 1:
+            self.told, self.told_at = settled, now
+            who = viewers
+        else:
+            who = [viewer for viewer in viewers if viewer.new]
+        if who:
+            self.publish("radio", event("radio", settled | moving), who)
+        for viewer in viewers:
+            viewer.new = False
+        # Several times before a ring is written over. All ticks are parts of the same second, so that events come at regular times
+        holds = min((ring.capacity / ring.rate for ring in rings.rings), default=math.inf)
+        tick = TICK / max(1, math.ceil(4 * TICK / holds))
+        return tick - time.monotonic() % tick
+
+    def _describe(self, rings: RingSet) -> tuple:
+        """The event about the radio in two parts: what is worth an event of its own when it changes, and what changes all the time"""
+        state, changing = self.control.state, self.control.changing
+        changing = changing or bool(state and state.busy)
+        problem = rings.trouble if rings.rings or rings.problem else self.waits_for
+        if problem is None and all(ring.level is not None and ring.level <= LOW for ring in rings.rings):
+            problem = f"all samples are 0: is {rings.memory} the memory of the program with the radio? See --memory"
+        mode = rings.mode if rings.runs or not state else state.mode
+        channels = [{"center": ring.center, "rate": ring.rate, "level": None if ring.level is None else round(ring.level, 1),
+                     "lost": round(ring.ring.missing[1] / ring.rate, 6), "gaps": ring.known + ring.ring.unlisted} for ring in rings.rings]
+        settled = {
+            "running": rings.runs, "mode": mode, "center": state and state.center,
+            "rate": rings.rings[0].rate if rings.rings and rings.mode == "wide" else WIDE_RATE,
+            "gain": state and state.gain, "gain_range": state and [state.least_gain, state.most_gain],
+            "center_range": state and [state.least_center, state.most_center], "bands": state and state.bands,
+            "bits": rings.rings[0].bits if rings.rings else state and state.bits, "control": state is not None and not self.view_only, "changing": changing,
+            "problem": None if changing else problem or self.control.problem}
+        return settled, {"channels": channels, "seconds": round(rings.rings[0].written / rings.rings[0].rate, 3) if rings.rings else 0}
+
+
+# ------------------------------------------------------------------- HTTP -------------------------------------------------------------------
+
+class Request(io.RawIOBase):
+    """What a browser sends. It has so many seconds for all of it: the timeout of a socket would begin anew with every byte"""
+
+    def __init__(self, connection: socket.socket, seconds: float):
+        self.connection, self.seconds, self.end = connection, seconds, time.monotonic() + seconds
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        self.connection.settimeout(max(1e-3, self.end - time.monotonic()))
+        try:
+            return self.connection.recv_into(buffer)
+        finally:
+            self.connection.settimeout(self.seconds)
+
+
+class Handler(BaseHTTPRequestHandler):
+    """One request, in a thread of its own. Then the connection ends"""
+    protocol_version, timeout = "HTTP/1.1", PATIENCE
+
+    def setup(self) -> None:
+        super().setup()
+        self.rfile.close()
+        self.rfile = io.BufferedReader(Request(self.connection, self.timeout))
+
+    def log_message(self, *_) -> None:
+        """Nothing: who looks at the page is nobody else's business"""
+
+    def version_string(self) -> str:
+        return "radio_view"
+
+    def handle_expect_100(self) -> bool:
+        return True     # Who asks first if it may send its settings does so after a second without an answer
+
+    def end_headers(self) -> None:
+        for name, value in HEADERS.items():
+            self.send_header(name, value)
+        self.send_header("Connection", "close")
+        super().end_headers()
+
+    def answer(self, code: int, kind: str, body: bytes, **headers) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
+        """Also for what the base class finds wrong"""
+        self.close_connection = True
+        if self.request_version == "HTTP/0.9":  # That is also what the base class believes until it has understood the first line
+            self.request_version = "HTTP/1.0"
+        text = message or self.responses.get(code, ("wrong request",))[0]
+        self.answer(code, "application/json", json.dumps({"error": text}).encode(), **({"Retry_After": "5"} if code == 503 else {}))
+        # If a connection ends while something in it was not read, the answer can get lost
+        self.connection.shutdown(socket.SHUT_WR)
+        self.connection.settimeout(0.5)
+        for _ in range(16):
+            if not self.connection.recv(1 << 16):
+                break
+
+    def parse_request(self) -> bool:
+        """Every request goes through here. No other web site that a browser shows may use this one"""
+        if not super().parse_request():
+            return False
+        self.close_connection = True
+        hosts, origins = (self.headers.get_all(name, []) for name in ("Host", "Origin"))
+        if len(hosts) != 1 or not self.server.is_own(hosts[0]):
+            self.send_error(421, "this is not the name of this computer: use its address, or start the view with --name")
+            return False
+        if any(origin.partition("://")[2].lower() != hosts[0].strip().lower() for origin in origins):
+            self.send_error(403, "this request comes from another web site")
+            return False
+        try:
+            self.parts = urlsplit(self.path)
+        except ValueError:
+            self.send_error(400)
+            return False
+        return True
+
+    def do_GET(self) -> None:
+        path = self.parts.path
+        if path == "/events" and self.command == "GET":
+            self._events(self.parts.query)
+        elif path in FILES:
+            name, kind = FILES[path]
+            try:
+                body = (PAGE / name).read_bytes()
+            except OSError:
+                return self.send_error(404, f"the file {name} of the page is missing")
+            self.answer(200, f"{kind}; charset=utf-8", body)
+        else:
+            self.send_error(405 if path in ("/set", "/events") else 404)
+
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.send_error(411)
+        if not 0 <= length <= LONGEST:
+            return self.send_error(413 if length > 0 else 400)
+        body = self.rfile.read(length)
+        if self.parts.path != "/set":
+            return self.send_error(404)
+        if self.headers.get_content_type() != "application/json" or "Content-Type" not in self.headers:
+            return self.send_error(415, "the settings have to come as application/json")
+        if self.server.view.view_only:
+            return self.send_error(403, "the settings cannot be changed: the view was started with --view-only")
+        try:
+            wanted = json.loads(body)
+        except (ValueError, RecursionError):
+            wanted = None
+        if not isinstance(wanted, dict):
+            return self.send_error(400, "the settings are not JSON")
+        try:
+            self.server.view.control.change(wanted)
+        except Refused as problem:
+            return self.send_error(problem.code, str(problem))
+        self.answer(200, "application/json", b'{"ok":true}')
+
+    def _events(self, query: str) -> None:
+        wanted = parse_qs(query, keep_blank_values=True)
+        values = []
+        for name, possible in (("channel", range(len(BAND_RATES))), ("bins", BINS), ("rate", RATES)):
+            given = wanted.get(name, [str(1024 if name == "bins" else possible[0])])
+            if len(given) != 1 or given[0] not in map(str, possible):
+                return self.send_error(400, f"{name} is one of {', '.join(map(str, possible))}")
+            values.append(int(given[0]))
+        viewer = self.server.view.join(Choice(*values))
+        if viewer is None:
+            return self.send_error(503, f"{MOST_VIEWERS} pages are open already")
+        try:
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, WAITING)
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 30000)   # a phone that has gone out of the house
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"retry: 2000\n\n")
+            poll = select.poll()
+            poll.register(self.connection, select.POLLIN)
+            poll.register(viewer.signal, select.POLLIN)
+            while not self.server.view.ended:
+                ready = [file for file, _ in poll.poll(1000)]
+                if self.connection.fileno() in ready and not self.connection.recv(4096):
+                    return
+                if data := viewer.take():
+                    self.wfile.write(data)       # for PATIENCE at most
+        except OSError:
+            pass
+        finally:
+            self.server.view.leave(viewer)
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address, daemon_threads, request_queue_size = True, True, 32
+
+    def __init__(self, address: str, port: int, view: View, names: list):
+        self.address_family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        self.view, self.free = view, threading.BoundedSemaphore(MOST_CONNECTIONS)
+        own = {"localhost", socket.gethostname(), socket.gethostname().partition(".")[0]}
+        self.names = {name.lower().rstrip(".") for name in (*own, *(f"{name}.local" for name in own), *names)}
+        super().__init__((address, port), Handler)
+
+    def is_own(self, host: str) -> bool:
+        """An address, or a name of this computer. If somebody makes a name of his own lead here, a browser would let his web site read all of this"""
+        host = host.strip().lower()
+        name, colon, port = host.rpartition(":") if not host.endswith("]") else (host, "", "")
+        name = name if colon else host
+        if colon and not (port.isascii() and port.isdigit()):
+            return False
+        try:
+            ipaddress.IPv6Address(name[1:-1]) if name[:1] == "[" and name[-1:] == "]" else ipaddress.IPv4Address(name)
+            return True
+        except ValueError:
+            return name.rstrip(".") in self.names
+
+    def process_request(self, request: socket.socket, client_address: tuple) -> None:
+        if not self.free.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.free.release()
+            raise
+
+    def process_request_thread(self, request: socket.socket, client_address: tuple) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.free.release()
+
+    def handle_error(self, request: socket.socket, client_address: tuple) -> None:
+        if not isinstance(sys.exc_info()[1], OSError):   # the browser has gone
+            super().handle_error(request, client_address)
+
+
+def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="radio_view", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--listen", required=True, metavar="ADDRESS:PORT", help="an address of this computer, as a number. [ADDRESS]:PORT for IPv6")
+    parser.add_argument("--memory", required=True, metavar="PATH", help="with the samples, as given to usrp_source")
+    parser.add_argument("--rings", default="/dev/shm/dsp-coproc-radio", metavar="FILE", help="of the three bands, without -0, -1 and -2. Default: %(default)s")
+    parser.add_argument("--wide", default="/dev/shm/dsp-coproc-samples", metavar="FILE", help="the ring of the wide stream. Default: %(default)s")
+    parser.add_argument("--gps", metavar="FILE", help="that usrp_source --gps writes")
+    parser.add_argument("--control", metavar="PATH", help="the socket of usrp_source --control. Without it, the settings cannot be changed")
+    parser.add_argument("--view-only", action="store_true", help="nobody can change the settings here, but they are shown")
+    parser.add_argument("--name", action="append", default=[], metavar="NAME", help="another name of this computer for browsers. More than once if needed")
+    parser.add_argument("--share", type=float, default=SHARE, metavar="X", help="how much of one core this program may take. Default: %(default)s")
+    arguments = parser.parse_args(words)
+    address, _, port = arguments.listen.rpartition(":")
+    try:
+        arguments.address, arguments.port = str(ipaddress.ip_address(address[1:-1] if address[:1] == "[" else address)), int(port)
+    except ValueError:
+        parser.error(f"{arguments.listen} is no ADDRESS:PORT, such as 192.0.2.1:8080")
+    if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1:
+        parser.error("the port is from 0 to 65535, and the share from 0 to 1")
+    return arguments
+
+
+def main() -> int:
+    arguments = read_arguments()
+    try:
+        compiled(*SOURCES)      # what reads the rings, if it is needed for the first time. Better now than when somebody opens the page
+    except (OSError, subprocess.CalledProcessError) as problem:
+        print(f"radio_view: cannot compile the code that reads the samples: {problem}", file=sys.stderr)
+        return 1
+    # Linux may give a signal to any thread, and Python runs its function only in this one, which may wait for ever then. But all threads write it into a pipe
+    signals, into = os.pipe()
+    os.set_blocking(into, False)
+    signal.set_wakeup_fd(into)
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: None)
+    os.nice(10)     # The samples come first
+    view = View(arguments)
+    try:
+        server = Server(arguments.address, arguments.port, view, arguments.name)
+    except OSError as problem:
+        print(f"radio_view: cannot listen at {arguments.listen}: {problem.strerror}", file=sys.stderr)
+        view.end()
+        return 1
+    with server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        address = f"[{arguments.address}]" if ":" in arguments.address else arguments.address
+        print(f"http://{address}:{server.server_address[1]}/ has the page. There is no password", flush=True)
+        os.read(signals, 1)
+        view.end()
+        server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

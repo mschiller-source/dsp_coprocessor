@@ -17,7 +17,7 @@ from dsp_coproc_python.gnss.position_1_0 import from_geodetic
 from dsp_coproc_python.gnss.receiver_1_0 import CLOCK_KNOWN_WIDTH, WIDTH
 from dsp_coproc_python.gnss.signal_generator_1_0 import Sky
 from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, GPS_L1CA, L1, SPEED_OF_LIGHT
-from dsp_coproc_python.gnss.test_drive_1_0 import PLACE
+from dsp_coproc_python.gnss.test_drive_1_0 import PLACE, POSITION
 from dsp_coproc_python.gnss.test_signal_generator_1_0 import START, constellation
 
 
@@ -99,7 +99,7 @@ class Drives(unittest.TestCase):
         they are found in the first search, which takes half as long. If that was measured wrong, they are found as without it in the next one"""
         for real, measured, first, where in ((6e-6, 6e-6, CLOCK_KNOWN_WIDTH, -6e-6 * L1), (1e-6, 1e-5, WIDTH, 0.0), (1e-6, None, WIDTH, 0.0)):
             with self.subTest(real=real, measured=measured):
-                sky = Sky(constellation(), START, PLACE, 6.0, rate=2.048e6, center=L1, signals=(GPS_L1CA,), oscillator=real)
+                sky = Sky(constellation(), START, POSITION, 6.0, rate=2.048e6, center=L1, signals=(GPS_L1CA,), oscillator=real)
                 receiver = LiveReceiver({GPS_L1CA: sky}, Model, measured=lambda value=measured: value)
                 looks, search = [], receiver.finder.look
 
@@ -123,7 +123,7 @@ class Drives(unittest.TestCase):
 
     def test_nothing(self):
         """Only noise: no positions, and nothing is followed for long"""
-        sky = Sky(Orbits(), START, PLACE, 3.0, rate=2.048e6, center=L1, signals=(GPS_L1CA,))
+        sky = Sky(Orbits(), START, POSITION, 3.0, rate=2.048e6, center=L1, signals=(GPS_L1CA,))
         receiver = LiveReceiver({GPS_L1CA: sky}, Model)
         self.assertEqual(list(receiver.positions()), [])
         self.assertLess(len(receiver.followed), 2)

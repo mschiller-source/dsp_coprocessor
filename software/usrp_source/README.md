@@ -10,8 +10,8 @@
 
 It compiles against UHD 4.6 of Ubuntu 24.04. Its tests use a stand-in for UHD, which shows what the program does with lost samples and errors.
 
-**With a real radio** it has run on a PC, but not on the KR260 yet. The radio is a B210 with a Kintex-7 in place of the FPGA of Ettus, and the signals were Wi-Fi and
-Bluetooth at 2.4 GHz, from an antenna that takes in very little:
+**With a real radio** it has run on a PC and on a Raspberry Pi 4, but not on the KR260 yet. The radio is a B210 with a Kintex-7 in place of the FPGA of Ettus.
+On the PC, the signals were Wi-Fi and Bluetooth at 2.4 GHz, from an antenna that takes in very little:
 
 | | Result |
 | --- | --- |
@@ -21,7 +21,18 @@ Bluetooth at 2.4 GHz, from an antenna that takes in very little:
 | Bluetooth LE, packets with the right checksum | 18 in 20 s in band 0, 12 in 25 s in band 1, 16 in 20 s in band 2. About a third of those that it found |
 | The GPS receiver on the board | The right time at once, a position after 10 minutes in a bad place, and an oscillator that is 0.72 to 0.75 ppm too slow |
 
-Not tried yet: signals of navigation satellites, a radio that loses samples, and hours without a break.
+On the Raspberry Pi 4, with 8 bits:
+
+| | Result |
+| --- | --- |
+| The three bands, and `send_samples` over a real network of 1 Gbit/s to a PC | No sample lost in an hour. 61.4 MB a second, and never more than 0.08 s behind. This program takes 86 % of a core, and `send_samples` 42 % |
+| [Other settings while samples come](#other-settings-while-samples-come) | The new samples are there after 0.12 to 0.21 s, also after a change between the bands and the wide stream |
+| The wide stream, with [the page in a browser](../../docs/radio_view.md) | 3 gaps of 33 to 89 ms in 3 minutes |
+| [The satellites](#the-gps-receiver-on-the-board-of-the-radio) | GPS, Galileo, BeiDou and GLONASS, up to 32 of them used |
+| `benchmark_rate` of UHD with `recv_frame_size=8176` | No sample lost in 4 s, with up to 61.44 MSPS with 8 bits, and up to 30.72 MSPS with 16 |
+| The same with `recv_frame_size=12264` or `16360` | Its USB chip loses 70 to 90 % of the samples |
+
+Not tried yet: signals of navigation satellites in the samples, and more than an hour without a break.
 
 ## The license, and how to remove it
 
@@ -31,9 +42,11 @@ or later. **So the compiled program may only be passed on under the GPL.**
 It is a program of its own. The others only share the ring with it, two files in memory, and have nothing from UHD. To remove the GPL from the project:
 
 1. Delete this folder, `software/usrp_source`. The programs that read its files, `nmea_1_0.py` and `clock_log_1_0.py`, have nothing from UHD and can stay.
-2. Delete the last paragraph of [README.md](../../README.md), and the lines about it in [live_samples.md](../../docs/live_samples.md).
+2. Delete the last paragraph of [README.md](../../README.md), and the lines about it in [live_samples.md](../../docs/live_samples.md) and
+   [radio_view.md](../../docs/radio_view.md).
 
-Nothing else needs it: neither to compile, nor for tests or CI. What writes the ring then is `play_samples`, or a program for another radio.
+Nothing else needs it: neither to compile, nor for tests or CI. What writes the ring then is `play_samples`, or a program for another radio. The view in a web browser
+works with any program that makes such rings, and tunes any that has [such a socket](#other-settings-while-samples-come).
 
 ## On the KR260
 
@@ -50,19 +63,22 @@ build/software/usrp_source --memory /dev/dsp-coproc-samples
   after the next login. Without it samples may get lost when something else runs.
 - **Gain:** every 10 seconds the program says which level the samples have. About -30 dB is right for 8 bits. `--gain` changes it.
 - **A radio with another FPGA** than the B210 of Ettus needs its own image. UHD loads it when the program begins:
-  `--device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin`.
-- **`recv_frame_size`** is the largest that USB takes. A block of the bands with 16 bits, or 4090 samples with 8, does not fit into what UHD takes by itself.
+  `--device type=b200,fpga=b210_k7.bin`.
+- **`recv_frame_size`** is the longest packet over USB, in bytes. The program takes 8176 for 8 bits, because the USB chip of a Raspberry Pi 4 loses most samples with more.
+  A block of the bands with 8 bits has 7680 bytes and fits, and so do 4080 samples of the wide stream. With 12 or 16 bits a block does not fit, so there it takes 16360.
+  What `--device` says counts more: the wide stream with 16 bits on a Raspberry Pi 4 is `--device type=b200,recv_frame_size=8176 --format sc16 --rate 30.72e6`.
+- **`num_recv_frames`** is 1000 if `--device` does not say it: 0.07 s of the wide stream, or 0.13 s of the bands.
 
 First measure without this program what USB and the processor can do. No overflow and no dropped sample is the aim:
 
 ```
-/usr/libexec/uhd/examples/benchmark_rate --args type=b200,num_recv_frames=1000,recv_frame_size=16360,master_clock_rate=61.44e6 --rx_rate 61.44e6 --rx_otw sc8 --rx_cpu sc16 --rx_stream_args spp=4090 --duration 60
+/usr/libexec/uhd/examples/benchmark_rate --args type=b200,num_recv_frames=1000,recv_frame_size=8176,master_clock_rate=61.44e6 --rx_rate 61.44e6 --rx_otw sc8 --rx_cpu sc16 --rx_stream_args spp=4080 --duration 60
 ```
 
 ## With the channelizer
 
 ```
-build/software/usrp_source --channelizer --memory /dev/dsp-coproc-bands --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin
+build/software/usrp_source --channelizer --memory /dev/dsp-coproc-bands --device type=b200,fpga=b210_k7.bin
 ```
 
 The image needs the [channelizer](../../ip/channelizer/docs/channelizer_1_0.md) with its registers. The program finds out if it has them, sets the frequencies of the
@@ -70,22 +86,61 @@ bands from where the radio really is, and switches it on before the stream begin
 
 Every 10 seconds the program says the level of each band, and if samples were too large for its filter.
 
+## Other settings while samples come
+
+With `--control` other programs can tune the radio, and change between the bands and the wide stream. The [view in a web browser](../../docs/radio_view.md) does that.
+
+```
+build/software/usrp_source --channelizer --memory /dev/shm/bands --bytes 536870912 --control /dev/shm/radio-control --device type=b200,fpga=b210_k7.bin &
+python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(sys.argv[2].encode() + b"\n"); print(s.makefile().readline())' \
+    /dev/shm/radio-control "set center=2.44e9 gain=60"
+```
+
+It is a Unix socket (a stream), only for programs on the same computer and of the same user. Each line gets one line as an answer, and more can follow on the same
+connection. A line has at most 1000 bytes with its end, `\n`.
+
+| Line | Answer |
+| --- | --- |
+| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 number=1 busy=0` |
+| `set KEY=VALUE`, and more of them | The same with the new settings, as soon as samples come with them. Or `error` and why, and then all is as before |
+| Anything else | `error` and why |
+
+- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, and `gain` in dB. All of a line happen together, or none.
+- **The bands move with `center`,** but for those that are in the same line. A band has to be inside the wide stream: at most 23.04, 28.16 and 25.6 MHz from the center.
+- **`number`** counts how often there were new rings, and `busy=1` says that a change is on its way. In the mode `wide`, the bands are where they would be.
+- **The gain changes at once,** and the samples go on. So do the bands while the mode is `wide`, and what is as asked for already changes nothing.
+- **Anything else begins new rings.** The stream stops, the old rings end, and new ones with the same names begin with sample 0, some tenths of a second later. For all that read
+  them it is as if this program was started again, and [`--correct`](#as-if-the-oscillator-had-been-right) begins anew too. The radio stays open, and `--seconds`, the lines on the screen and the file of `--gps` go on.
+- **If the radio refuses the new settings,** the program opens it again and gives it the old ones, also in new rings. That takes some seconds more. Without opening it again, the
+  receiver in the radio could stay off after a frequency that did not work, and nothing would say so. If this does not work either, the program ends as after any other error of
+  the radio.
+- **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state` never waits.
+- **A program that says nothing, or does not read its answers,** disturbs nobody. There can be 16 connections. Then a new one takes the place of the one that was silent for the
+  longest time.
+- **The mode `bands` needs** 61.44 MSPS and the channelizer in the FPGA, also here.
+
+The socket is removed at the end. If a program was killed, the next one replaces it.
+
 ## The GPS receiver on the board of the radio
 
 Some radios have one, here a u-blox MAX-M10S. It cannot correct the oscillator of the radio, but the FPGA can measure how wrong it is. The program writes
 both down while it takes samples, if it is asked to:
 
 ```
-build/software/usrp_source --channelizer --gps drive.nmea --memory /dev/dsp-coproc-bands --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin
+build/software/usrp_source --channelizer --gps drive.nmea --memory /dev/dsp-coproc-bands --device type=b200,fpga=b210_k7.bin
 ```
 
 - **What is in the file:** the NMEA sentences of the receiver as they come, twice a second, and every 10 seconds one about the oscillator:
   `$PDSPC,123519.00,-0.6640,10*6D` says that at 12:35:19 UTC it was 0.664 ppm too slow. The other programs read it with
   [nmea_1_0.py](../../dsp_coproc_python/gnss/nmea_1_0.py), and most programs for maps can too.
+- **The satellites that it hears** are there every 2 seconds, in the usual sentences GSV and GSA of NMEA 4.11. The receiver does not send them by itself. The program asks it with
+  a message of u-blox, UBX-NAV-SAT, and makes the sentences out of the answer. GSA has no DOPs, and the signal of BeiDou is given as unknown, because the answer has neither.
+  The program only asks if the FPGA has reached the receiver before and nothing else drives that pin. If it cannot ask, or gets no answer, only these sentences are missing.
 - **It has your position in it.** Git ignores `*.nmea` here. What the program says on the screen has no position.
 - **What it is for:** a [reference](../../docs/live_samples.md#next-to-another-receiver) for our own positions, and a shorter first search.
 - **Nothing depends on it.** Without an antenna, or when the receiver says nothing, the samples come as always. The line every 10 seconds then ends with
-  `GPS: no position` or `GPS: silent`. If the disk is full or the FPGA does not answer any more, only this file ends. The samples themselves are never changed.
+  `GPS: no position` or `GPS: silent`. While the disk is
+  full, the sentences are missing in the file. If the FPGA does not answer any more, the file ends. The samples themselves are never changed.
 - **It needs its own antenna and time:** about 5 minutes under the open sky after the radio was switched on, because it has no battery.
 - **It needs registers in the FPGA** that the B210 of Ettus does not have, with the bytes from the receiver and the measured clock. The program ends at once if
   they are missing. It reads them itself, because UHD only finds a GPS receiver if that has already been set up when UHD begins.
@@ -98,7 +153,7 @@ The oscillator of a radio is a bit off, this one by about -0.73 ppm. So the band
 each second. The FPGA can correct both, if its image has the [clock correction](../../ip/clock_correction/docs/clock_correction_1_0.md):
 
 ```
-build/software/usrp_source --channelizer --correct gps --correction-log clock.log --memory /dev/dsp-coproc-bands --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin
+build/software/usrp_source --channelizer --correct gps --correction-log clock.log --memory /dev/dsp-coproc-bands --device type=b200,fpga=b210_k7.bin
 ```
 
 **It works with a real radio,** a B210 clone with a Kintex-7 on a Raspberry Pi 4. The radio makes a line at 880 MHz from its own oscillator, and `--correct` moved it as calculated: `-0.71` by
@@ -136,6 +191,13 @@ The AD9361 makes 61,440,000.048 Hz in place of 61.44 MHz, also with a right osci
 - **If the FPGA refuses a value, or the radio does not answer,** the samples go on with the correction that it has, and the program tries it again. The line every 10
   seconds says so when that takes long.
 - **The program ends** if somebody else has switched the correction or has changed it, or if a FIFO in the FPGA was full. Nobody knows then which time the samples have.
+- **[Other settings while samples come](#other-settings-while-samples-come)** begin the correction anew, because the new rings begin with sample 0 again. In the log that is
+  the `end` of one start and the `run` of the next one. The value stays: with `gps` it goes on from the last one, and the next measurement counts after 30 good seconds.
+  - **In the mode `wide` there is no correction.** The samples are as the radio takes them, and the log has nothing about them. `--correct` is not forgotten: back in the mode
+    `bands` it is on again, with the value from before. So it cannot be switched off or on over the socket, and the program has to begin with `--channelizer`.
+  - **If the radio refuses the new settings,** the correction begins anew with the old ones, also with the value from before. If the new ones had already begun, the log
+    has a `run` for them too, without a line `first` if no samples came.
+  - **The gain** changes nothing about it.
 - **It is off again when the program ends.** If the radio does not answer then, or the program was killed, it stays on until the next program opens the radio, whichever
   that is: UHD resets the FPGA then, and the channelizer and the correction are off after a reset.
 - **Leave `--clock` out** in the [program for a drive](../../docs/live_samples.md#the-program-for-a-drive): the file of `--gps` still says how wrong the oscillator
@@ -156,7 +218,7 @@ $end,7,stopped*31
 
 | Line | What is in it |
 | --- | --- |
-| `run` | Number of the start, rate and center of the radio, centers of the bands, and the time of this computer |
+| `run` | From here on it is another start, of the program or after other settings. Number of the start, rate and center of the radio, centers of the bands, and the time of this computer |
 | `change` | Start, S0, P0 as whole samples and in steps of 2^-56, step in 2^-56, and the ppm |
 | `first` | Start, and S of the first samples in the rings |
 | `pps` | Number of the pulse, N, T, fifths of a period of T, and the time of this computer. If the program was too slow for a pulse, its number is missing |
@@ -225,6 +287,8 @@ It ends with the state "failed" if the radio sends nothing for a second, if UHD 
 
 ## Test
 
-`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, with the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS receiver and a
-[clock that is wrong](stand_in/clock_correction_1_0.hpp). It takes two minutes. To compile it for that:
+`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change and `test_satellites_1_0.py`
+for the satellites. `test_view_1_0.py` runs the program together with the [view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in
+[stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS receiver, one that receives a carrier, or one with a
+[clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that:
 `make -C software/usrp_source UHD=stand_in`.

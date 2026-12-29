@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dsp_coproc_python.gnss.nmea_1_0 import checksum, clock_error, read_positions, sentence, sentences
+from dsp_coproc_python.gnss.nmea_1_0 import Latest, Satellite, checksum, clock_error, read_positions, sentence, sentences
 from dsp_coproc_python.gnss.test_track_file_1_0 import nmea, points
 
 
@@ -91,6 +91,104 @@ class Sentences(unittest.TestCase):
                 self.assertIsNone(clock_error(self.path))
             else:
                 self.assertAlmostEqual(clock_error(self.path), expected, places=12)
+
+
+class Newest(unittest.TestCase):
+    """What a file that grows says about now"""
+    PLACE = "GPRMC,101500.50,A,4807.03800,N,01131.00200,W,9.719,,291226,,,A", "GPGGA,101500.50,4807.03800,N,01131.00200,W,1,07,0.91,519.4,M,46.9,M,,"
+
+    def setUp(self):
+        self.latest = Latest()
+
+    def take(self, *texts) -> list:
+        for text in texts:
+            self.assertTrue(self.latest.take(sentence(text).rstrip("\n")), text)
+        return self.latest.satellites
+
+    def names(self, *texts) -> str:
+        return " ".join(satellite.name + "+" * satellite.used for satellite in self.take(*texts))
+
+    def test_place(self):
+        self.take(*self.PLACE)
+        fix = self.latest.fix
+        self.assertEqual(fix.time, datetime.datetime(2026, 12, 29, 10, 15, 0, 500000, tzinfo=datetime.timezone.utc))
+        self.assertAlmostEqual(fix.latitude, 48.1173, places=9)
+        self.assertAlmostEqual(fix.longitude, -11.5167, places=9)
+        self.assertEqual((fix.height, fix.hdop, fix.used), (519.4, 0.91, 7))     # above the sea, not as in Point
+        self.assertAlmostEqual(fix.speed, 5.0, places=3)
+        # The next one is only known when both sentences are there, and until then the last one counts
+        self.take(self.PLACE[1].replace("500.50", "501.00").replace("519.4", "521.0"))
+        self.assertEqual(self.latest.fix, fix)
+        self.take(self.PLACE[0].replace("500.50", "501.00"))
+        self.assertEqual(self.latest.fix.height, 521.0)
+        for lost in ("GPGGA,101501.50,,,,,0,00,99.99,,,,,,", "GPRMC,101501.50,V,,,,,,,291226,,", "GPGGA,,,,,,,,,,,,,,",
+                     "GPGGA,101501.50,4807.038,N,01131.002,E,6,07,0.9,519.4,M,46.9,M,,"):
+            self.take(*self.PLACE)
+            self.assertIsNotNone(self.latest.fix)
+            self.take(lost)
+            self.assertIsNone(self.latest.fix)
+
+    def test_satellites(self):
+        """The example of the standard for the numbers, with a signal ID and without, and what comes from which system"""
+        self.assertEqual(self.take("GPGSV,1,1,04,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,45"), [
+            Satellite("GPS", "G01", 46, 40, 83, False), Satellite("GPS", "G02", 41, 17, 308, False), Satellite("GPS", "G12", 39, 7, 344, False),
+            Satellite("GPS", "G14", 45, 22, 228, False)])
+        self.latest = Latest()
+        found = self.take("GPGSV,2,1,05,07,,,31,32,17,308,,33,07,344,39,64,22,228,45,1", "GPGSV,2,2,05,01,40,083,46,1", "GLGSV,1,1,02,65,40,083,46,96,1,2,3,1",
+                          "GAGSV,1,1,02,01,40,083,46,36,1,2,3,7", "GBGSV,1,1,02,01,40,083,46,63,1,2,3,1", "GQGSV,1,1,02,01,40,083,46,10,1,2,,1",
+                          "GNGSA,A,3,07,33,,,,,,,,,,,1.2,0.9,0.8,1", "GNGSA,A,3,96,,,,,,,,,,,,1.2,0.9,0.8,2", "GNGSA,A,3,01,,,,,,,,,,,,1.2,0.9,0.8,3",
+                          "GNGSA,A,3,63,,,,,,,,,,,,1.2,0.9,0.8,4", "GNGSA,A,3,10,,,,,,,,,,,,1.2,0.9,0.8,5")
+        self.assertEqual([(satellite.system, satellite.name, satellite.used) for satellite in found], [
+            ("GPS", "G01", False), ("GPS", "G07", True), ("GPS", "G32", False), ("GLONASS", "R01", False), ("GLONASS", "R32", True), ("Galileo", "E01", True),
+            ("Galileo", "E36", False), ("BeiDou", "C01", False), ("BeiDou", "C63", True), ("QZSS", "J01", False), ("QZSS", "J10", True), ("SBAS", "S20", True),
+            ("SBAS", "S51", False)])
+        self.assertEqual(found[1], Satellite("GPS", "G07", 31, None, None, True))
+        self.assertEqual(found[2], Satellite("GPS", "G32", None, 17, 308, False))
+
+    def test_more_signals_of_a_satellite(self):
+        self.assertEqual(self.take("GPGSV,1,1,02,05,40,083,41,07,17,308,,1", "GPGSV,1,1,02,05,40,083,46,07,17,308,22,8"),
+                         [Satellite("GPS", "G05", 46, 40, 83, False), Satellite("GPS", "G07", 22, 17, 308, False)])
+
+    def test_used_without_a_system(self):
+        """As receivers of several systems did before NMEA 4.10. And more than 12 of one system"""
+        self.assertEqual(self.names("GNGSA,A,3,05,33,,,,,,,,,,,1.2,0.9,0.8", "GNGSA,A,3,70,,,,,,,,,,,,1.2,0.9,0.8", "GPGSV,1,1,02,05,40,083,41,33,17,308,40",
+                                    "GLGSV,1,1,02,70,40,083,41,71,17,308,"), "G05+ R06+ R07 S20+")
+        self.latest = Latest()
+        view = [f"GPGSV,4,{n + 1},14," + ",".join(f"{4 * n + k:02d},10,20,30" for k in range(1, 5) if 4 * n + k < 15) + ",1" for n in range(4)]
+        used = "GNGSA,A,3,01,02,03,04,05,06,07,08,09,10,11,12,1.2,0.9,0.8,1", "GNGSA,A,3,13,,,,,,,,,,,,1.2,0.9,0.8,1"
+        self.assertEqual(self.names(*view, *used), " ".join(f"G{n:02d}+" for n in range(1, 14)) + " G14")
+
+    def test_one_list_after_the_other(self):
+        """Whatever comes first, GSV or GSA. A list with something missing does not count"""
+        first = "GPGSV,1,1,02,05,40,083,41,07,17,308,30,1", "GLGSV,1,1,01,70,40,083,41,1", "GNGSA,A,3,05,07,,,,,,,,,,,1.2,0.9,0.8,1"
+        second = "GPGSV,1,1,01,08,40,083,41,1", "GNGSA,A,3,08,,,,,,,,,,,,1.2,0.9,0.8,1"
+        for order in (1, -1):
+            self.latest = Latest()
+            for _ in range(3):
+                self.assertEqual(self.names(self.PLACE[0], *first[::order]), "G05+ G07+ R06")
+                before = dict(self.latest.news)
+                self.assertEqual(self.names(self.PLACE[0], *second[::order]), "G08+")
+                self.assertEqual(self.latest.news, before | {"satellites": before["satellites"] + 1})
+        before = dict(self.latest.news)
+        self.assertEqual(self.names(self.PLACE[0], "GPGSV,2,2,05,09,40,083,41,1", "GNGSA,A,3,08,,,,,,,,,,,,1.2,0.9,0.8,1"), "G08+")
+        self.assertEqual(self.latest.news, before)
+        # None is used any more, so there is no GSA
+        self.names(self.PLACE[0], second[0])
+        self.assertEqual(self.names(self.PLACE[0], second[0]), "G08")
+
+    def test_clock_and_nonsense(self):
+        self.take("PDSPC,101010.00,-0.6640,10")
+        self.assertEqual((self.latest.clock, self.latest.news), (-0.664, {"satellites": 0, "fix": 0, "clock": 1}))
+        self.take(*self.PLACE, "GPGSV,1,1,01,08,40,083,41,1")
+        before = self.latest.fix, self.latest.satellites
+        self.assertFalse(self.latest.take("$GPGGA,101501.50,,,,,0,00,99.99,,,,,,*00"))
+        self.assertFalse(self.latest.take("\0\0"))
+        for text in ("GPGSV", "GPGSV,1", "GPGSV,x,y,z", "GPGSV,1,1,01,xx,40,083,41,1", "GPGSV,1,1,01,00,40,083,41,1", "GPGSV,2,1,08", "GPGSA",
+                     "GPGSA,A,3,xx", "GPGGA", "GPRMC", "", "PDSPC", "PDSPC,1,x", "GPTXT,01,01,02,hello"):
+            self.take(text)
+            self.assertEqual((self.latest.fix, self.latest.clock), (before[0], -0.664), text)
+        self.take("PDSPC,101010.00,150.0000,10")    # no radio is that wrong
+        self.assertIsNone(self.latest.clock)
 
 
 if __name__ == "__main__":

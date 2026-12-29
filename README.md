@@ -41,6 +41,8 @@ The complete design works in simulation, from memory to memory, and matches a Py
 
 A [receiver for GPS, Galileo, BeiDou and GLONASS](docs/gnss_receiver.md) is in development. From a recording to the position it works in Python, with all four of them, and with the orbits from the signal. Its correlators are a block of the coprocessor, and the loops around the simulated design give the same numbers.
 
+Its samples can come [live from a radio](docs/live_samples.md), which [a web browser shows and tunes](docs/radio_view.md).
+
 The [requirements](docs/requirements.md) have all details, including the format of the packets. Each block has a document of its own, see [Blocks](#blocks).
 
 ## Layout

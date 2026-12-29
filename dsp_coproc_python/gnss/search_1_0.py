@@ -70,6 +70,8 @@ class Search:
 
     def find(self, prn: int, expected: float = 0.0, width: float = 6000.0) -> Optional[Found]:
         """Looks for a Doppler shift of expected +- width Hz. None if nothing is there"""
+        if not self.spectra.any():  # all of these samples are missing
+            return None
         signal, size, rate = self.signal, self.size, self.samples.rate
         replicas = signal.replicas(prn)[:, np.floor((np.arange(size) + 0.5) * 2 * signal.chips / size).astype(int)]
         replicas = np.conj(fft.fft(replicas, 2 * size))
