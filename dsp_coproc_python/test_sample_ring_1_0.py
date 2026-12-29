@@ -225,6 +225,17 @@ class Ring(Case):
         for number, known in ((0, 0), (49, 0), (50, 1), (KNOWN_GAPS + 49, 1), (KNOWN_GAPS + 50, 0)):  # the writer may be writing over 49
             self.assertEqual(reader.library.sample_ring_gap(reader.ring, number, gap.ctypes.data), known)
 
+    def test_gaps_without_a_place(self):
+        """They have a number of their own, and change nothing in the list"""
+        writer, reader = self.create(), self.open()
+        writer.write(samples(0, 100))
+        writer.lost(5)
+        self.assertEqual(reader.unlisted, 0)
+        writer.lost_somewhere(44)
+        writer.lost(7)
+        writer.lost_somewhere(1 << 40)
+        self.assertEqual((reader.unlisted, reader.missing, reader.gaps()), ((1 << 40) + 44, (2, 12), [Gap(100, 5), Gap(105, 7)]))
+
     def test_wait(self):
         writer, reader = self.create(), self.open()
         writer.write(samples(0, 100))

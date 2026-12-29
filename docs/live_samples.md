@@ -14,6 +14,7 @@ flowchart LR
   receiver --> log["A file for Google Earth"]
   ring --> others["Other programs"]
   ring -- "record_samples" --> files["Files, for later"]
+  ring -- "send_samples and receive_samples" --> far[("The same ring on<br/>another computer")]
 ```
 
 | Part | |
@@ -35,6 +36,9 @@ flowchart LR
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
 | [record_samples](../software/sample_ring/record_samples_1_0.c) | Writes one or more rings into files, see [Recording](#recording) |
 | [recorded_rings_1_0.py](../dsp_coproc_python/gnss/recorded_rings_1_0.py) | Such files for the receiver |
+| [send_samples](../software/sample_ring/send_samples_1_0.c), [receive_samples](../software/sample_ring/receive_samples_1_0.c) | Carry the rings to another computer, see [Over the network](#over-the-network) |
+| [sample_message](../software/sample_ring/sample_message_1_0.h) | What these two say to each other, byte by byte |
+| [ring_reader](../software/sample_ring/ring_reader_1_0.h) | What `record_samples` and `send_samples` both need: rings that go together, and samples that may be written over while they are read |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B210 or one like it. Links to a library under the GPL, and can be removed |
 | [channelizer](../ip/channelizer/docs/channelizer_1_0.md) | The front end for the FPGA of the radio, so that USB carries only the bands |
 
@@ -193,6 +197,101 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
 - **Lost samples** are zeros in all three rings, for the same time. If the radio ends a packet early, only what is missing of this block is zero.
 - **The samples have the time of the radio:** the filters' delay is the same for all three, so for the receiver it is a part of the clock's error.
 
+## Over the network
+
+The radio needs a good view of the sky, and the receiver does not. So a small computer can stand upstairs with the radio, and only send the samples to the computer
+with the receiver. `send_samples` runs beside `usrp_source`. `receive_samples` makes the same rings on the other computer, where the receiver, `record_samples` and all
+others use them as if the radio were there.
+
+**Nobody has tried this yet with a real radio, on a Raspberry Pi or KR260, or over a real network.** Both programs ran on one PC, with three rings that a program
+filled in real time as fast as the radio does: there the sender took 9 % of one core and the receiver 7 %. On a slower processor it has to be measured.
+
+Upstairs, here 192.0.2.1:
+
+```
+make -C software/usrp_source
+make -C software/sample_ring
+build/software/usrp_source --channelizer --gps radio.nmea --memory /dev/shm/bands --bytes 536870912 --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin &
+build/software/send_samples --memory /dev/shm/bands --listen 192.0.2.1:5000 --from 192.0.2.2 /dev/shm/dsp-coproc-radio-0 /dev/shm/dsp-coproc-radio-1 /dev/shm/dsp-coproc-radio-2
+```
+
+In the basement, here 192.0.2.2, on a PC:
+
+```
+make -C software/sample_ring
+while build/software/receive_samples --memory /dev/shm/bands --bytes 1073741824 192.0.2.1:5000; [ $? -eq 4 ]; do sleep 1; done
+```
+
+On the board it is `--memory /dev/dsp-coproc-bands` without `--bytes`, and the drive program then finds the rings by itself. The loop starts `receive_samples` again
+when the program with the radio was started again, see below. It does not matter which side begins: each waits for the other.
+
+- **Nothing is encrypted, and there is no password.** Whoever can read along in the network gets the samples, and samples show where the antenna is, to some metres. The
+  sender only listens on the address of `--listen`, and only talks to the one of `--from`. But that is no proof: a computer in the same network can take the address of
+  another one. So this is for a network at home where you trust everybody, and never for a port that can be reached from the internet. For anything else, put it into a
+  tunnel, such as WireGuard.
+- **What a network of 1 Gbit/s carries:** about 118 MB a second.
+
+  | | MB a second | |
+  | --- | --- | --- |
+  | The three bands with 8 bits | 61 | Yes, with room to catch up after a break |
+  | The three bands with 16 bits | 123 | No |
+  | The wide stream with 8 bits | 123 | No |
+  | The wide stream with 16 bits | 246 | No |
+
+  A ring whose radio has up to 8 bits is sent with 8, and gets its 16 in the memory of the other side again. Any other one is sent with 16.
+- **The rings upstairs are the buffer.** 512 MB hold 4.4 s of the three bands. A break of the network may take almost as long without a loss.
+- **The rings in the basement** have the rates, centers and gaps of those upstairs. They begin with sample 0 when `receive_samples` begins, all at the same instant.
+- **The GPS receiver on the board of the radio** writes its file upstairs. `--clock` of the drive program can use it if a copy of it grows in the basement:
+
+  ```
+  ssh 192.0.2.1 tail -n +1 -F radio.nmea > radio.nmea
+  ```
+
+### What the lines on the screen mean
+
+Both programs write one every 10 s, or as `--report` says:
+
+```
+120 s: connected, up to 0.03 s behind, and the rings hold 4.4 s; lost by the radio 0.0020 s in 1 gaps, by the network 0.0000 s in 0 gaps; 1 connections
+```
+
+- **`120 s`:** the sender says how long it runs, the receiver how many seconds of samples its rings have got.
+- **`up to 0.03 s behind`:** the most since the line before. For the sender it is what the receiver still has to get. For the receiver it is how far its rings were behind
+  those upstairs, and while there is no connection, how long ago that began. As long as this stays far below what the rings upstairs hold, nothing gets lost.
+- **`lost by the radio`** was never in the rings upstairs. The basement has the same gaps in its lists.
+- **`lost by the network`** was there, but was written over before it could be sent. In the basement these are zeros too, and in the lists.
+  Both programs also say it at once when that happens.
+- **`connections`:** each one after the first is a break. The sender also counts those that it has `refused`, because they did not come from the address of `--from`.
+- **`the places of 44 more gaps of the radio are not known`:** only the receiver says that, and hopefully never. The radio has lost samples in more than 256 places before
+  the sender could look, or in more than 4096 while there was no connection. The zeros of the oldest of these gaps came as samples then. All gaps that are left are right,
+  and the number may be too large, but not too small. The rings in the basement say it too, so `record_samples` counts these in `unlisted_gaps_of_radio`.
+- **If nobody takes the lines,** because the terminal was stopped or hangs, they are dropped. The samples go on.
+
+### When something breaks
+
+| | What follows |
+| --- | --- |
+| The cable is out, the switch starts again, or one of the two programs stands still | Both sides notice it within about 2 s. The receiver tries again until it works, and says from which sample on it needs more. Nothing is lost if the rings upstairs still have it |
+| This takes longer than the rings upstairs hold | What was written over is one gap. The rest is right |
+| The network is too slow | The same. The sender then leaves out a quarter of the ring more, so there are a few longer gaps in place of many short ones |
+| Bytes are changed on the way | Every message has a check. A wrong one is not used, and the receiver gets it again with a new connection |
+| `send_samples` is started again | As with a cable that was out. If `usrp_source` has ended in this time, the receiver still gets the rest of its samples, as long as no other program has written into the memory |
+| `receive_samples` is started again | It makes new rings that begin with new samples. Whoever has read the old ones has to begin again too |
+| `usrp_source` ends, or is started again | The numbers of its samples begin anew, so they do not go into the old rings. `receive_samples` ends its rings, as `usrp_source` does, and itself with the code 4. `send_samples` waits for the next rings. The loop above starts `receive_samples` again |
+| `usrp_source` was killed, and nobody starts it again | Nobody can know that it will not go on. The connection stays, and the rings stand still on both sides |
+| The computer upstairs starts again | As when `usrp_source` is started again, after everything there runs |
+| Somebody else connects | Has no effect on the connection that there is |
+
+- **While there is no connection, the rings in the basement stand still.** They go on afterwards, but who reads them may not wait that long. The drive program ends with
+  an error after 1 s without samples. Its next start is a warm one, as after a loss of power. `record_samples` ends after 3 s, or with `--silence 60` after a minute.
+- **How they know a ring:** by the file that it is, when that was made, and the number that Linux gives to each start of a computer. Not by its name or its numbers,
+  which the next one has too.
+- **`receive_samples` ends** with 0 when it was stopped, with 3 if samples were lost by the network, with 4 as above, and with 1 if it could not begin. `send_samples`
+  has the same codes but for 4. `--seconds` ends both after some time.
+- **Start `receive_samples` only once with a memory.** The second one refuses to begin.
+- **`utc` of a recording in the basement** is late by as much as `receive_samples` was behind when the recording began. That is some milliseconds, but up to what the rings
+  upstairs hold if it has just come back after a break. So look at its lines first, and start `record_samples` when it is not behind.
+
 ## Recording
 
 `record_samples` writes the rings into files, for as long as there is room. So a small computer can stand at a window with the radio, and the receiver works on the
@@ -256,14 +355,14 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `state` | `running`: it still goes on, or the power went off. `complete`: all that was asked for. `stopped`: it has ended before that |
 | `reason` | Why it has ended |
 | `seconds` | How long the files are. In a `running` one they may be longer than this, and nobody knows what is in the rest |
-| `utc` | When the first sample came, by the clock of the computer |
+| `utc` | When the first sample came, by the clock of the computer. [Over a network](#when-something-breaks) that can be seconds after it was taken |
 | `utc_remark` | How exact that is, as far as Linux knows. A Raspberry Pi has no clock that goes on without power, so without a network this may be wrong by any amount |
 | `files` | An entry for each file, with what follows |
 | `name`, `format`, `rate`, `center`, `bits` | `rate` and `center` in Hz. `bits` is what the radio had for I and for Q each |
 | `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later |
 | `samples` | How many of them there are |
 | `lost_by_radio` | `[first, count]` for each gap that was in the ring already, in samples of the file |
-| `unlisted_gaps_of_radio` | More gaps, whose places nobody knows: the ring only keeps the last 256. It should be 0. If not, `record_samples` ends with the code 3 |
+| `unlisted_gaps_of_radio` | More gaps, whose places nobody knows: the ring only keeps the last 256. Over a network, `send_samples` may have missed some too. It should be 0. If not, `record_samples` ends with the code 3 |
 | `lost_by_recorder` | `[first, count]` for each piece that was written over in the ring before it was in the file. In the file these are zeros too |
 
 There is nothing about the computer or the place in it.

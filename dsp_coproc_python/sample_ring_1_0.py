@@ -69,6 +69,7 @@ def _library() -> ctypes.CDLL:
             ("sample_ring_room", _POINTER, (_POINTER, _U32, _POINTER)),
             ("sample_ring_done", None, (_POINTER, _U32)),
             ("sample_ring_lost", None, (_POINTER, _U64)),
+            ("sample_ring_lost_somewhere", None, (_POINTER, _U64)),
             ("sample_ring_reserve", ctypes.c_int, (_POINTER, _U64)),
             ("sample_ring_done_by_device", None, (_POINTER, _U64)),
             ("sample_ring_end", None, (_POINTER, ctypes.c_int)),
@@ -81,7 +82,8 @@ def _library() -> ctypes.CDLL:
             ("sample_ring_samples", _POINTER, (_POINTER, _U64)),
             ("sample_ring_intact", ctypes.c_int, (_POINTER, _U64)),
             ("sample_ring_gaps", _U64, (_POINTER, _POINTER)),
-            ("sample_ring_gap", ctypes.c_int, (_POINTER, _U64, _POINTER))):
+            ("sample_ring_gap", ctypes.c_int, (_POINTER, _U64, _POINTER)),
+            ("sample_ring_unlisted", _U64, (_POINTER,))):
         function = getattr(library, name)
         function.restype, function.argtypes = result, arguments
     return library
@@ -158,6 +160,10 @@ class SampleRing:
     def lost(self, count: int) -> None:
         self.library.sample_ring_lost(self.ring, count)
 
+    def lost_somewhere(self, gaps: int) -> None:
+        """So many gaps, whose zeros came as samples"""
+        self.library.sample_ring_lost_somewhere(self.ring, gaps)
+
     def end(self, state: int = ENDED) -> None:
         self.library.sample_ring_end(self.ring, state)
 
@@ -200,6 +206,11 @@ class SampleRing:
         """The number of gaps, and of samples in all of them"""
         samples = _U64()
         return self.library.sample_ring_gaps(self.ring, ctypes.byref(samples)), samples.value
+
+    @property
+    def unlisted(self) -> int:
+        """More gaps, whose places the writer does not know"""
+        return self.library.sample_ring_unlisted(self.ring)
 
     def gaps(self, start: int = 0) -> list:
         """From number `start` on, as far as they are still known: only the last KNOWN_GAPS are"""

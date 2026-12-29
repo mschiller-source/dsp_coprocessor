@@ -77,6 +77,9 @@ void *sample_ring_room(sample_ring *ring, uint32_t wanted, uint32_t *count);
 void sample_ring_done(sample_ring *ring, uint32_t count);
 /* Writer: so many are missing here. Any number, also more than fit into the ring. It takes the time to write the zeros */
 void sample_ring_lost(sample_ring *ring, uint64_t count);
+/* Writer: so many more gaps are somewhere before the next sample. Nobody knows where, so their zeros came as samples. That can happen to one that copies
+ * another ring, such as receive_samples */
+void sample_ring_lost_somewhere(sample_ring *ring, uint64_t gaps);
 /* Writer, if the FPGA writes the samples: up to count of the next ones may be written from now on. They go to sample_ring_address() of their
  * numbers, and what does not fit in front of the end of the ring goes to its beginning. count is at most the capacity.
  * -1 with EINVAL if the memory is in the cache, which has a sync_for_device: a reader that is too slow could then make the cache forget what
@@ -107,5 +110,7 @@ int sample_ring_intact(const sample_ring *ring, uint64_t sample);
 uint64_t sample_ring_gaps(const sample_ring *ring, uint64_t *samples);
 /* Gap number n, from 0. Only the last SAMPLE_RING_GAPS are known: 0 if this one is not, or not any more */
 int sample_ring_gap(const sample_ring *ring, uint64_t n, sample_ring_gap_entry *gap);
+/* How many more there were whose places the writer does not know. sample_ring_gaps() does not count them, and they are in no list. 0 for a radio */
+uint64_t sample_ring_unlisted(const sample_ring *ring);
 
 #endif

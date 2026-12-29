@@ -36,6 +36,7 @@ typedef struct {
     double rate, center, begin;
     uint64_t capacity, address;
     _Atomic uint32_t state;
+    _Atomic uint64_t unlisted;               /* gaps. This was not used before, and 0, so rings of older programs still fit */
     /* On lines of their own, as they change all the time */
     _Alignas(LINE) _Atomic uint64_t written; /* all samples before this one are there */
     _Atomic uint64_t begun;                  /* and the writer may have written up to here */
@@ -241,6 +242,10 @@ void sample_ring_lost(sample_ring *ring, uint64_t count) {
     }
 }
 
+void sample_ring_lost_somewhere(sample_ring *ring, uint64_t gaps) {
+    atomic_store_explicit(&ring->shared->unlisted, atomic_load_explicit(&ring->shared->unlisted, memory_order_relaxed) + gaps, memory_order_release);
+}
+
 void sample_ring_end(sample_ring *ring, sample_ring_state state) {
     atomic_store_explicit(&ring->shared->state, (uint32_t)state, memory_order_release);
 }
@@ -307,6 +312,10 @@ uint64_t sample_ring_gaps(const sample_ring *ring, uint64_t *samples) {
     if (samples)
         *samples = atomic_load_explicit(&ring->shared->missing, memory_order_relaxed);
     return gaps;
+}
+
+uint64_t sample_ring_unlisted(const sample_ring *ring) {
+    return atomic_load_explicit(&ring->shared->unlisted, memory_order_acquire);
 }
 
 int sample_ring_gap(const sample_ring *ring, uint64_t n, sample_ring_gap_entry *gap) {

@@ -9,7 +9,7 @@
  *     copy    takes the samples out of the rings into the files. When the files take no more it waits, and the rings are the buffer
  *     keep    gets what is in the files onto the disk and its memory back, and then writes into recording.json how much that is
  *
- * All files go on by steps of the same time. It is counted in units: the shortest time that is a multiple of 4 samples in each ring.
+ * All files go on by steps of the same time. It is counted in the units of ring_reader_1_0.h, from the beginning of the files on.
  */
 #define _GNU_SOURCE
 
@@ -25,24 +25,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/timex.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "sample_memory_1_0.h"
+#include "ring_reader_1_0.h"
 
 enum {
-    MOST_RINGS = 16,
     MOST_BYTES = 1 << 18, /* of a file in one step. It fits into the cache of a small processor */
     PAGE = 4096,
     EARLY = 1 << 22,      /* bytes that a file gets until they are sent on their way to the disk */
 };
 _Static_assert(sizeof(off_t) == 8, "a recording has more than 2 GB");
 static const double SAVE = 2.0;   /* seconds from one recording.json to the next */
-static const double ALIVE = 0.5;  /* seconds in which new samples have to come at the start */
 static const char DESCRIPTION[] = "recording.json", NEW_DESCRIPTION[] = "recording.json.new";
 
 typedef struct {
@@ -52,28 +49,24 @@ typedef struct {
 } gap_list;
 
 typedef struct {
-    const char *path;               /* of the ring */
-    ino_t inode;                    /* of this file, to see if another program has made a new one */
-    sample_ring *ring;
+    const sample_ring *ring;
     sample_ring_config config;
     uint64_t capacity, unit, first; /* samples. first: of the ring, with which the file begins */
     uint32_t bytes;                 /* of a sample in the file */
     char name[32];                  /* of the file */
     int file;
     uint64_t started;               /* bytes of the file that are on their way to the disk */
-    uint64_t looked_at, forgotten;  /* gaps of the ring. forgotten: there were too many at once to know where they are */
+    gap_reader gaps;                /* of the ring */
     int ended;                      /* all gaps in the file are in the list, and new ones are behind its end */
     gap_list radio, recorder;       /* what is missing, and who has lost it */
 } stream;
 
 typedef struct {
+    ring_set rings;
     stream streams[MOST_RINGS];
     int number;
     const char *folder;
     int directory, made_folder, made_description;
-    int memory;                     /* the file with the samples of the rings, to see if another program writes into it */
-    int64_t modified;               /* ns: when that was at the start */
-    int fills;                      /* so that says nothing: the program that writes the samples does it too */
     double unit;                    /* seconds */
     uint64_t step;                  /* units */
     double utc;                     /* of the first sample, by the clock of this computer */
@@ -123,21 +116,6 @@ static double number(const char *text, const char *option) {
     return value;
 }
 
-static double now(void) {
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    return (double)time.tv_sec + (double)time.tv_nsec * 1e-9;
-}
-
-static void pause_for(double seconds) {
-    const struct timespec time = {(time_t)seconds, (long)((seconds - floor(seconds)) * 1e9)};
-    nanosleep(&time, NULL);
-}
-
-static uint64_t smaller(uint64_t a, uint64_t b) {
-    return a < b ? a : b;
-}
-
 /* ------------------------------------------------------------ before it begins ------------------------------------------------------------ */
 
 /* Ends the program, and leaves nothing behind that it has made */
@@ -182,75 +160,9 @@ static void take_folder(recording *it) {
         refuse(it, "there is a recording in %s already", it->folder);
 }
 
-static ino_t inode(const char *path) {
-    struct stat info;
-    return stat(path, &info) == 0 ? info.st_ino : 0;
-}
-
-/* What is wrong with the samples that come now, or NULL. is_file: the memory is one, and not a device. Such a ring does not know which file it is, and
- * in a wrong one nothing changes when samples come. Where the radio loses some, there may be zeros before and after that, which says nothing */
-static const char *look_at(const sample_ring *ring, int is_file) {
-    uint32_t before[256];
-    const uint32_t repeat = sample_ring_settings(ring).repeat;
-    const uint64_t count = smaller(256, repeat);
-    uint64_t first = sample_ring_written(ring);
-    int same = 0;
-    /* The writer may have put up to `repeat` samples there already, before the ring says so. So it looks for longer than that */
-    for (const uint64_t end = first + 4 * (uint64_t)repeat + 4096; first < end; first = sample_ring_written(ring)) {
-        const uint64_t gaps = sample_ring_gaps(ring, NULL);
-        memcpy(before, sample_ring_samples(ring, first), count * SAMPLE_BYTES);
-        if (sample_ring_wait(ring, first + count, ALIVE) != SAMPLE_RING_READY)
-            return "no new samples";
-        if (!is_file || memcmp(before, sample_ring_samples(ring, first), count * SAMPLE_BYTES))
-            return NULL;
-        same |= sample_ring_gaps(ring, NULL) == gaps;
-    }
-    return same ? "its samples change nothing in the file of --memory. Is that the one of other rings, or are all samples the same?" : NULL;
-}
-
-/* All of them, if the program that writes them runs. If not, what the problem is */
-static int open_rings(recording *it, const char *memory_path, sample_memory *memory, char *problem, size_t size) {
-    if (access(memory_path, F_OK) < 0 || sample_memory_open(memory, memory_path, 0, 0) < 0) { /* which would make a file */
-        snprintf(problem, size, "%s: %s", memory_path, strerror(errno));
-        return 0;
-    }
-    /* So that a mistake here can never change samples */
-    (void)mprotect(memory->ring.data, memory->ring.bytes, PROT_READ);
-    const char *found = NULL;
-    int good = 1;
-    for (int n = 0; n < it->number && good; n++) {
-        stream *from = &it->streams[n];
-        from->inode = inode(from->path);
-        from->ring = sample_ring_open(from->path, &memory->ring);
-        if (!from->ring)
-            snprintf(problem, size, "%s: %s", from->path, errno == EPROTO ? "is no ring of this version in this memory" : strerror(errno));
-        else if (sample_ring_ended(from->ring) != SAMPLE_RING_RUNS)
-            snprintf(problem, size, "%s: the program that has written it has ended", from->path);
-        else if ((found = look_at(from->ring, !memory->ring.address)))
-            snprintf(problem, size, "%s: %s", from->path, found);
-        else
-            continue;
-        good = 0;
-    }
-    if (good)
-        return 1;
-    for (int n = 0; n < it->number; n++) {
-        sample_ring_close(it->streams[n].ring);
-        it->streams[n].ring = NULL;
-    }
-    sample_memory_close(memory);
-    return 0;
-}
-
-/* When the memory was modified. A file in memory gets a new time before a program writes into one of its pages for the first time. Later it does not */
-static int64_t modified(const recording *it) {
-    struct stat info;
-    return fstat(it->memory, &info) == 0 ? (int64_t)info.st_mtim.tv_sec * 1000000000 + info.st_mtim.tv_nsec : 0;
-}
-
-static void wait_for_rings(recording *it, const char *memory_path, sample_memory *memory) {
+static void wait_for_rings(recording *it, const char *memory) {
     char problem[1024], said[1024] = "";
-    while (!open_rings(it, memory_path, memory, problem, sizeof problem)) {
+    while (!ring_set_open(&it->rings, memory, problem, sizeof problem)) {
         if (strcmp(problem, said))
             printf("waiting for samples: %s\n", problem);
         snprintf(said, sizeof said, "%s", problem);
@@ -259,42 +171,24 @@ static void wait_for_rings(recording *it, const char *memory_path, sample_memory
         if (stop)
             refuse(it, "stopped before there were samples");
     }
-    it->memory = open(memory_path, O_PATH | O_CLOEXEC);
-    if (it->memory < 0)
-        refuse(it, "cannot open %s: %s", memory_path, strerror(errno));
-    /* usrp_source has written into all of it before it begins. Others may still get new pages for their samples */
-    it->modified = modified(it);
-    pause_for(0.05);
-    it->fills = modified(it) != it->modified;
-}
-
-static uint64_t common_divisor(uint64_t a, uint64_t b) {
-    while (b) {
-        const uint64_t rest = a % b;
-        a = b;
-        b = rest;
-    }
-    return a;
 }
 
 /* What a file has, and how all of them go on together. format: bytes of a sample, or 0 to choose */
 static void plan(recording *it, uint32_t format) {
-    uint64_t divisor = 0;
-    for (int n = 0; n < it->number; n++) {
-        stream *from = &it->streams[n];
-        from->config = sample_ring_settings(from->ring);
-        from->capacity = sample_ring_capacity(from->ring);
-        from->bytes = format ? format : from->config.bits <= 8 ? 2 : SAMPLE_BYTES;
-        snprintf(from->name, sizeof from->name, "samples-%d.%s", n, from->bytes == 2 ? "sc8" : "sc16");
-        if (it->number > 1 && (from->config.rate != floor(from->config.rate) || from->config.rate > 1e12))
-            refuse(it, "%s has %.6f samples a second. For several rings that has to be a whole number", from->path, from->config.rate);
-        divisor = common_divisor(divisor, (uint64_t)from->config.rate);
-    }
-    it->unit = 4 / (it->number > 1 ? (double)divisor : it->streams[0].config.rate);
+    char problem[1024];
+    if (!ring_set_align(&it->rings, problem, sizeof problem))
+        refuse(it, "%s", problem);
+    it->unit = it->rings.unit;
     it->step = UINT64_MAX;
     for (int n = 0; n < it->number; n++) {
+        const ring_reader *ring = &it->rings.rings[n];
         stream *from = &it->streams[n];
-        from->unit = it->number > 1 ? 4 * ((uint64_t)from->config.rate / divisor) : 4;
+        from->ring = ring->ring;
+        from->config = ring->config;
+        from->capacity = ring->capacity;
+        from->unit = ring->unit;
+        from->bytes = format ? format : from->config.bits <= 8 ? 2 : SAMPLE_BYTES;
+        snprintf(from->name, sizeof from->name, "samples-%d.%s", n, from->bytes == 2 ? "sc8" : "sc16");
         it->step = smaller(it->step, smaller(MOST_BYTES / from->bytes, from->capacity / 8) / from->unit);
     }
     if (!it->step)
@@ -307,34 +201,16 @@ static void plan(recording *it, uint32_t format) {
 
 /* The first sample of each file: all of the same instant, all with a number that is a multiple of 4, and all still to come */
 static void choose_start(recording *it) {
-    stream *streams = it->streams;
-    int64_t shift[MOST_RINGS];
-    uint64_t place = 0; /* a sample of the first ring. After a unit all comes again */
-    for (int fits = 0; !fits; place += fits ? 0 : 4) {
-        if (place >= streams[0].unit)
-            refuse(it, "these rings have no samples of the same instant");
-        fits = 1;
-        for (int n = 0; n < it->number; n++) {
-            const double exact = (streams[0].config.begin - streams[n].config.begin) * streams[n].config.rate +
-                                 (double)(place * streams[n].unit) / (double)streams[0].unit;
-            const double whole = nearbyint(exact / 4) * 4;
-            fits &= fabs(exact - whole) < 0.01;
-            shift[n] = (int64_t)whole;
-        }
-    }
-    int64_t units = 0;
-    uint64_t written = 0;
-    for (int n = it->number - 1; n >= 0; n--) {
-        written = sample_ring_written(streams[n].ring);
-        const int64_t missing = (int64_t)written - shift[n], unit = (int64_t)streams[n].unit;
-        if (missing > units * unit)
-            units = (missing + unit - 1) / unit;
-    }
+    uint64_t written;
+    const uint64_t units = ring_set_start(&it->rings, &written);
     struct timespec time;
     clock_gettime(CLOCK_REALTIME, &time); /* when so many of the first ring were there */
-    for (int n = 0; n < it->number; n++)
-        streams[n].first = (uint64_t)(units * (int64_t)streams[n].unit + shift[n]);
-    it->utc = (double)time.tv_sec + (double)time.tv_nsec * 1e-9 + (double)(streams[0].first - written) / streams[0].config.rate;
+    for (int n = 0; n < it->number; n++) {
+        ring_reader *ring = &it->rings.rings[n];
+        ring->origin += (int64_t)(units * ring->unit); /* so that units count from the beginning of the files on */
+        it->streams[n].first = (uint64_t)ring->origin;
+    }
+    it->utc = (double)time.tv_sec + (double)time.tv_nsec * 1e-9 + (double)(it->streams[0].first - written) / it->streams[0].config.rate;
     struct timex clock = {0};
     it->utc_error = adjtimex(&clock) >= 0 && !(clock.status & STA_UNSYNC) ? (double)clock.maxerror * 1e-6 : -1;
 }
@@ -391,18 +267,9 @@ static void add(gap_list *list, uint64_t first, uint64_t end) {
 static void take_gaps(stream *from) {
     if (from->ended)
         return;
-    const uint64_t gaps = sample_ring_gaps(from->ring, NULL);
-    if (gaps - from->looked_at > SAMPLE_RING_GAPS) {
-        from->forgotten += gaps - from->looked_at - SAMPLE_RING_GAPS;
-        from->looked_at = gaps - SAMPLE_RING_GAPS;
-    }
-    for (; from->looked_at < gaps; from->looked_at++) {
-        sample_ring_gap_entry gap;
-        if (!sample_ring_gap(from->ring, from->looked_at, &gap))
-            from->forgotten++;
-        else if (gap.first + gap.count > from->first)
+    for (sample_ring_gap_entry gap; ring_next_gap(from->ring, &from->gaps, &gap);)
+        if (gap.first + gap.count > from->first)
             add(&from->radio, gap.first > from->first ? gap.first - from->first : 0, gap.first + gap.count - from->first);
-    }
 }
 
 /* This program was too slow for these samples of the file. What the radio has lost as well is not its fault */
@@ -454,17 +321,6 @@ static void cannot_write(recording *it, const char *name) {
 
 /* ------------------------------------------------------------ the thread `copy` ------------------------------------------------------------ */
 
-/* Units that are there in all rings */
-static uint64_t available(const recording *it) {
-    uint64_t least = UINT64_MAX;
-    for (int n = 0; n < it->number; n++) {
-        const stream *from = &it->streams[n];
-        const uint64_t written = sample_ring_written(from->ring);
-        least = smaller(least, written > from->first ? (written - from->first) / from->unit : 0);
-    }
-    return least;
-}
-
 static int put(recording *it, stream *to, const uint8_t *data, uint64_t bytes, uint64_t offset) {
     while (bytes) {
         const ssize_t done = pwrite(to->file, data, bytes, (off_t)offset);
@@ -482,72 +338,27 @@ static int put(recording *it, stream *to, const uint8_t *data, uint64_t bytes, u
     return 1;
 }
 
-/* The upper 8 of 16 bits. The inner loop has a fixed length, so that gcc makes vectors of it with -O2 already */
-static void narrow(int8_t *restrict to, const int16_t *restrict from, uint64_t count) {
-    enum { BLOCK = 64 };
-    for (; count >= BLOCK; count -= BLOCK, to += BLOCK, from += BLOCK)
-        for (int n = 0; n < BLOCK; n++)
-            to[n] = (int8_t)(from[n] >> 8);
-    for (uint64_t n = 0; n < count; n++)
-        to[n] = (int8_t)(from[n] >> 8);
-}
-
-/* Whether another program has made a new ring in the place of this one. It writes into the same memory, and this ring knows nothing of that */
-static int replaced(const stream *from) {
-    const ino_t found = inode(from->path);
-    return found && found != from->inode;
-}
-
-/* Whether another program has begun to use the memory, although there is no new ring yet: usrp_source fills all of it with zeros before it makes its rings.
- * If more samples come into this ring, it was the program that writes them */
-static int touched(recording *it, const stream *from) {
-    if (it->fills || modified(it) == it->modified)
-        return 0;
-    it->fills = sample_ring_wait(from->ring, sample_ring_written(from->ring) + 1, ALIVE) == SAMPLE_RING_READY;
-    return !it->fills;
-}
-
-/* So many units of one ring into its file. 0 if it cannot go on */
-static int copy_part(recording *it, stream *from, uint64_t position, uint64_t units, uint8_t *buffer) {
-    const uint64_t start = position * from->unit, first = from->first + start, samples = units * from->unit;
-    for (uint64_t done = 0, part; done < samples; done += part) {
-        part = smaller(samples - done, from->config.repeat);
-        const void *place = sample_ring_samples(from->ring, first + done);
-        if (from->bytes == 2)
-            narrow((int8_t *)buffer + 2 * done, place, 2 * part);
-        else
-            memcpy(buffer + SAMPLE_BYTES * done, place, part * SAMPLE_BYTES);
+/* So many units of a ring into its file. 0 if it cannot go on */
+static int copy_part(recording *it, int ring, uint64_t position, uint64_t units, uint8_t *buffer) {
+    stream *from = &it->streams[ring];
+    const uint64_t start = position * from->unit, samples = units * from->unit;
+    const uint64_t late = ring_copy(from->ring, from->first + start, samples, from->bytes, buffer);
+    if (late) {
+        memset(buffer, 0, late * from->bytes);
+        add_late(it, from, start, start + late);
     }
-    /* Only now it is known if these were the right ones */
-    if (!sample_ring_intact(from->ring, first)) {
-        uint64_t late = 0, good = samples; /* a sample that was written over, and the first one behind it that was not */
-        while (good - late > 1) {
-            const uint64_t middle = late + (good - late) / 2;
-            *(sample_ring_intact(from->ring, first + middle) ? &good : &late) = middle;
-        }
-        memset(buffer, 0, good * from->bytes);
-        add_late(it, from, start, start + good);
-    }
-    if (replaced(from) || touched(it, from)) {
+    if (ring_set_over(&it->rings, ring)) {
         end_at(it, position, 0, "another program has begun to write samples into this memory");
         return 0;
     }
     return put(it, from, buffer, samples * from->bytes, start * from->bytes);
 }
 
-/* Goes on with samples that will be there for a while, a quarter of the ring behind the oldest ones. Else it would come too late for a few of
- * them again and again. The files get a hole, which reads as zeros: writing them would take time that is missing already.
- * But it goes no further than all rings have samples: a gap of the radio comes into one ring after the other, and only then it is known who has
- * lost these. Returns the new position, or the old one if there is nothing to leave out */
+/* Goes on with samples that will be there for a while. The files get a hole, which reads as zeros: writing them would take time that is missing already.
+ * Returns the new position, or the old one if there is nothing to leave out */
 static uint64_t skip(recording *it, uint64_t position) {
-    uint64_t next = position;
-    for (int n = 0; n < it->number; n++) {
-        const stream *from = &it->streams[n];
-        const uint64_t written = sample_ring_written(from->ring), kept = from->first + from->capacity / 4 * 3;
-        if (written > kept && (written - kept) / from->unit > next)
-            next = (written - kept) / from->unit;
-    }
-    next = smaller((next + it->step - 1) / it->step, available(it) / it->step) * it->step;
+    uint64_t next = ring_set_landing(&it->rings);
+    next = smaller((next + it->step - 1) / it->step, ring_set_available(&it->rings) / it->step) * it->step;
     next = smaller(next, atomic_load(&it->last));
     if (next <= position)
         return position;
@@ -574,7 +385,7 @@ static void *copy(void *argument) {
         int found = SAMPLE_RING_READY;
         for (int n = 0; n < it->number && found == SAMPLE_RING_READY; n++)
             found = sample_ring_wait(it->streams[n].ring, it->streams[n].first + (position + units) * it->streams[n].unit, 0.1);
-        const uint64_t there = available(it);
+        const uint64_t there = ring_set_available(&it->rings);
         units = there > position ? smaller(units, there - position) : 0;
         if (!units) {
             if (found == SAMPLE_RING_NO_MORE)
@@ -587,7 +398,7 @@ static void *copy(void *argument) {
         const uint64_t next = late ? skip(it, position) : position;
         if (next == position) {
             for (int n = 0; n < it->number && ready; n++)
-                ready = copy_part(it, &it->streams[n], position, units, buffer);
+                ready = copy_part(it, n, position, units, buffer);
             position += units;
         } else {
             position = next;
@@ -634,8 +445,8 @@ static int describe(recording *it, const char *state, const char *reason) {
         snprintf(clock, sizeof clock, "The clock of the computer. A time server had set it, and Linux says that it was wrong by no more than %.3f s", it->utc_error);
     fprintf(out, "{\"program\": \"record_samples\",\n \"version\": 1,\n \"state\": \"%s\",\n \"reason\": \"%s\",\n \"seconds\": %.9f,\n", state, reason,
             (double)it->safe * it->unit);
-    fprintf(out, " \"utc\": \"%s.%03dZ\",\n \"utc_remark\": \"%s. The time on the way from the radio, some milliseconds, is not taken off\",\n \"files\": [", utc,
-            (int)((it->utc - floor(it->utc)) * 1000), clock);
+    fprintf(out, " \"utc\": \"%s.%03dZ\",\n \"utc_remark\": \"%s. The time on the way from the radio is not taken off: some milliseconds, or as much as "
+                 "receive_samples was behind\",\n \"files\": [", utc, (int)((it->utc - floor(it->utc)) * 1000), clock);
     pthread_mutex_lock(&it->lock);
     for (int n = 0; n < it->number; n++) {
         stream *from = &it->streams[n];
@@ -645,7 +456,7 @@ static int describe(recording *it, const char *state, const char *reason) {
                      ",\n   ", n ? "," : "", from->name, from->bytes == 2 ? "sc8" : "sc16", from->config.rate, from->config.center, from->config.bits,
                 it->streams[0].config.begin + (double)it->streams[0].first / it->streams[0].config.rate, samples);
         describe_gaps(out, "lost_by_radio", &from->radio, samples);
-        fprintf(out, ",\n   \"unlisted_gaps_of_radio\": %" PRIu64 ",\n   ", from->forgotten);
+        fprintf(out, ",\n   \"unlisted_gaps_of_radio\": %" PRIu64 ",\n   ", from->gaps.forgotten);
         describe_gaps(out, "lost_by_recorder", &from->recorder, samples);
         fputc('}', out);
     }
@@ -766,7 +577,7 @@ static losses count_losses(recording *it, uint64_t units, uint64_t there) {
         result.radio = fmax(result.radio, (double)radio / from->config.rate);
         result.recorder = fmax(result.recorder, (double)recorder / from->config.rate);
         result.gaps = gaps > result.gaps ? gaps : result.gaps;
-        result.forgotten = from->forgotten > result.forgotten ? from->forgotten : result.forgotten;
+        result.forgotten = from->gaps.forgotten > result.forgotten ? from->gaps.forgotten : result.forgotten;
     }
     pthread_mutex_unlock(&it->lock);
     return result;
@@ -785,7 +596,7 @@ static void watch(recording *it, int limited, double silence, double report) {
             const sample_ring_state found = sample_ring_ended(it->streams[n].ring);
             state = found > state ? found : state;
         }
-        const uint64_t there = available(it), copied = atomic_load(&it->copied);
+        const uint64_t there = ring_set_available(&it->rings), copied = atomic_load(&it->copied);
         const double time = now();
         if (there != newest) {
             newest = there;
@@ -848,10 +659,11 @@ static int finish(recording *it) {
 int main(int argc, char **argv) {
     static const struct option options[] = {{"memory", 1, 0, 'm'}, {"seconds", 1, 0, 's'}, {"format", 1, 0, 'f'}, {"silence", 1, 0, 'S'},
                                             {"report", 1, 0, 'r'}, {"help", 0, 0, 'h'},    {0, 0, 0, 0}};
-    static recording it = {.directory = -1, .memory = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .complete = 1};
+    static recording it = {.directory = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .complete = 1};
     const char *memory_path = NULL;
     double seconds = 0, silence = 3, report = 10;
     uint32_t format = 0;
+    open_standard_files();
     for (int option; (option = getopt_long(argc, argv, "", options, NULL)) != -1;) {
         switch (option) {
         case 'm': memory_path = optarg; break;
@@ -871,8 +683,9 @@ int main(int argc, char **argv) {
     if (!memory_path || it.number < 1 || it.number > MOST_RINGS)
         usage(2);
     it.folder = argv[optind];
+    it.rings.number = it.number;
     for (int n = 0; n < it.number; n++) {
-        it.streams[n].path = argv[optind + 1 + n];
+        it.rings.rings[n].path = argv[optind + 1 + n];
         it.streams[n].file = -1;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -888,15 +701,14 @@ int main(int argc, char **argv) {
     sigaction(SIGXFSZ, &ignore, NULL); /* a file that is too large is an error like others */
 
     take_folder(&it);
-    sample_memory memory;
-    wait_for_rings(&it, memory_path, &memory);
+    wait_for_rings(&it, memory_path);
     plan(&it, format);
     check_room(&it, seconds);
     make_files(&it);
     choose_start(&it);
     count_losses(&it, 0, 0); /* a gap of now may reach into the recording */
     for (int n = 0; n < it.number; n++)
-        it.streams[n].forgotten = 0; /* older ones do not matter */
+        it.streams[n].gaps.forgotten = 0; /* older ones do not matter */
     atomic_store(&it.last, UINT64_MAX);
     if (seconds > 0)
         end_at(&it, (uint64_t)llround(fmax(seconds / it.unit, 1)), 1, "the time is over");
