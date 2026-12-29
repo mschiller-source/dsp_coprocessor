@@ -12,6 +12,8 @@ const BAND_RATES = [15360000, 5120000, 10240000];  // samples a second, for when
 const TOO_HIGH = -12, TOO_LOW = -60;               // dB of full scale: above it the samples are cut off, below it they have too few bits
 const SILENCE = 7000;                              // ms without any event, although there is one every 2 s: the connection is dead
 const LINES = 1000;                                // of the waterfall that are kept
+const DRAG = 8;                                    // pixels of CSS: what is shorter is a click
+const REST = 200;                                  // ms that a range has to stay before the server is asked for it, while somebody still moves it
 const SYSTEMS = ["GPS", "Galileo", "GLONASS", "BeiDou", "QZSS", "SBAS"];
 
 const $ = id => document.getElementById(id);
@@ -32,6 +34,14 @@ function megahertz(hertz, least = 0) {
   const [whole, part] = (hertz / MHZ).toFixed(6).split(".");
   const digits = part.replace(/0+$/, "").padEnd(least, "0");
   return digits ? `${whole}.${digits}` : whole;
+}
+
+// How many digits MHz need behind the point to show steps of so many Hz
+const digitsFor = step => Math.max(0, 6 - Math.floor(Math.log10(step) + 1e-9));
+
+function widthText(hertz) {
+  const [size, unit] = hertz < 1e3 ? [1, "Hz"] : hertz < MHZ ? [1e3, "kHz"] : [MHZ, "MHz"], value = hertz / size;
+  return `${value.toFixed(value < 10 ? 2 : value < 100 ? 1 : 0)} ${unit}`;
 }
 
 function duration(seconds) {
@@ -78,7 +88,9 @@ function connect() {
   clearTimeout(retry);
   if (document.hidden) return;
   if (source) source.close();
-  const mine = source = new EventSource(`/events?channel=${choice.channel}&bins=${choice.bins}&rate=${choice.rate}`);
+  sent = zoom;
+  const part = zoom ? `&low=${zoom.low}&high=${zoom.high}` : "";
+  const mine = source = new EventSource(`/events?channel=${choice.channel}&bins=${choice.bins}&rate=${choice.rate}${part}`);
   heard = performance.now();
   const on = (name, take) => mine.addEventListener(name, event => {
     if (mine !== source) return;
@@ -114,6 +126,7 @@ function disconnected(why) {
   showSettings();
 }
 
+const ZOOM_ENDED = "The zoom has ended, because its range is not in the channel any more";
 let saidUntil = 0, said = "";
 
 function say(text) {
@@ -140,7 +153,7 @@ document.addEventListener("visibilitychange", () => {
     }, 5000);
     return;
   }
-  if (!source) connect();
+  if (!source || sent !== zoom) connect();
   draw();
 });
 
@@ -163,7 +176,14 @@ function takeRadio(event) {
     settings.accepted = false;
     forget();
   }
-  if (mode !== radio.mode) highOrLow.length = 0;
+  if (mode !== radio.mode) {
+    highOrLow.length = 0;
+    // Who wants the full radio wants to see all of it
+    if (zoom) {
+      endZoom();
+      connect();
+    }
+  }
   const bands = Array.isArray(radio.bands) ? radio.bands : radio.mode === "bands" && radio.channels ? radio.channels.map(channel => channel.center) : null;
   if (bands && bands.length === 3) bands.forEach((center, n) => { settings.known[BANDS[n]] = center; });
   settings.known.center = radio.center;
@@ -174,8 +194,10 @@ function takeRadio(event) {
   showSettings();
 }
 
+const isChanging = () => Boolean(settings.sending || (radio && radio.changing));
+
 function showState() {
-  const changing = settings.sending || (radio && radio.changing);
+  const changing = isChanging();
   let state = "waiting", text = "Connecting";
   if (lost) [state, text] = ["lost", "No connection"];
   else if (radio && changing) text = "Changing the settings";
@@ -194,6 +216,7 @@ function showState() {
   $("notice").hidden = !notice;
 
   if (!radio) return;
+  showZoom();
   setText($("fact-center"), Number.isFinite(radio.center) ? `${megahertz(radio.center, 3)} MHz` : "–");
   setText($("fact-gain"), Number.isFinite(radio.gain) ? `${radio.gain} dB` : "–");
   setText($("fact-samples"), Number.isFinite(radio.bits) && radio.running ? `${radio.bits} bits for ${duration(radio.seconds || 0)}` : "–");
@@ -246,8 +269,121 @@ function showChannels() {
 
 function choose(key, value) {
   choice[key] = value;
+  if (key === "channel") endZoom();
   saveChoice();
   connect();
+}
+
+// ---- Zoom: a part of the channel with all of the bins. The server makes it from the samples, so there really is more to see ----
+
+let zoom = null;         // the range in the plots, {low, high, span}, or null for the whole channel. low and high: what the server is asked for, whole Hz.
+                         // span: how wide the plots are. That is more than from low to high if the server cannot make so little of it.
+                         // hold, if a mouse or fingers have made it: {frequency, part}, what is below them and where that is, from 0 to 1
+let wider = [];          // the ranges before it, for the way back
+let sent = null;         // the range that the server was asked for
+let shown = null;        // the range that the last spectrum was made for. While it is another one, the plots show what there is of theirs
+let whole = null;        // the channel, {center, rate}, also while a spectrum has only a part of it
+const needs = {};        // Hz: the narrowest range that was possible the last time, for each rate and number of bins
+let isSlow = false;      // updates come clearly less often than chosen
+
+const isComing = () => shown !== zoom;
+const isInside = (range, {center, rate}) => range.low >= center - rate / 2 && range.high <= center + rate / 2;
+
+// Hz: with less the server would show a wider range. It only says how much it needs when there is a zoom. It is never less than this
+const narrowest = () => Math.ceil(needs[`${whole.rate} ${choice.bins}`] || 2 * choice.bins);
+
+// A range with this middle, or as close to it as the ends of the channel allow
+function rangeAt(middle, width, span = width) {
+  const room = (whole.rate - span) / 2, least = whole.center - room, most = Math.max(least, whole.center + room - span / latest.bins / 2);
+  const low = Math.round(Math.min(most, Math.max(least, middle)) - width / 2), high = low + Math.max(1, Math.round(width));
+  return {low, high, span: Math.max(span, high - low)};
+}
+
+// Into the plots at once. The server gets it when it has not changed for so many ms. before: the range when this step began
+function look(range, before, wait = REST) {
+  if (range && range.span >= 0.95 * whole.rate) range = null;
+  // The same as now, or as the server knows it: nothing to ask for
+  const isSame = old => old && range && ["low", "high", "span"].every(name => old[name] === range[name]);
+  zoom = [zoom, sent].find(isSame) || range;
+  if (zoom && said === ZOOM_ENDED) saidUntil = 0;
+  // One step back always shows more than now. To move the range is no step
+  const span = range => range ? range.span : Infinity;
+  if (!zoom) wider = [];
+  while (wider.length && span(wider[wider.length - 1]) < 1.01 * span(zoom) + 1) wider.pop();
+  if (zoom && span(before) > 1.01 * span(zoom) && wider[wider.length - 1] !== before) wider.push(before);
+  ask(wait);
+  showZoom();
+  draw();
+}
+
+function ask(wait) {
+  clearTimeout(retry);
+  if (!source || sent !== zoom) retry = setTimeout(connect, wait);
+}
+
+function pan(from, hertz, wait) {
+  look(rangeAt((from.low + from.high) / 2 + hertz, from.high - from.low, from.span), from, wait);
+}
+
+function zoomOut() {
+  const back = wider[wider.length - 1], axis = axisNow();
+  if (!back) return look(null, null, 0);
+  // What is in the plots now stays there, also if somebody has moved it away from the range before
+  const middle = axis.first + axis.span / 2, room = Math.max(0, back.span - axis.span) / 2;
+  return look(rangeAt(Math.max(middle - room, Math.min(middle + room, (back.low + back.high) / 2)), back.high - back.low, back.span), zoom, 0);
+}
+
+const isSeen = axis => marker && marker.frequency >= axis.first && marker.frequency <= axis.first + axis.span;
+
+// For the keyboard: around the marker, or else around the middle
+function zoomBy(factor) {
+  // What the marker is on can be anywhere in its bin, and has to stay in the picture. As soon as there are finer bins one can go on
+  const axis = axisNow(), isThere = isSeen(axis), now = axis.span, end = Math.max(narrowest(), isThere ? 4 * marker.bin : 0);
+  if (factor < 1 ? now < 1.1 * end : !zoom) return;
+  look(rangeAt(isThere ? marker.frequency : zoom ? axis.first + axis.span / 2 : whole.center, Math.max(end, now * factor)), zoom);
+}
+
+function endZoom() {
+  zoom = shown = drag = null;
+  wider = [];
+  showZoom();
+}
+
+const finger = matchMedia("(pointer: coarse)");
+
+function showZoom() {
+  if (!latest) return;
+  const buttons = $("zoom-buttons"), isFinger = finger.matches, hasKeys = $("plot").matches(":focus-visible"), notes = [];
+  const axis = axisNow(), end = axis.first + axis.span, isWide = radio && radio.mode === "wide";
+  let resolution = `${widthText(axis.bin)} a bin`, text = `${isWide ? "Full radio" : `Subchannel ${latest.channel}`}, ${resolution}`;
+  let help = hasKeys ? "Keys: P marks the strongest one, + zooms in around it" :
+    isFinger ? "Drag sideways or spread two fingers to zoom in" : "Drag sideways or turn the wheel to zoom in";
+  if (zoom) {
+    const wanted = zoom.high - zoom.low, need = narrowest(), {center, rate} = whole;
+    const [low, high] = [axis.first, end].map(place => (place / MHZ).toFixed(digitsFor(axis.span / 100)));
+    if (isComing() && (lost || !radio || !radio.running || isChanging())) resolution = "not measured yet";
+    else if (isComing() && latest.rate > 1.5 * axis.span) resolution = "finer in a moment";
+    text = `${innerWidth > 480 ? "Zoom " : ""}${low} to ${high} MHz, ${resolution}`;     // A phone has no room for that word
+    help = hasKeys ? "Keys: + and \u2212 zoom, comma and point move, 0 shows all, P marks the strongest one" :
+      isFinger ? "Drag to move, two fingers to zoom" : "Drag to move, wheel to zoom, Shift and drag to select";
+    if (axis.first < center - rate / 2 + axis.bin / 2 || end > center + rate / 2 - axis.bin) {
+      notes.push(isWide ? "Edge of the radio's range" : "Edge of the subchannel");
+    // The server finds out how narrow it can be while it works, so that is not always the same
+    } else if (zoom.span > 1.12 * wanted) notes.push(`Wider than selected: ${choice.bins} bins need ${widthText(need)}`);
+    else if (!isComing() && wanted < 1.1 * need) notes.push(`This is the narrowest with ${choice.bins} bins`);
+  }
+  if (!isComing() && isSlow) {
+    const {period} = latest;
+    notes.push(`${period < 1 ? `${(1 / period).toFixed(1)} updates a second` : `1 update in ${period.toFixed(1)} s`} to spare the processor`);
+  }
+  setText($("zoom-text"), text);
+  setText($("zoom-help"), notes.length ? "" : help);
+  setText($("zoom-notes"), notes.join(". "));
+  $("zoom-notes").title = notes.join(". ");        // On a small screen the end of it can be cut off
+  // A button that goes away must not take the keyboard with it
+  if (!zoom && buttons.contains(document.activeElement)) $("plot").focus({preventScroll: true});
+  buttons.hidden = !zoom;
+  showCursor();
 }
 
 // ---- Spectrum and waterfall: what there is to draw ----
@@ -259,30 +395,60 @@ const otherLines = {};   // the lines of the channels that are not shown, for wh
 let drawnLines = 0;      // how many of the newest lines the picture does not have yet, or -1 if it has to be made anew
 const colorRange = {low: -100, high: -50, floor: null, top: null};
 const levels = {low: -100, high: 0, since: 0};
-let marker = null;       // {frequency, y: of the pointer in the waterfall, in pixels of CSS, or null}
+let marker = null;       // {frequency, bin: how wide the bin was that it is on, y: of the pointer in the waterfall, in pixels of CSS, or null,
+                         // isMouse: it goes where the mouse is}
+let mouse = null;        // the last event of a mouse over the plots, for where it is
+let drawn = {};          // the axis that was drawn last, and what was shown on it
 
 function takeSpectrum(event) {
   const line = {...event, mean: decode(event.mean), peak: decode(event.peak)};
   if (line.mean.length !== line.bins || line.peak.length !== line.bins) return;
-  const key = `${line.channel} ${line.rate}`;
+  // Only the other event knows the channel around a zoom
+  const channel = line.zoom ? radio && radio.channels && radio.channels[line.channel] || whole || line : line;
+  const isTuned = whole && whole.center !== channel.center;
+  const isLate = latest && line.time - latest.time > 3 * Math.max(line.period || 0, latest.period || 0, 1 / choice.rate) + 1;
+  const isNew = shown !== sent;
+  const key = `${line.channel} ${channel.rate}`;
+  whole = {center: channel.center, rate: channel.rate};
   if (key !== linesOf) {
     if (linesOf) otherLines[linesOf] = lines;
     linesOf = key;
     lines = otherLines[key] || [];
     if (lines.length && lines[0]) lines.unshift(null);
     drawnLines = -1;
-    colorRange.floor = null;
-    marker = null;
-  } else if (latest && (latest.center !== line.center || line.time - latest.time > 3 / choice.rate + 1)) {
-    endOfLines();
-    if (latest.center !== line.center) colorRange.floor = null;
-  }
+    marker = drag = null;
+  } else if (isTuned || (isLate && !isNew)) endOfLines();
+  // Other bins have another level of the noise. But who only moves the range should not see other colors each time
+  if (!latest || isTuned || ["rate", "bins"].some(name => latest[name] !== line[name])) colorRange.floor = null;
   latest = line;
+  shown = sent;
+  if (line.narrowest) needs[`${channel.rate} ${line.bins}`] = line.narrowest;
+  isSlow = line.period > (isSlow ? 1.1 : 1.3) / choice.rate;
   lines.unshift(line);
   if (lines.length > LINES) lines.length = LINES;
   if (drawnLines >= 0) drawnLines++;
   findLevels(line);
+  if (zoom && !isComing() && !line.zoom) {
+    // Else the range was nearly all of the channel
+    if (!isInside(zoom, whole)) say(ZOOM_ENDED);
+    endZoom();
+    connect();
+  } else {
+    if (zoom && !isComing()) fitZoom(line);
+    showZoom();
+  }
   draw();
+}
+
+// The server makes a range up to 10 % wider than wanted, whose ends are not shown. If it is more than that, all of it is
+function fitZoom(line) {
+  const wanted = zoom.high - zoom.low, span = line.rate > 1.12 * wanted ? line.rate * (1 - 1 / line.bins) : wanted, {hold} = zoom;
+  zoom.hold = null;      // Only the first answer counts. Later ones can be wider because others need the processor too
+  if (span === zoom.span) return;
+  // The server keeps the middle. Who zooms with the wheel or two fingers wants to keep what is below them
+  if (hold && span > zoom.span) look(rangeAt(hold.frequency + (0.5 - hold.part) * span, span), zoom, 0);
+  else Object.assign(zoom, rangeAt((zoom.low + zoom.high) / 2, wanted, span));
+  if (drag && drag.kind === "pan") Object.assign(drag, {zoom, x: drag.now});
 }
 
 function endOfLines() {
@@ -368,7 +534,8 @@ let ink = {};
 
 function readColors() {
   const style = getComputedStyle(document.documentElement);
-  for (const name of ["surface", "empty", "ink", "ink-2", "grid", "axis", "mean", "peak", "marker"]) ink[name] = style.getPropertyValue(`--${name}`).trim();
+  const names = ["surface", "empty", "ink", "ink-2", "grid", "axis", "mean", "peak", "marker", "accent", "on-accent"];
+  for (const name of names) ink[name] = style.getPropertyValue(`--${name}`).trim();
   ink.font = getComputedStyle(document.body).fontFamily;
 }
 
@@ -379,6 +546,14 @@ let sizes = null;
 
 // Bin n reaches from n to n + 1 bins above first. Its own frequency is in the middle of that
 const axisOf = line => ({first: line.center - (line.bins + 1) / 2 * line.rate / line.bins, bin: line.rate / line.bins, bins: line.bins, span: line.rate});
+
+// The axis of the plots. In a zoom it is that of the wanted range, whatever the last spectrum has. So nothing jumps when its first spectrum comes
+function axisNow() {
+  if (!zoom) return axisOf(isComing() ? {...whole, bins: latest.bins} : latest);
+  // If the range has only moved, its bins are as wide as before
+  const {low, high, span} = zoom, isSame = !isComing() || (latest.rate >= span && latest.rate < 1.12 * span);
+  return {first: (low + high - span) / 2, span, bin: (isSame ? latest.rate : span) / latest.bins, bins: latest.bins};
+}
 
 function resize() {
   const scale = window.devicePixelRatio || 1;
@@ -403,6 +578,11 @@ function draw() {
   if (!asked) asked = requestAnimationFrame(() => {
     asked = 0;
     if (!sizes || !latest) return;
+    const axis = {...axisNow(), shown};
+    if (!drag && Object.keys(axis).some(name => axis[name] !== drawn[name])) {
+      drawn = axis;
+      placeMarker(axis);
+    }
     drawSpectrum();
     drawWaterfall();
     showReadout();
@@ -425,8 +605,14 @@ function binAt(line, axis, column, values = line.mean) {
   return best;
 }
 
+// The bins that are on the axis, from the first one to the one behind the last
+function binsOn(axis) {
+  const own = axisOf(latest), place = frequency => (frequency - own.first) / own.bin;
+  return [Math.max(0, Math.floor(place(axis.first))), Math.min(own.bins, Math.ceil(place(axis.first + axis.span)))];
+}
+
 function drawSpectrum() {
-  const context = $("spectrum").getContext("2d"), {scale, left, width, top, bottom} = sizes, axis = axisOf(latest);
+  const context = $("spectrum").getContext("2d"), {scale, left, width, top, bottom} = sizes, axis = axisNow();
   const x = frequency => left + (frequency - axis.first) / axis.span * width;
   const y = level => bottom - (level - levels.low) / (levels.high - levels.low) * (bottom - top);
   const sharp = value => Math.round(value) + 0.5;
@@ -451,7 +637,7 @@ function drawSpectrum() {
   // Frequencies, whole Hz so that nothing is rounded away
   context.textAlign = "center";
   context.textBaseline = "alphabetic";
-  const step = Math.max(1, stepFor(axis.span, width / (76 * scale))), digits = Math.max(0, 6 - Math.floor(Math.log10(step) + 1e-9));
+  const step = Math.max(1, stepFor(axis.span, width / (76 * scale))), digits = digitsFor(step);
   const unit = "MHz", unitWidth = context.measureText(unit).width;
   for (let n = Math.ceil(axis.first / step); n * step <= axis.first + axis.span; n++) {
     const at = x(n * step), text = (n * step / MHZ).toFixed(digits), half = context.measureText(text).width / 2;
@@ -478,11 +664,16 @@ function drawSpectrum() {
   context.clip();
   context.lineJoin = "round";
   // With more bins than pixels the highest one of each pixel, so that no carrier gets lost
+  const [from, to] = binsOn(axis);
   const curve = (values, color, thick) => {
     const height = value => y(latest.low + latest.step * value);
     context.beginPath();
-    if (latest.bins > width) for (let n = 0; n < width; n++) context.lineTo(left + n + 0.5, height(values[binAt(latest, axis, n, values)]));
-    else for (let n = 0; n < latest.bins; n++) context.lineTo(left + (n + 0.5) / latest.bins * width, height(values[n]));
+    if (to - from > width) {
+      for (let n = 0; n < width; n++) {
+        const bin = binAt(latest, axis, n, values);
+        if (bin >= 0) context.lineTo(left + n + 0.5, height(values[bin]));
+      }
+    } else for (let n = Math.max(0, from - 1); n < Math.min(latest.bins, to + 1); n++) context.lineTo(x(frequencyOf(latest, n)), height(values[n]));
     context.strokeStyle = color;
     context.lineWidth = thick * scale;
     context.stroke();
@@ -498,11 +689,40 @@ function drawSpectrum() {
   context.moveTo(left, sharp(bottom));
   context.lineTo(left + width, sharp(bottom));
   context.stroke();
+  drawSelection(context, x, top, bottom, ink.surface, ink.accent);
+  if (drag && drag.to !== null) nameSelection(context, x, axis);
+}
+
+// What is not selected gets paler
+function drawSelection(context, x, from, to, shade, line) {
+  if (!drag || drag.to === null) return;
+  const {scale, left, width} = sizes, thick = Math.max(1, Math.round(scale)), [low, high] = [drag.from, drag.to].map(x).map(Math.round).sort((a, b) => a - b);
+  context.fillStyle = shade;
+  context.globalAlpha = 0.6;
+  context.fillRect(left, from, low - left, to - from);
+  context.fillRect(high, from, left + width - high, to - from);
+  context.globalAlpha = 1;
+  context.fillStyle = line;
+  context.fillRect(low, from, thick, to - from);
+  context.fillRect(high - thick, from, thick, to - from);
+}
+
+function nameSelection(context, x, axis) {
+  const {scale, left, width, top} = sizes, [low, high] = [drag.from, drag.to].sort((a, b) => a - b), digits = digitsFor(axis.span / 1000);
+  const text = `${(low / MHZ).toFixed(digits)} to ${(high / MHZ).toFixed(digits)} MHz, ${widthText(high - low)} wide`;
+  context.font = `${12 * scale}px ${ink.font}`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  const half = context.measureText(text).width / 2 + 6 * scale, at = Math.max(left + half, Math.min(left + width - half, x((low + high) / 2)));
+  context.fillStyle = ink.accent;
+  context.fillRect(at - half, top, 2 * half, 20 * scale);
+  context.fillStyle = ink["on-accent"];
+  context.fillText(text, at, top + 10.5 * scale);
 }
 
 function drawMarker(context, x, from, to) {
-  if (!marker) return;
-  const at = Math.round(x(marker.frequency)) + 0.5;
+  const at = marker ? Math.round(x(marker.frequency)) + 0.5 : -1;
+  if (at < sizes.left || at > sizes.left + sizes.width) return;
   context.strokeStyle = ink.marker;
   context.lineWidth = Math.max(1, Math.round(sizes.scale));
   context.beginPath();
@@ -511,16 +731,18 @@ function drawMarker(context, x, from, to) {
   context.stroke();
 }
 
-// One line of the waterfall into the picture, at the place of its frequencies on the axis that is shown now
-function paintLine(target, line, axis) {
+// One line of the waterfall into the picture, at the place of its frequencies on the axis. from: the column that is the first one in target
+function paintLine(target, line, axis, from = 0) {
   if (!line) return target.fill(0);
-  const own = axisOf(line), table = Uint32Array.from({length: 256}, (_, value) => COLORS[colorOf(line.low + line.step * value)]);
-  if (own.first === axis.first && own.bins === axis.bins && own.bins <= target.length) {
+  // Noise is weaker in a narrower bin. So that it has the same color in all lines, those from before a zoom get as much darker as their bins are wider
+  const own = axisOf(line), shift = line.low + 10 * Math.log10(latest.rate / latest.bins / own.bin);
+  const table = Uint32Array.from({length: 256}, (_, value) => COLORS[colorOf(shift + line.step * value)]);
+  if (own.first === axis.first && own.span === axis.span && own.bins === axis.bins && own.bins <= target.length) {
     for (let column = 0; column < target.length; column++) target[column] = table[line.mean[Math.floor((column + 0.5) * own.bins / target.length)]];
     return undefined;
   }
   for (let column = 0; column < target.length; column++) {
-    const bin = binAt(line, axis, column);
+    const bin = binAt(line, axis, from + column);
     target[column] = bin < 0 ? 0 : table[line.mean[bin]];
   }
   return undefined;
@@ -528,28 +750,37 @@ function paintLine(target, line, axis) {
 
 // A busy server may send less often than it was asked to
 function secondsPerLine() {
-  const end = lines.indexOf(null), last = Math.min(20, (end < 0 ? lines.length : end) - 1);
-  return last > 0 ? Math.max(0.05, (lines[0].time - lines[last].time) / last) : 1 / choice.rate;
+  // Since the last break, and since it shows this range
+  const end = lines.findIndex(line => !line || line.rate !== latest.rate || line.center !== latest.center);
+  const last = Math.min(20, (end < 0 ? lines.length : end) - 1);
+  return last > 0 ? Math.max(0.05, (lines[0].time - lines[last].time) / last) : latest.period || 1 / choice.rate;
 }
 
 function drawWaterfall() {
-  const context = $("waterfall").getContext("2d"), {scale, left, width, below, row, rows} = sizes, axis = axisOf(latest);
-  const axisName = `${axis.first} ${axis.span}`;
+  const context = $("waterfall").getContext("2d"), {scale, left, width, below, row, rows} = sizes, axis = axisNow();
+  const x = frequency => left + (frequency - axis.first) / axis.span * width;
   if (picture.width !== width || picture.height !== rows) [picture.width, picture.height, drawnLines] = [width, rows, -1];
-  if (picture.axis !== axisName) [picture.axis, drawnLines] = [axisName, -1];
+  // If the range only moves, so does the picture, by whole pixels
+  const bin = latest.rate / latest.bins, perPixel = axis.span / width, way = (picture.first - axis.first) / perPixel, moved = Math.round(way);
+  if (picture.span !== axis.span || picture.bin !== bin || Math.abs(way - moved) > 0.25 || Math.abs(moved) >= width) {
+    Object.assign(picture, {first: axis.first, span: axis.span, bin});
+    drawnLines = -1;
+  } else picture.first -= moved * perPixel;
   const paint = picture.getContext("2d"), count = drawnLines < 0 ? rows : Math.min(rows, drawnLines);
+  const paintLines = (first, end, from, columns) => {
+    if (end <= first || !columns) return;
+    const image = paint.createImageData(columns, end - first), pixels = new Uint32Array(image.data.buffer);
+    for (let n = first; n < end; n++) paintLine(pixels.subarray((n - first) * columns, (n - first + 1) * columns), lines[n], axis, from);
+    paint.putImageData(image, from, first);
+  };
   if (drawnLines < 0) paint.clearRect(0, 0, width, rows);
-  else if (count) {
+  else if (count || moved) {
     paint.globalCompositeOperation = "copy";
-    paint.drawImage(picture, 0, count);
+    paint.drawImage(picture, moved, count);
     paint.globalCompositeOperation = "source-over";
+    paintLines(count, Math.min(rows, lines.length), moved > 0 ? 0 : width + moved, Math.abs(moved));
   }
-  const fill = Math.min(count, lines.length);
-  if (fill) {
-    const image = paint.createImageData(width, fill), pixels = new Uint32Array(image.data.buffer);
-    for (let n = 0; n < fill; n++) paintLine(pixels.subarray(n * width, (n + 1) * width), lines[n], axis);
-    paint.putImageData(image, 0, 0);
-  }
+  paintLines(0, Math.min(count, lines.length), 0, width);
   drawnLines = 0;
 
   context.fillStyle = ink.surface;
@@ -578,11 +809,12 @@ function drawWaterfall() {
     free = at + 22 * scale;
   }
 
+  drawSelection(context, x, 0, Math.min(below, lines.length * row), "#000000", "#ffffff");
   if (!marker) return;
   // Bright on the dark colors of the map, whatever the page looks like
   const color = ink.marker;
   ink.marker = "#ffffff";
-  drawMarker(context, frequency => left + (frequency - axis.first) / axis.span * width, 0, below);
+  drawMarker(context, x, 0, below);
   if (marker.y !== null) context.fillStyle = ink.marker, context.fillRect(left, Math.round(marker.y * scale), width, context.lineWidth);
   ink.marker = color;
 }
@@ -590,8 +822,9 @@ function drawWaterfall() {
 // ---- Marker ----
 
 function strongest() {
-  let best = 0;
-  latest.mean.forEach((value, n) => { if (value > latest.mean[best]) best = n; });
+  const [from, to] = binsOn(axisNow());
+  let best = -1;
+  for (let n = from; n < to; n++) if (best < 0 || latest.mean[n] > latest.mean[best]) best = n;
   return best;
 }
 
@@ -599,17 +832,31 @@ const frequencyOf = (line, bin) => line.center + (bin - line.bins / 2) * line.ra
 
 const lineAt = y => lines[Math.floor(y * sizes.scale / sizes.row)] || null;
 
+// For another range or other bins. If the mouse rests, there is something else below it now
+function placeMarker(axis) {
+  if (marker && marker.isMouse) pointAt(mouse, false);
+  else if (marker && axis.bin < 0.7 * marker.bin && !isComing()) {
+    // It is on the strongest one of all that was in its bin
+    const own = axisOf(latest), [from, to] = [-0.5, 0.5].map(part => Math.floor((marker.frequency + part * marker.bin - own.first) / own.bin));
+    let best = -1;
+    for (let n = Math.max(0, from); n <= Math.min(to, latest.bins - 1); n++) if (best < 0 || latest.mean[n] > latest.mean[best]) best = n;
+    if (best >= 0) Object.assign(marker, {frequency: frequencyOf(latest, best), bin: own.bin});
+  }
+}
+
 function showReadout() {
   let line = latest, bin = -1, what = "Strongest", time = "";
   if (marker) {
     if (marker.y !== null) line = lineAt(marker.y);
     if (line) bin = Math.round((marker.frequency - line.center) / line.rate * line.bins + line.bins / 2);
     what = "Marker";
-    if (marker.y !== null) time = line ? `${clock(line.time)} UTC` : "no samples";
+    if (!isSeen(axisNow())) time = "not in view";
+    else if (marker.y !== null) time = line ? `${clock(line.time)} UTC` : "no samples";
   } else bin = strongest();
-  const there = line && bin >= 0 && bin < line.bins, frequency = there ? frequencyOf(line, bin) : marker.frequency;
+  const there = line && bin >= 0 && bin < line.bins, isCoarse = line && line.rate / line.bins > 2 * axisNow().bin;
+  const digits = Math.max(4, digitsFor(axisNow().bin)), frequency = marker && (isCoarse || !there) ? marker.frequency : there ? frequencyOf(line, bin) : NaN;
   setText($("read-what"), what);
-  setText($("read-frequency"), `${(frequency / MHZ).toFixed(4)} MHz`);
+  setText($("read-frequency"), Number.isFinite(frequency) ? `${(frequency / MHZ).toFixed(digits)} MHz` : "–");
   setText($("read-mean"), there ? `${levelText(line.low + line.step * line.mean[bin])} dB` : "–");
   setText($("read-peak"), there ? `${levelText(line.low + line.step * line.peak[bin])} dB` : "–");
   setText($("read-time"), time);
@@ -619,84 +866,235 @@ function showReadout() {
 
 function pointAt(event, stays) {
   if (!latest || !sizes) return;
-  const box = $("spectrum").getBoundingClientRect(), lower = $("waterfall").getBoundingClientRect(), axis = axisOf(latest);
+  const box = $("spectrum").getBoundingClientRect(), lower = $("waterfall").getBoundingClientRect(), axis = axisNow();
   const column = Math.floor((event.clientX - box.left) * sizes.scale) - sizes.left;
   if (column < 0 || column >= sizes.width) {
     if (!stays) marker = null;
   } else {
     const y = event.clientY >= lower.top ? Math.min(event.clientY - lower.top, lower.height - 1) : null, line = y === null ? latest : lineAt(y);
-    let frequency = axis.first + (column + 0.5) / sizes.width * axis.span, best = -Infinity;
+    let frequency = axis.first + (column + 0.5) / sizes.width * axis.span, bin = axis.bin, best = -Infinity;
     // Nobody hits a carrier exactly: the strongest bin close by, more so with a finger. Then the marker stays on this frequency
     const reach = Math.round((stays ? 5 : 1) * sizes.scale);
     for (let near = -reach; line && near <= reach; near++) {
-      const bin = binAt(line, axis, Math.min(sizes.width - 1, Math.max(0, column + near)));
-      if (bin < 0 || line.mean[bin] < best || (line.mean[bin] === best && near > 0)) continue;
-      best = line.mean[bin];
-      frequency = frequencyOf(line, bin);
+      const at = binAt(line, axis, Math.min(sizes.width - 1, Math.max(0, column + near)));
+      if (at < 0 || line.mean[at] < best || (line.mean[at] === best && near > 0)) continue;
+      best = line.mean[at];
+      // In a line from before the zoom a bin is so wide that its middle can be far from the pointer
+      if (line.rate / line.bins <= 2 * axis.bin) [frequency, bin] = [frequencyOf(line, at), line.rate / line.bins];
     }
-    marker = {frequency, y};
+    marker = {frequency, bin, y, isMouse: !stays};
   }
-  draw();
+}
+
+// What a mouse or fingers do now, or null. kind: "click" as long as nothing has moved, "select", "pan" or "pinch". zoom and marker: as they were before
+let drag = null;     // {kind, selects, x and now: where it began and is now, in pixels of CSS, from and to: Hz, zoom, marker}, and more for two fingers
+let clicked = null;  // the last click, {time, x, y, before}
+let isShift = false;
+const pointers = new Map();  // that are down, {x, y} in pixels of CSS
+
+// Where the pointer is on the axis. Beside it is at its end
+function placeOf(event) {
+  const width = sizes.width / sizes.scale, x = Math.max(0, Math.min(width, event.clientX - leftOfAxis())), axis = axisNow();
+  return {x, frequency: axis.first + x / width * axis.span};
+}
+
+const leftOfAxis = () => $("spectrum").getBoundingClientRect().left + sizes.left / sizes.scale;
+
+// The cursor says what a drag would do
+function showCursor(shift = isShift) {
+  isShift = shift;
+  const pans = drag ? !drag.selects : Boolean(zoom) && !isShift;
+  $("plot").classList.toggle("pans", pans);
+  $("plot").classList.toggle("held", pans && Boolean(drag));
+}
+
+function click(event, before) {
+  const isMouse = event.pointerType === "mouse", isSecond = clicked && event.timeStamp - clicked.time < 400 &&
+    Math.hypot(event.clientX - clicked.x, event.clientY - clicked.y) < 30;
+  if (zoom && isSecond) {
+    if (!isMouse) marker = clicked.before;
+    clicked = null;
+    return look(null, null, 0);
+  }
+  clicked = {time: event.timeStamp, x: event.clientX, y: event.clientY, before};
+  if (isMouse || !before || !marker) return;
+  const axis = axisNow(), column = sizes.left + (before.frequency - axis.first) / axis.span * sizes.width;
+  const at = $("spectrum").getBoundingClientRect().left + column / sizes.scale;
+  // A tap on the marker takes it away. Not on the same frequency at another time in the waterfall, or in the other plot
+  const same = marker.y === null || before.y === null ? marker.y === before.y : Math.abs(marker.y - before.y) < 14;
+  if (same && Math.abs(event.clientX - at) < 14) marker = null;
+}
+
+// Two fingers: the frequency between them stays there, and the range gets narrower as they get further from each other
+function holdOf() {
+  const [a, b] = [...pointers.values()];
+  return {x: (a.x + b.x) / 2 - leftOfAxis(), apart: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y))};
+}
+
+// The place at x, in pixels of CSS, stays where it is, or goes to another x
+function zoomAt(axis, x, to, span, before) {
+  const width = sizes.width / sizes.scale;
+  const range = rangeAt(axis.first + x / width * axis.span + (0.5 - to / width) * span, span);
+  range.hold = {frequency: axis.first + x / width * axis.span, part: to / width};
+  look(range, before);
+}
+
+function dragTo(event) {
+  if (drag.kind === "pinch") {
+    const {x, apart} = holdOf(), most = whole.rate, least = Math.min(drag.axis.span, narrowest());
+    return zoomAt(drag.axis, drag.x, x, Math.max(least, Math.min(most, drag.axis.span * drag.apart / apart)), drag.zoom);
+  }
+  const isMouse = event.pointerType === "mouse", way = event.clientX - drag.x;
+  if (drag.kind === "click" && Math.abs(way) >= (drag.selects || !isMouse ? DRAG : 3)) {
+    drag.kind = drag.selects ? "select" : "pan";
+    marker = isMouse && drag.selects ? null : drag.marker;
+  }
+  drag.now = event.clientX;
+  // By whole pixels of the screen, so that the waterfall only has to be moved
+  if (drag.kind === "pan") return pan(drag.zoom, -Math.round(way * sizes.scale) / sizes.width * drag.zoom.span);
+  if (drag.kind === "select") drag.to = Math.abs(placeOf(event).x - placeOf({clientX: drag.x}).x) < DRAG ? null : placeOf(event).frequency;
+  return draw();
 }
 
 function setUpPlot() {
   const plot = $("plot");
-  let before = null, begin = null;
+  const cancel = () => {
+    if (!drag) return;
+    const old = drag;
+    drag = null;
+    marker = old.marker;
+    if (old.kind === "pan" || old.kind === "pinch") look(old.zoom, old.zoom, 0);
+    showCursor();
+    draw();
+  };
   plot.addEventListener("pointerdown", event => {
-    if (event.pointerType === "mouse") return;
-    // A finger covers what is below it: the marker stays when it is lifted. A tap on the marker takes it away
-    before = marker;
-    begin = event.clientX;
-    pointAt(event, true);
-  });
-  plot.addEventListener("pointermove", event => {
-    if (event.pointerType === "mouse" || begin !== null) pointAt(event, event.pointerType !== "mouse");
-  });
-  plot.addEventListener("pointerup", event => {
-    if (begin !== null && Math.abs(event.clientX - begin) < 6 && before && sizes) {
-      const axis = axisOf(latest), column = sizes.left + (before.frequency - axis.first) / axis.span * sizes.width;
-      const at = $("spectrum").getBoundingClientRect().left + column / sizes.scale;
-      // Not on the same frequency at another time in the waterfall, or in the other plot
-      const same = marker.y === null || before.y === null ? marker.y === before.y : Math.abs(marker.y - before.y) < 14;
-      if (same && Math.abs(event.clientX - at) < 14) marker = null;
+    if (event.isPrimary) pointers.clear();
+    if (event.button !== 0 || !latest || !sizes || pointers.size > 1) return;
+    pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+    plot.setPointerCapture(event.pointerId);
+    if (pointers.size > 1) {
+      // The first finger has set the marker, or moved the range already
+      if (drag) marker = drag.marker;
+      drag = {kind: "pinch", to: null, zoom, marker, axis: axisNow(), ...holdOf()};
+      return draw();
     }
-    begin = null;
-    draw();
+    drag = {kind: "click", selects: !zoom || event.shiftKey, x: event.clientX, now: event.clientX, from: placeOf(event).frequency, to: null, zoom, marker};
+    showCursor();
+    // A finger covers what is below it: the marker stays when it is lifted
+    if (event.pointerType !== "mouse") pointAt(event, true);
+    return draw();
   });
-  plot.addEventListener("pointercancel", () => {
-    // It was a movement of the page
-    if (begin !== null) marker = before;
-    begin = null;
+  const letGo = event => {
+    if (!pointers.delete(event.pointerId) || !drag) return;
+    const {kind, from, to, zoom: before, marker: old} = drag;
+    drag = null;
+    if (kind === "click") click(event, old);
+    else if (kind !== "select") ask(0);
+    else if (to !== null) look(rangeAt((from + to) / 2, Math.abs(to - from), Math.max(Math.abs(to - from), narrowest())), before, 0);
+    showCursor(event.shiftKey);
     draw();
+  };
+  plot.addEventListener("pointermove", event => {
+    const pointer = pointers.get(event.pointerId);
+    if (event.pointerType === "mouse") mouse = event;
+    // The page may not hear that the button was let go, if something else was in front of it then
+    if (pointer && event.pointerType === "mouse" && !event.buttons) letGo(event);
+    else if (pointer) {
+      Object.assign(pointer, {x: event.clientX, y: event.clientY});
+      if (drag) dragTo(event);
+    } else if (event.pointerType === "mouse") {
+      showCursor(event.shiftKey);
+      pointAt(event, false);
+      draw();
+    }
   });
+  plot.addEventListener("pointerup", letGo);
+  // A finger that moves up or down moves the page
+  plot.addEventListener("pointercancel", event => {
+    pointers.delete(event.pointerId);
+    cancel();
+  });
+  // But two fingers never do
+  plot.addEventListener("touchstart", event => { if (event.touches.length > 1 && event.cancelable) event.preventDefault(); }, {passive: false});
+
+  // Of the wheel. Several steps one after the other are one step for the way back. zoom: as the last one has left it
+  let turn = {time: -Infinity, zoom, before: null, span: 0};
+  // When the page has moved. A turn of the wheel that moves it goes on with that, also when the plots come below the mouse
+  let scrolled = -Infinity;
+  window.addEventListener("scroll", event => { scrolled = event.timeStamp; }, {passive: true});
+  plot.addEventListener("wheel", event => {
+    // With Ctrl it makes the whole page larger
+    if (!latest || !sizes || drag || event.ctrlKey) return;
+    if (event.timeStamp - scrolled < 2 * REST) {
+      scrolled = event.timeStamp;
+      return;
+    }
+    const unit = [1, 33, 400][event.deltaMode], [x, y] = [event.deltaX * unit, event.deltaY * unit], axis = axisNow();
+    const goesOn = event.timeStamp - turn.time < 2 * REST && turn.zoom === zoom, isSideways = Math.abs(x) > Math.abs(y);
+    // Where there is nothing to do for it here, the wheel moves the page
+    if (!zoom && !goesOn && (isSideways || y >= 0)) return;
+    event.preventDefault();
+    if (!goesOn) turn.before = zoom;
+    if (isSideways) {
+      if (zoom) pan(zoom, x * sizes.scale / sizes.width * zoom.span);
+    } else {
+      // Small steps have to add up before the first of them can be seen, because nearly all of the channel is all of it
+      const now = goesOn && !zoom ? turn.span : axis.span, at = event.clientX - leftOfAxis();
+      turn.span = Math.max(Math.min(axis.span, narrowest()), Math.min(whole.rate, now * 2 ** (y / 200)));
+      zoomAt(axis, at, at, turn.span, turn.before);
+    }
+    Object.assign(turn, {time: event.timeStamp, zoom});
+  }, {passive: false});
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Shift") showCursor(true);
+    if (event.key !== "Escape" || !drag) return;
+    event.stopPropagation();
+    cancel();
+  }, true);
+  document.addEventListener("keyup", event => { if (event.key === "Shift") showCursor(false); });
   plot.addEventListener("pointerleave", event => {
-    if (event.pointerType !== "mouse") return;
+    if (event.pointerType !== "mouse" || drag) return;
     marker = null;
     draw();
   });
   plot.addEventListener("keydown", event => {
     if (!latest || event.ctrlKey || event.altKey || event.metaKey) return;
-    const last = latest.bins - 1;
+    const factor = {"+": 0.5, "=": 0.5, "-": 2, "_": 2}[event.key], way = {",": -0.1, "<": -0.1, ".": 0.1, ">": 0.1}[event.key];
+    if (factor || way || event.key === "0") {
+      event.preventDefault();
+      if (way && zoom) pan(zoom, way * zoom.span);
+      if (way || event.repeat) return;
+      if (factor) zoomBy(factor);
+      else look(null);
+      return;
+    }
+    const [least, end] = binsOn(axisNow()), last = end - 1;
     let bin = marker ? Math.round((marker.frequency - latest.center) / latest.rate * latest.bins + latest.bins / 2) : strongest();
     const jump = event.shiftKey ? Math.round(latest.bins / 32) : 1;
     if (event.key === "ArrowLeft") bin -= marker ? jump : 0;
     else if (event.key === "ArrowRight") bin += marker ? jump : 0;
-    else if (event.key === "Home") bin = 0;
+    else if (event.key === "Home") bin = least;
     else if (event.key === "End") bin = last;
     else if (event.key.toLowerCase() === "p") bin = strongest();
     else if (event.key === "Escape") bin = -1;
     else return;
     event.preventDefault();
-    marker = event.key === "Escape" ? null : {frequency: frequencyOf(latest, Math.min(last, Math.max(0, bin))), y: null};
+    marker = event.key === "Escape" ? null :
+      {frequency: frequencyOf(latest, Math.min(last, Math.max(least, bin))), bin: latest.rate / latest.bins, y: null, isMouse: false};
     showReadout();
-    const low = frequencyOf(latest, 0), high = frequencyOf(latest, last);
-    plot.setAttribute("aria-valuemin", (low / MHZ).toFixed(4));
-    plot.setAttribute("aria-valuemax", (high / MHZ).toFixed(4));
-    plot.setAttribute("aria-valuenow", ((marker ? marker.frequency : low) / MHZ).toFixed(4));
+    const low = frequencyOf(latest, least), high = frequencyOf(latest, last), digits = Math.max(4, digitsFor(latest.rate / latest.bins));
+    plot.setAttribute("aria-valuemin", (low / MHZ).toFixed(digits));
+    plot.setAttribute("aria-valuemax", (high / MHZ).toFixed(digits));
+    plot.setAttribute("aria-valuenow", ((marker ? marker.frequency : low) / MHZ).toFixed(digits));
     const [frequency, mean, peak] = ["read-frequency", "read-mean", "read-peak"].map(id => $(id).textContent);
     plot.setAttribute("aria-valuetext", marker ? `${frequency}, mean ${mean}, peak ${peak}` : "no marker");
     draw();
   });
+  $("zoom-out").addEventListener("click", zoomOut);
+  $("zoom-full").addEventListener("click", () => look(null, null, 0));
+  finger.addEventListener("change", showZoom);
+  for (const name of ["focus", "blur"]) plot.addEventListener(name, showZoom);
   new ResizeObserver(resize).observe(plot);
   // The size in CSS stays the same when the window goes to another screen, or somebody zooms
   window.addEventListener("resize", resize);
@@ -1066,5 +1464,6 @@ loadChoice();
 readColors();
 setUpOptions();
 setUpPlot();
+showZoom();
 setUpSettings();
 connect();

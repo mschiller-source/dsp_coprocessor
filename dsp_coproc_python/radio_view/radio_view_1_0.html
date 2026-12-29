@@ -57,7 +57,21 @@
       </p>
     </div>
 
-    <div id="plot" tabindex="0" role="slider" aria-label="Frequency of the marker. Arrow keys move it, P puts it on the strongest frequency, Escape removes it"
+    <div id="zoom">
+      <p id="zoom-text" role="status"></p>
+      <div>
+        <span id="zoom-buttons" hidden>
+          <button type="button" id="zoom-out" title="One step back">Zoom out</button>
+          <button type="button" id="zoom-full" title="The whole channel. A double click in the plots does the same">Full</button>
+        </span>
+        <p id="zoom-help"></p>
+        <p id="zoom-notes" role="status"></p>
+      </div>
+    </div>
+
+    <div id="plot" tabindex="0" role="slider"
+         aria-label="Frequency of the marker. Arrow keys move it, P puts it on the strongest one, Escape removes it. Plus and minus zoom around it, comma and
+                     point move the range, 0 shows all"
          aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="no marker">
       <div id="spectrum-box"><canvas id="spectrum"></canvas></div>
       <div id="waterfall-box"><canvas id="waterfall"></canvas></div>

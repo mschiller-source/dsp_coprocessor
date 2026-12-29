@@ -6,7 +6,8 @@
 
 Then http://127.0.0.1:8080/ has the page. It ends with Ctrl+C, and leaves nothing behind. FakeRadio takes the place of usrp_source: the same rings, the same
 lines at the control socket, the same kind of file as --gps. The signals of navigation satellites are drawn far above the noise. Real ones are below it, and
-nobody sees them in a spectrum.
+nobody sees them in a spectrum. PAIR is what the zoom is for: in the spectrum of a whole channel it is one carrier, with any number of bins. In a zoom to some
+100 kHz around it there are two.
 """
 import argparse
 import datetime
@@ -32,7 +33,8 @@ WIDE = 61.44e6                             # samples a second
 DECIMATIONS = (4, 12, 6)                   # of the bands
 USUAL_CENTER, USUAL_BANDS = 1582.5e6, (1575.42e6, 1561.098e6, 1601.71875e6)
 BLOCK = 0.01                               # seconds of samples that are made in one go. All carriers go through it a whole number of times
-STEPS, BURSTS = 8, 6                       # blocks: without bursts, one after the other, and those with one
+STEPS = 8                                  # places of the carrier that moves
+PAIR = (0.31, 400.0, 30.0)                 # two carriers: where, as a part of the rate from the center, how many Hz from each other, and dB as in carriers()
 GAINS, CENTERS = (0, 76), (70e6, 6000e6)
 KEYS = ("mode", "center", "band0", "band1", "band2", "gain")
 
@@ -70,28 +72,57 @@ def shape_of(center: float, decimation: int) -> np.ndarray:
     return np.sqrt(air(center + offset)) * np.maximum(np.cos(edge * np.pi / 2), 1e-3) * {1: 1, 4: 2, 6: 2, 12: 4}[decimation]
 
 
-def block(center: float, decimation: int, gain: float, bits: int, step: int, burst: bool, maker: np.random.Generator) -> np.ndarray:
-    """int16, I and Q in turns. step: from 0 to STEPS - 1, for a carrier that moves and one that comes and goes"""
-    rate = WIDE / decimation
-    shape = shape_of(center, decimation)
-    count = len(shape)
-    # -33 dB of full scale in the wide stream, if I and Q alone are counted, with a gain of 50 dB
-    density = 2 * 10 ** ((gain - 50 - 33) / 10) / WIDE                                 # a Hz
-    spectrum = (maker.standard_normal(count) + 1j * maker.standard_normal(count)) * np.sqrt(density / 2 / BLOCK) * shape
-    lines = carriers(center - rate / 2, center + rate / 2) + [(center + (0.13 + 0.01 * step) * rate, 24.0), (center - 0.21 * rate, 20.0)][:2 if step & 2 else 1]
-    for frequency, level in lines:
-        place = round((frequency - center) * BLOCK) % count
-        spectrum[place] += shape[place] * np.sqrt(density * 1e3 * 10 ** (level / 10)) * np.exp(2j * np.pi * (frequency * 1e-3 % 1))
-    samples = np.fft.ifft(spectrum) * count
-    if burst:  # 0.6 ms of something that is 1 MHz wide
+class Signal:
+    """The samples of one channel, int16, I and Q in turns, that go on for ever without a line in the spectrum that comes from a repetition"""
+
+    def __init__(self, center: float, decimation: int, gain: float, bits: int, maker: np.random.Generator):
+        rate, shape = WIDE / decimation, shape_of(center, decimation)
+        self.count, self.maker, self.least = len(shape), maker, 1 << 16 - bits
+        # -33 dB of full scale in the wide stream, if I and Q alone are counted, with a gain of 50 dB
+        density = 2 * 10 ** ((gain - 50 - 33) / 10) / WIDE                                 # a Hz
+
+        def lines(those: list) -> np.ndarray:
+            spectrum = np.zeros(self.count, complex)
+            for frequency, level in those:
+                place = round((frequency - center) * BLOCK) % self.count
+                spectrum[place] += shape[place] * np.sqrt(density * 1e3 * 10 ** (level / 10)) * np.exp(2j * np.pi * (frequency * 1e-3 % 1))
+            return np.fft.ifft(spectrum) * self.count
+        place, distance, level = PAIR
+        fixed = lines(carriers(center - rate / 2, center + rate / 2) + [(center + place * rate + side * distance / 2, level) for side in (-1, 1)])
+        # One carrier moves, and one comes and goes. All of them fit into a block a whole number of times, so blocks can follow each other
+        steps = [fixed + lines([(center + (0.13 + 0.01 * step) * rate, 24.0), (center - 0.21 * rate, 20.0)][:2 if step & 2 else 1]) for step in range(STEPS)]
+        # 0.6 ms of something that is 1 MHz wide
         length = round(0.6e-3 * rate)
-        start = maker.integers(0, count - length)
-        turns = np.cumsum(np.repeat(maker.choice([-0.25e6, 0.25e6], length), max(1, round(rate / 1e6)))[:length]) / rate
-        turns += np.arange(length) * maker.uniform(-0.4, 0.4)
-        samples[start:start + length] += np.sqrt(density * 1e6 * 10 ** 2.5) * np.exp(2j * np.pi * turns) * np.sin(np.pi * np.arange(length) / length) ** 0.25
-    least = 1 << 16 - bits
-    values = np.stack([samples.real, samples.imag], axis=1).reshape(-1) * 32768 / least
-    return (np.clip(np.rint(values), -(1 << bits - 1), (1 << bits - 1) - 1) * least).astype(np.int16)
+        turns = np.cumsum(np.repeat(maker.choice([-0.25e6, 0.25e6], length), max(1, round(rate / 1e6)))[:length]) / rate + np.arange(length) * 0.2
+        burst = np.sqrt(density * 1e6 * 10 ** 2.5) * np.exp(2j * np.pi * turns) * np.sin(np.pi * np.arange(length) / length) ** 0.25
+        # The noise is equally strong in every block, and begins at another place in each. It is there twice, so that all of a block is in one piece
+        noise = np.fft.ifft(np.exp(2j * np.pi * maker.random(self.count)) * np.sqrt(density / BLOCK) * shape) * self.count
+        limit = 32767 - self.least // 2
+        self.steps, self.burst = [self._words(step, limit) for step in steps], self._words(burst, limit)
+        # What is too strong is cut off here, so that no sum goes beyond 16 bits
+        most = max(int(np.abs(step).max()) for step in self.steps) + int(np.abs(self.burst).max())
+        self.noise = np.tile(self._words(noise, max(0, limit - most)), 2)
+        self.chosen, self.start, self.begin = self.steps[0], 0, None
+
+    @staticmethod
+    def _words(samples: np.ndarray, limit: int) -> np.ndarray:
+        return np.clip(np.rint(np.stack([samples.real, samples.imag], axis=1).reshape(-1) * 32768), -limit, limit).astype(np.int16)
+
+    def next_block(self, step: int, burst: bool) -> None:
+        self.chosen, self.start = self.steps[step], int(self.maker.integers(self.count))
+        self.begin = int(self.maker.integers(self.count - len(self.burst) // 2)) if burst else None
+
+    def part(self, first: int, count: int) -> np.ndarray:
+        """Of this block"""
+        samples = self.noise[2 * (self.start + first):2 * (self.start + first + count)] + self.chosen[2 * first:2 * (first + count)]
+        if self.begin is not None:
+            begin, end = max(first, self.begin), min(first + count, self.begin + len(self.burst) // 2)
+            if begin < end:
+                samples[2 * (begin - first):2 * (end - first)] += self.burst[2 * (begin - self.begin):2 * (end - self.begin)]
+        # Rounded to the bits of the radio, which has to come last: a weak carrier is only there because of the noise
+        samples += self.least // 2
+        samples &= -self.least
+        return samples
 
 
 class Sky:
@@ -161,7 +192,7 @@ class FakeRadio:
         self.maker = np.random.default_rng(seed)
         self.settings = {"mode": mode, "center": USUAL_CENTER, "gain": 50.0, **{f"band{n}": band for n, band in enumerate(USUAL_BANDS)}}
         self.number, self.busy, self.refuse = 0, False, None    # refuse: the next change ends with this text
-        self.rings, self.blocks = [], []
+        self.rings, self.signals = [], []
         self.ends, self.changes = threading.Event(), threading.Lock()
         self.writing = threading.Lock()
         self._begin()
@@ -201,25 +232,25 @@ class FakeRadio:
             return [(self.wide_file, self.settings["center"], 1)]
         return [(f"{self.rings_file}-{n}", self.settings[f"band{n}"], decimation) for n, decimation in enumerate(DECIMATIONS)]
 
-    def _make_blocks(self) -> list:
-        return [[block(center, decimation, self.settings["gain"], self.bits, step % STEPS, step >= STEPS, self.maker) for step in range(STEPS + BURSTS)]
+    def _make_signals(self) -> list:
+        return [Signal(center, decimation, self.settings["gain"], self.bits, np.random.default_rng(self.maker.integers(1 << 32)))
                 for _, center, decimation in self._channels()]
 
     def _begin(self) -> None:
-        blocks, channels, offset, rings = self._make_blocks(), self._channels(), 0, []
+        signals, channels, offset, rings = self._make_signals(), self._channels(), 0, []
         for file, center, decimation in channels:
             part = int(self.size / decimation / sum(1 / decimation for _, _, decimation in channels)) // 256 * 256
             repeat = 65536 if decimation == 1 else math.ceil(WIDE / decimation * 0.020 / 64) * 64
             rings.append(SampleRing.create(str(file), str(self.memory), WIDE / decimation, center, repeat, self.bits, size=part, offset=offset))
             offset += part
         with self.writing:
-            self.rings, self.blocks = rings, blocks
+            self.rings, self.signals = rings, signals
             self.number += 1
             self.start, self.written, self.next_loss = time.monotonic(), 0, self.lose
 
     def _write(self) -> None:
         """In real time, a quarter of a block at once"""
-        parts, chosen, order = 4, 0, random.Random()
+        parts, order = 4, random.Random()
         while not self.ends.wait(BLOCK / parts / 2):
             with self.writing:
                 if not self.rings:
@@ -230,15 +261,16 @@ class FakeRadio:
                 while self.written * BLOCK / parts < passed and self.rings:
                     part = self.written % parts
                     if not part:
-                        place = int(passed / 1.5) % (2 * STEPS - 2)
-                        chosen = order.randrange(STEPS, STEPS + BURSTS) if order.random() < 0.05 else min(place, 2 * STEPS - 2 - place)
+                        place, burst = int(passed / 1.5) % (2 * STEPS - 2), order.random() < 0.05
+                        for each in self.signals:
+                            each.next_block(min(place, 2 * STEPS - 2 - place), burst)
                     lost = bool(self.lose) and passed > self.next_loss
-                    for ring, blocks in zip(self.rings, self.blocks):
-                        size = len(blocks[chosen]) // parts
+                    for ring, each in zip(self.rings, self.signals):
+                        size = each.count // parts
                         if lost:
-                            ring.lost(size // 2)
+                            ring.lost(size)
                         else:
-                            ring.write(blocks[chosen][part * size:(part + 1) * size])
+                            ring.write(each.part(part * size, size))
                     if lost:
                         self.next_loss += self.lose
                     self.written += 1
@@ -318,7 +350,7 @@ class FakeRadio:
                 if again:
                     self._begin()
                 else:
-                    self.blocks = self._make_blocks()
+                    self.signals = self._make_signals()
                 if refused:
                     raise Refused(refused)
             finally:
