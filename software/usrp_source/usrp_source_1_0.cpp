@@ -103,6 +103,86 @@ std::string text(const char *format, Values... values) {
     return result;
 }
 
+/* The other threads would have the priority of the samples */
+void take_ordinary_priority() {
+    const sched_param ordinary = {};
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &ordinary);
+}
+
+/* What the program says while it works, line by line on stdout. A thread of its own writes it, because a terminal can stand still, for example when ssh has
+ * lost the network, and then the samples would wait for it, too. If too many lines wait, the oldest ones are left out */
+class spoken_lines {
+public:
+    spoken_lines() {
+        std::thread([own = own] { work(*own); }).detach(); /* Nothing can end it while it waits for the terminal */
+    }
+
+    void add(const std::string &line) {
+        const std::lock_guard<std::mutex> lock(own->mutex);
+        if (own->lines.size() == most) {
+            own->lines.pop_front();
+            own->left_out++;
+        }
+        own->lines.push_back(line + "\n");
+        own->wake.notify_all();
+    }
+
+    /* Before the program ends: until all is said, but no longer than a second for one line */
+    void finish() {
+        std::unique_lock<std::mutex> lock(own->mutex);
+        for (uint64_t before = own->said; !own->lines.empty() || own->writes; before = own->said)
+            if (!own->wake.wait_for(lock, std::chrono::seconds(1), [&] { return own->said != before; }))
+                return;
+    }
+
+private:
+    static constexpr size_t most = 100;
+    struct shared {
+        std::mutex mutex;   /* for all below */
+        std::condition_variable wake;
+        std::deque<std::string> lines;
+        uint64_t left_out = 0, said = 0;
+        bool writes = false;
+    };
+    const std::shared_ptr<shared> own = std::make_shared<shared>();
+
+    static void work(shared &own) {
+        take_ordinary_priority();
+        for (std::unique_lock<std::mutex> lock(own.mutex);;) {
+            own.wake.wait(lock, [&] { return !own.lines.empty(); });
+            std::string line = own.lines.front();
+            own.lines.pop_front();
+            if (own.left_out)
+                line = text("%" PRIu64 " lines are left out here, because nobody has taken them\n", own.left_out) + line;
+            own.left_out = 0;
+            own.writes = true;
+            lock.unlock();
+            for (size_t done = 0; done < line.size();) {
+                const ssize_t count = write(STDOUT_FILENO, line.data() + done, line.size() - done);
+                if (count < 0 && errno == EINTR)
+                    continue;
+                if (count <= 0)
+                    break;
+                done += static_cast<size_t>(count);
+            }
+            lock.lock();
+            own.writes = false;
+            own.said++;
+            own.wake.notify_all();
+        }
+    }
+};
+
+spoken_lines &spoken() {
+    static spoken_lines lines;
+    return lines;
+}
+
+template <typename... Values>
+void say(const char *format, Values... values) {
+    spoken().add(text(format, values...));
+}
+
 /* All of the text has to be a number. NAN if it is not */
 double number_in(const std::string &all) {
     char *end;
@@ -377,9 +457,8 @@ public:
         most = streamer->get_max_num_samps();
         if (wanted.channelizer && most != channelizer::samples)
             throw failure(text("UHD makes packets of %zu samples, and a block has %u", most, channelizer::samples));
-        std::printf("%.6f MSPS around %.6f MHz%s, %s over USB, gain %.1f dB, %zu samples in a packet\n", rate / 1e6, center / 1e6,
+        say("%.6f MSPS around %.6f MHz%s, %s over USB, gain %.1f dB, %zu samples in a packet", rate / 1e6, center / 1e6,
                     wanted.channelizer ? ", three bands of it" : "", wanted.format.c_str(), gain, most);
-        std::fflush(stdout);
     }
 
     void start() {
@@ -420,8 +499,7 @@ public:
     double set_gain(double wanted) {
         doing("set the gain", [&] { usrp->set_rx_gain(wanted, 0); });
         const double result = doing("read the gain", [&] { return usrp->get_rx_gain(0); });
-        std::printf("gain %.1f dB\n", result);
-        std::fflush(stdout);
+        say("gain %.1f dB", result);
         return result;
     }
 
@@ -612,16 +690,10 @@ private:
         write(ON, 1);
         if (wanted.correct) {
             wait_for_correction(before & 0xFFFFFFFF, wanted.ppm);
-            std::printf("correction of the clock: on, %+.4f ppm%s\n", wanted.ppm, wanted.correct_with_gps ? " until the GPS receiver knows more" : "");
+            say("correction of the clock: on, %+.4f ppm%s", wanted.ppm, wanted.correct_with_gps ? " until the GPS receiver knows more" : "");
         }
     }
 };
-
-/* The threads that read registers would have the priority of the samples */
-void take_ordinary_priority() {
-    const sched_param ordinary = {};
-    pthread_setschedparam(pthread_self(), SCHED_OTHER, &ordinary);
-}
 
 /* As in the sentences of NMEA 0183: all characters between $ and * */
 unsigned checksum(const std::string &characters) {
@@ -1095,7 +1167,7 @@ public:
     double ppm() const {
         std::FILE *file = std::fopen(path.c_str(), "r");
         if (!file && errno == ENOENT) {
-            std::printf("correction of the clock: there is no value in %s yet\n", path.c_str());
+            say("correction of the clock: there is no value in %s yet", path.c_str());
             return NAN;
         }
         std::string reason = file ? "it is damaged" : std::strerror(errno);
@@ -1106,7 +1178,7 @@ public:
             const std::vector<std::string> fields = is_right(first) ? fields_of(first) : std::vector<std::string>();
             const double result = fields.size() == 4 && fields[0] == "$ppm" ? number_in(fields[1]) : NAN;
             if (std::fabs(result) <= correction::most_remembered) {
-                std::printf("correction of the clock: %+.4f ppm from %s, a mean of %s s until %s\n", result, path.c_str(), fields[2].c_str(),
+                say("correction of the clock: %+.4f ppm from %s, a mean of %s s until %s", result, path.c_str(), fields[2].c_str(),
                             fields[3].c_str());
                 return result;
             }
@@ -1798,11 +1870,9 @@ void report(const reception &now, radio &usrp, bool has_bands) {
     uint64_t missing;
     const sample_ring *ring = now.samples->one();
     const uint64_t gaps = sample_ring_gaps(ring, &missing), written = sample_ring_written(ring);
-    std::printf("%.1f s: %" PRIu64 " gaps with %" PRIu64 " samples, %.2g of all; %" PRIu64 " overflows, %" PRIu64 " bad packets; %s%s%s\n", now.seconds(), gaps,
-                missing, written ? static_cast<double>(missing) / static_cast<double>(written) : 0, now.state.overflows, now.state.bad,
-                now.samples->levels(saturated).c_str(), now.gps ? ("; " + now.gps->state()).c_str() : "",
-                now.correction ? ("; " + now.correction->state()).c_str() : "");
-    std::fflush(stdout);
+    say("%.1f s: %" PRIu64 " gaps with %" PRIu64 " samples, %.2g of all; %" PRIu64 " overflows, %" PRIu64 " bad packets; %s%s%s", now.seconds(), gaps,
+        missing, written ? static_cast<double>(missing) / static_cast<double>(written) : 0, now.state.overflows, now.state.bad,
+        now.samples->levels(saturated).c_str(), now.gps ? ("; " + now.gps->state()).c_str() : "", now.correction ? ("; " + now.correction->state()).c_str() : "");
 }
 
 /* --correct: gps, gps:PPM or PPM, which is negative for an oscillator that is too slow */
@@ -1956,8 +2026,7 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
         running.clock->ppm = now.ppm = wish.ppm;
         running.average.begins_with(now.ppm);
         running.clock->fast = running.average.is_fast();
-        std::printf("correction of the clock: %+.4f ppm, when the bands are switched on\n", now.ppm);
-        std::fflush(stdout);
+        say("correction of the clock: %+.4f ppm, when the bands are switched on", now.ppm);
         return "";
     }
     const clock_average measured = running.average;
@@ -1994,9 +2063,8 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
         running.average.register_begins_anew();
         begin(before);
     }
-    std::printf("new settings%s, rings number %" PRIu64 ": the bands are at %.6f, %.6f and %.6f MHz%s\n", problem.empty() ? "" : " refused", running.number,
+    say("new settings%s, rings number %" PRIu64 ": the bands are at %.6f, %.6f and %.6f MHz%s", problem.empty() ? "" : " refused", running.number,
                 now.band(0) / 1e6, now.band(1) / 1e6, now.band(2) / 1e6, now.channelizer ? "" : ", when they are switched on");
-    std::fflush(stdout);
     return problem;
 }
 
@@ -2051,6 +2119,7 @@ void run(settings wanted, const sample_memory &memory) {
             }
         }
         report(running, usrp, wanted.channelizer);
+        spoken().finish();
     } catch (...) {
         running.samples->end(SAMPLE_RING_FAILED);
         if (running.correction)
@@ -2074,11 +2143,13 @@ int main(int argc, char **argv) {
     action.sa_handler = on_signal;
     sigaction(SIGINT, &action, nullptr);
     sigaction(SIGTERM, &action, nullptr);
+    int result = 0;
     try {
         run(wanted, memory);
     } catch (const std::exception &problem) {
         std::fprintf(stderr, "usrp_source: %s\n", problem.what());
-        return 1;
+        result = 1;
     }
-    return 0;
+    spoken().finish();
+    return result;
 }

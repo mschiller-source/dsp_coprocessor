@@ -84,7 +84,8 @@ build/software/usrp_source --channelizer --memory /dev/dsp-coproc-bands --device
 The image needs the [channelizer](../../ip/channelizer/docs/channelizer_1_0.md) with its registers. The program finds out if it has them, sets the frequencies of the
 bands from where the radio really is, and switches it on before the stream begins. The image starts with it switched off, so everything else works as with an ordinary B210.
 
-Every 10 seconds the program says the level of each band, and if samples were too large for its filter.
+Every 10 seconds the program says the level of each band, and if samples were too large for its filter. If the terminal stands still, for example because ssh has lost
+the network, the samples go on. Then the oldest lines are left out, and one says how many.
 
 ## Other settings while samples come
 

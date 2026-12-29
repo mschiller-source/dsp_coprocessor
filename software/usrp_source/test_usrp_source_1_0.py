@@ -294,6 +294,37 @@ class Source(unittest.TestCase):
         self.assertEqual((there[0], there[-1]), (before[0], before[-1]))
         self.assertLess(set(there), set(before))
 
+    def test_nobody_reads_the_lines(self):
+        """As when a terminal stands still: the samples go on, the program can be stopped, and of the lines the last ones are there"""
+        program = self.start("--report", "0.0005")
+        while not Path(self.file).exists():
+            self.assertIsNone(program.poll())
+        time.sleep(0.5)
+        with SampleRing.open(self.file, self.memory) as ring:
+            before, end = ring.written, time.monotonic() + 20  # The lines of 0.5 s, when the pipe is full, are for 250,000 samples
+            while ring.written < before + 5e6:
+                self.assertIsNone(program.poll())
+                self.assertLess(time.monotonic(), end, "the samples wait for somebody who reads the lines")
+                time.sleep(0.01)
+        program.send_signal(signal.SIGTERM)
+        self.assertEqual(program.wait(10), 0)
+        output, problems = program.communicate(timeout=20)
+        self.assertEqual(problems, "")
+        self.assertGreater(len(output), 60_000)
+        self.check([])
+
+    def test_lines_that_are_left_out(self):
+        """If somebody reads again, a line says how many are missing"""
+        program = self.start("--report", "0.0005")
+        time.sleep(2)
+        while not (found := re.match(r"(\d+) lines are left out here, because nobody has taken them\n", program.stdout.readline())):
+            self.assertIsNone(program.poll())
+        self.assertGreater(int(found[1]), 100)
+        program.send_signal(signal.SIGTERM)
+        output, problems = program.communicate(timeout=20)
+        self.assertEqual((program.returncode, problems), (0, ""))
+        self.assertRegex(output.split("stand-in for UHD: stopped")[0].splitlines()[-1], r"^\d.* s: 0 gaps ")
+
     def test_stopped(self):
         program = self.start()
         while not program.stdout.readline().startswith("stand-in for UHD: streams"):
@@ -314,7 +345,7 @@ class Bands(Source):
 
     # Those of the wide stream are not for this one
     test_all_samples = test_gps = test_other_formats = test_frames = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
-    test_the_radio_fails = test_refused_settings = test_options = test_stopped = None
+    test_the_radio_fails = test_refused_settings = test_options = test_stopped = test_nobody_reads_the_lines = test_lines_that_are_left_out = None
     test_gps_without_a_position = test_gps_fails = None
 
     def start(self, *options, **environment) -> subprocess.Popen:
