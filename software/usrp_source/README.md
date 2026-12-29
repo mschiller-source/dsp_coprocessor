@@ -121,6 +121,16 @@ connection. A line has at most 1000 bytes with its end, `\n`.
 
 The socket is removed at the end. If a program was killed, the next one replaces it.
 
+## On a Raspberry Pi 4
+
+```
+taskset -c 1-3 build/software/usrp_source --channelizer --memory /dev/shm/bands --bytes 536870912 --device type=b200,fpga=b210_k7.bin
+```
+
+**Keep it off the first core.** All interrupts of USB and of the network come to that one, and the thread that takes the samples from USB must not wait for them. While a
+file server got the samples too, the radio lost some in 4 places in 5 minutes without `taskset`, and none with it. Another thread with a real-time priority did not help. The
+KR260 has four cores too, so try the same there.
+
 ## The GPS receiver on the board of the radio
 
 Some radios have one, here a u-blox MAX-M10S. It cannot correct the oscillator of the radio, but the FPGA can measure how wrong it is. The program writes

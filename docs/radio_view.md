@@ -172,8 +172,7 @@ The tab `Recordings` has all recordings in all places, the newest first, also th
 The page says which of the two it is. Without a recording there is no limit. At most 3 downloads are on their way at a time, and the next one is refused. Those
 from a place that does not answer do not count. One that was interrupted can go on where it was.
 
-**If downloads cost samples** on the computer with the radio, `--download-rate 0` is the answer. [Nobody has tried that yet](#what-has-been-tried) on a Raspberry
-Pi.
+**If downloads cost samples** on the computer with the radio, `--download-rate 0` is the answer. [On a Raspberry Pi 4](#what-has-been-tried) they did not.
 
 ### What a file is
 
@@ -552,7 +551,14 @@ With a real radio on a Raspberry Pi 4, for a few minutes each:
 | Another center, band or mode | The new samples are there after 0.12 to 0.21 s, and the page has them at once. Another gain takes 0.02 s |
 | The line at 880 MHz that the clock of the radio itself makes (22 x 40 MHz), in band 0 at two places, in band 1 and in the wide stream | Always shown at 880 MHz, to half a bin |
 | The three bands | No sample lost, with a page open and with other settings all the time |
-| The wide stream | 3 gaps of 33 to 89 ms in 3 minutes, with a page open. None in 25 s without one, which is too short to know if that makes a difference |
+| The wide stream | 3 gaps of 33 to 89 ms in 3 minutes with a page open, and 1 gap of 30 ms in 90 s with three pages. None in 60 s without one, which is too short to know if that makes a difference |
 | The satellites | All that the GPS receiver on the board hears, of GPS, Galileo, BeiDou and GLONASS |
+| Zoom: three pages, with the whole of band 0, 100 kHz of it, and 5 kHz of band 2, each with 5 updates a second | 14 % of one core, and no sample lost. The first spectrum of each after 0.2 to 0.3 s. The page with 5 kHz gets about one update a second |
+| The same with the wide stream | 5, 2.8 and 0.4 updates a second, up to 3.6 s apart |
+| The three bands onto a file server for 8 minutes, with these pages open and two downloads from the same place | Nothing lost, and at most 0.04 s behind. The page with 5 kHz had one update in 2 s, and once none for 5.7 s |
+| The three bands onto a file server for 4 minutes with three downloads, and for 90 s with three that were on their way with full speed before | Nothing lost, and at most 0.07 s behind. One download at a time, with 6 to 9 MB/s |
+| Band 0 onto the SD card for 150 s with one download from it, and for 90 s with three | Nothing lost, and at most 0.16 s behind. The downloads had 1.5 to 2.3 MB/s together, which is what the card has left |
 
-TODO results
+The filters of a zoom need 5 to 19 ns a sample there. So a spectrum of the full radio with 6 Hz a bin takes 54 ms of one core.
+
+Not tried: the memory of the KR260 (which is a device and not a file), and many days without a break.

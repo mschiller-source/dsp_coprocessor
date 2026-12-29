@@ -302,8 +302,20 @@ Both programs write one every 10 s, or as `--report` says:
 samples later, on a PC. It needs nothing but a C compiler, and also takes the ring of the wide stream, or that of `play_samples`. The
 [page of the radio](radio_view.md#recordings) can start it too, and sends the files to a browser.
 
-**Nobody has tried this yet with a real radio or on a Raspberry Pi, and with a file server only for 8 s.** On a PC, with three rings that a program filled in real time, it took 7 %
-of one core for a minute, and Linux kept no more than 160 MB of the files in memory.
+**It was tried on a Raspberry Pi 4** with 2 GB, a real radio, and a file server over a network of 1 Gbit/s, for up to 70 minutes:
+
+| | Lost |
+| --- | --- |
+| The three bands to the file server, 70 minutes in 7 recordings | Nothing |
+| The same, twice 20 minutes, when the disks of the file server stood still for some seconds, and without the first buffer below | 3.4 s and 13.2 s by the recorder, nothing by the radio |
+| Band 0 to an SD card that takes 33.9 MB/s, 150 s | Nothing |
+| The three bands, and a write that takes 8 s | 4.7 s with `--buffer 0`, nothing with 384 MB |
+| The same with 12 s | 2.5 s with 384 MB: together with rings of 512 MB, that is enough for 10.6 s |
+
+- **`usrp_source` must not run on the first core there:** `taskset -c 1-3 usrp_source ...`. All interrupts of USB and of the network come to that core. When a
+  file server got the files at the same time, the radio lost 0.26 s in 5 minutes without this, in 4 gaps, and nothing with it.
+- **On a PC,** with three rings that a program filled in real time, it took 7 % of one core for a minute, and Linux kept no more than 160 MB of the files in
+  memory.
 
 ```
 make -C software/usrp_source
