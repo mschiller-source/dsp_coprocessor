@@ -57,6 +57,38 @@ class ChannelizerTest(unittest.TestCase):
             compared += 1
         self.assertGreaterEqual(compared, 2)
 
+    def test_changes(self):
+        """The phase goes on where it was, with the new step. Against whole numbers of Python"""
+        channelizer, rng = gnss_channelizer(64), np.random.default_rng(2)
+        count = 4 * channelizer.period
+        random_steps = lambda: [int(step) for step in rng.integers(0, 1 << 48, 3)]  # noqa: E731
+        changes = [(1700, random_steps()), (0, random_steps()), (1701, random_steps()), (count - 1, random_steps())]
+        for channel, phases in enumerate(channelizer.phases(count, changes)):
+            phase, step, new = 0, channelizer.steps[channel], dict(changes)
+            for number in range(count):
+                step = new[number][channel] if number in new else step
+                self.assertEqual(phases[number], phase)
+                phase = (phase + step) % (1 << 48)
+        i, q = np.rint(rng.normal(0, 2000, (2, count)))
+        self.assertTrue(np.array_equal(channelizer.model(i, q), channelizer.model(i, q, [(1700, channelizer.steps)])))
+        others = random_steps()
+        changed = channelizer.model(i, q, [(0, others)])
+        self.assertFalse(np.array_equal(channelizer.model(i, q), changed))
+        channelizer.steps = others
+        self.assertTrue(np.array_equal(channelizer.model(i, q), changed))
+
+    def test_time_to_read(self):
+        """The buffers are read in time: with a sample in every clock, and with 200 MHz and every clock that the radio can have. Samples that waited in a
+        FIFO of 64 can come at once, which takes time from a block. A radio with a slow clock takes only one sample in each of its clocks"""
+        channelizer = gnss_channelizer()
+        self.assertEqual(channelizer.spare_clocks(channelizer.total_decimation, 1), 1)
+        self.assertLess(channelizer.spare_clocks(channelizer.total_decimation + 1, 1), 0)
+        for rate in np.arange(5, 61.45, 0.01):
+            clocks = 200 / rate
+            self.assertGreater(channelizer.spare_clocks(max(6, clocks), clocks), 5 * 64 * clocks)
+        self.assertEqual(channelizer.spare_clocks(6, 200 / 61.44), 1965)
+        self.assertLess(channelizer.spare_clocks(7, 200 / 61.44), 0)
+
     def test_what_fits(self):
         self.assertEqual(Channelizer(61.44e6, [Channel(1e6, 4), Channel(2e6, 12)]).total_decimation, 3)
         for channels, block in (([Channel(1e6, 4), Channel(2e6, 10), Channel(3e6, 5)], 640),   # as with 56 MSPS

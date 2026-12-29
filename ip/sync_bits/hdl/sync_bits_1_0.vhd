@@ -81,6 +81,7 @@ begin
     variable seed_1 : positive := f_seed(rtl'path_name);
     variable seed_2 : positive := 1;
     variable chance : real;
+    variable last   : time := 0 ns;  -- the edge before: what it has seen has arrived, however long the clocks stand still
     -- synthesis translate_on
   begin
     if rising_edge(i_clk_out) then
@@ -89,13 +90,14 @@ begin
       stable  <= settled;
       -- synthesis translate_off
       for k in source'range loop
-        if now - changed(k) < limit then
+        if now - changed(k) < limit and changed(k) >= last then
           uniform(seed_1, seed_2, chance);
           if chance < 0.5 then
             meta(k) <= not source(k);
           end if;
         end if;
       end loop;
+      last := now;
       -- synthesis translate_on
     end if;
   end process;
@@ -116,7 +118,7 @@ begin
     end if;
     limit <= minimum(period_in, period_out);
     for k in source'range loop
-      if source(k) /= before(k) then
+      if (source(k) xor before(k)) = '1' then  -- a value after an undefined one is no change
         changed(k) <= now;
       end if;
     end loop;

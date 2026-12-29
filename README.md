@@ -195,7 +195,8 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
 | [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 52, and a long one |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 44 |
-| [channelizer](ip/channelizer/docs/channelizer_1_0.md) | For the FPGA of a radio, not for the coprocessor: three narrow bands of a wide stream, one block after the other, so that USB carries less. With registers | 10 |
+| [channelizer](ip/channelizer/docs/channelizer_1_0.md) | For the FPGA of a radio, not for the coprocessor: three narrow bands of a wide stream, one block after the other, so that USB carries less. With registers | 22 |
+| [clock_correction](ip/clock_correction/docs/clock_correction_1_0.md) | For the FPGA of a radio, in the place of channelizer_registers: the channelizer with a resampler before it, which makes up for an oscillator that is a bit too fast or too slow | 15 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 16 |
 | [kr260](ip/kr260/docs/kr260_1_0.md) | The top level for the KRIA KR260: the coprocessor with the processor system, its clocks, and how to use it on the board | 3 |
@@ -215,6 +216,7 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [pkt_tracker](ip/pkt_tracker/docs/pkt_tracker_1_0.md) | Processing block: correlators that follow up to 4 navigation satellites, for the [GNSS receiver](docs/gnss_receiver.md). [Registers](ip/pkt_tracker/docs/pkt_tracker_regs_1_0.md) | 18 |
 | [shift_round](ip/shift_round/docs/shift_round_1_0.md) | Shifts, rounds to even and saturates | 9 |
 | [sync_bits](ip/sync_bits/docs/sync_bits_1_0.md) | Takes single bits from one clock to another one, and resets two clocks together | 2, and in `fifo_async` |
+| [sync_handshake](ip/sync_handshake/docs/sync_handshake_1_0.md) | Takes a word from one clock to another one, for values that belong together and do not change often | 16 |
 
 ## Contributing and license
 

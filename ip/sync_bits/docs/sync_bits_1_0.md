@@ -1,9 +1,9 @@
 <!-- Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
 # sync_bits
 
-Takes bits from one clock to another one, of any ratio and phase. Everything that crosses between two clocks in this design goes through it, or
-through the RAM of a [fifo_async](../../fifo_async/docs/fifo_async_1_0.md). `sync_reset` in the same directory makes the resets of two clocks that
-exchange data.
+Takes bits from one clock to another one, of any ratio and phase. Everything that crosses between two clocks in this design goes through it, through the
+RAM of a [fifo_async](../../fifo_async/docs/fifo_async_1_0.md) or through a [sync_handshake](../../sync_handshake/docs/sync_handshake_1_0.md).
+`sync_reset` in the same directory makes the resets of two clocks that exchange data.
 
 ## Block diagram
 
@@ -64,12 +64,13 @@ must never start again from 0.
 
 Vivado needs `sync_bits_1_0.xdc`, which is next to the VHDL file, for every instance: `read_xdc -ref`, as in `vivado/build_ooc.tcl`. All bits have to
 arrive within one period of the faster clock. The registers have the attribute `ASYNC_REG`, so they are placed next to each other, and the ways between them
-may take a third of a period of `i_clk_out`.
+may take a third of a period of `i_clk_out`. If one of the pins has several clocks, because there is a BUFGMUX before it, the shortest period counts.
 
 ## Known issues
 
 - Vivado's `report_cdc` gives a warning for each group of bits (CDC-6). It cannot know that they do not belong together, or are in gray code. No path
   is unsafe or without a synchronizer.
+- For parts of the 7 series Vivado cannot calculate the mean time until a failure (`report_synchronizer_mtbf`). The constraints work there too.
 
 ## Test
 

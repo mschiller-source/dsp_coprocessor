@@ -6,7 +6,9 @@
  *     STAND_IN_REFUSE   the name of a function that fails, such as set_rx_rate
  *     STAND_IN_CHANGE   what the radio makes of a setting: "rate 1.5" or "freq -200", in Hz, is added
  *     STAND_IN_FPGA     none: the FPGA has no channelizer. size: one with other blocks. stuck: its registers do not keep what is written.
- *                       old: it does not measure the oscillator
+ *                       old: it does not measure the oscillator. uncorrected: it has no correction of the clock
+ *                       left: somebody has left the correction switched on
+ *     STAND_IN_CLOCK    what the oscillator and the correction of the clock do, see clock_correction_1_0.hpp
  *     STAND_IN_EVENTS   "8180 overflow 500,20000 jump 7": at sample 8180, or at the next packet after it, UHD says that there was an overflow, and
  *                       500 samples are missing. In their order. The others are
  *                       jump: the same without a word. bad: a bad packet. back: the time goes back. to: goes on with this sample.
@@ -19,14 +21,19 @@
  *
  * Sample n is n * 2654435761 modulo 2^32, with the lowest bit set. The first one is taken 5.25 seconds after the radio has started its clock.
  * Each packet has the 4090 samples, or how many the program asks for with spp=. What does not fit comes with the next call, as with UHD.
+ * With the correction of the clock the time is the number of the corrected sample, from the next block on when the stream begins.
  */
+#include <chrono>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <map>
+#include <mutex>
+#include <thread>
 #include <vector>
 
+#include "clock_correction_1_0.hpp"
 #include "uhd/exception.hpp"
 #include "uhd/usrp/multi_usrp.hpp"
 #include "uhd/utils/thread.hpp"
@@ -39,8 +46,15 @@ struct {
     uint64_t next;                  /* the first sample of this packet */
     const char *events;
     bool no_time;
-    std::map<uint32_t, uint32_t> registers;
+    uint64_t corrected;             /* number of the corrected sample that is the first of all, or 0 */
+    uint32_t start;                 /* of the correction */
+    std::thread::id thread;         /* that takes the samples */
 } radio;
+
+/* The registers are for more than one thread */
+std::mutex in_use;
+clock_registers clock_block;
+bool has_clock, streams;
 
 const char *environment(const char *name) {
     const char *value = std::getenv(name);
@@ -85,6 +99,20 @@ void event(uhd::rx_metadata_t &metadata) {
         metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET;
 }
 
+/* Before each access to a register */
+void wait_for_answer() {
+    int time;
+    {
+        const std::lock_guard<std::mutex> lock(in_use);
+        time = clock_block.delay();
+        if (streams && radio.thread == std::this_thread::get_id())
+            std::puts("stand-in for UHD: the samples wait for a register");
+    }
+    if (time < 0)
+        throw uhd::exception("the radio does not answer");
+    std::this_thread::sleep_for(std::chrono::milliseconds(time));
+}
+
 /* The GPS receiver on the board. Its bytes and the seconds of its clock were counted before the program begins, and both counters begin again at 0 soon */
 struct {
     bool there;
@@ -121,6 +149,8 @@ uint64_t gps_register(uint32_t number) {
             gps.last[gps.sent++ % 256] = gps.bytes[gps.used++];
         return gps.sent;
     case 12:
+        if (has_clock)
+            return clock_block.measured();
         gps.seconds = static_cast<uint16_t>(gps.seconds + 5);
         gps.periods = (gps.periods + 500000350) & 0xFFFFFFFFFFFF;
         return uint64_t{gps.seconds} << 48 | gps.periods;
@@ -145,20 +175,35 @@ size_t rx_streamer::get_max_num_samps() const {
 }
 
 void rx_streamer::issue_stream_cmd(const stream_cmd_t &command) {
-    const bool streams = command.stream_mode == stream_cmd_t::STREAM_MODE_START_CONTINUOUS;
+    const bool starts = command.stream_mode == stream_cmd_t::STREAM_MODE_START_CONTINUOUS;
+    std::printf("stand-in for UHD: %s\n", starts ? "streams" : "stopped");
+    std::fflush(stdout);
+    answer("issue_stream_cmd");
+    const std::lock_guard<std::mutex> lock(in_use);
+    streams = starts;
+    const uint64_t first = clock_block.run(streams);
     if (streams) {
         radio.events = std::getenv("STAND_IN_EVENTS");
         radio.length = radio.packet;
+        radio.corrected = clock_block.corrects() ? first : 0;
+        radio.start = clock_block.number_of_starts();
     }
-    std::printf("stand-in for UHD: %s\n", streams ? "streams" : "stopped");
-    std::fflush(stdout);
-    answer("issue_stream_cmd");
 }
 
 size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, double, bool) {
     metadata = rx_metadata_t();
     if (!radio.offset)
         event(metadata);
+    if (radio.corrected) {
+        const std::lock_guard<std::mutex> lock(in_use);
+        radio.thread = std::this_thread::get_id();
+        if (clock_block.has_stopped())
+            metadata.error_code = rx_metadata_t::ERROR_CODE_TIMEOUT;
+        if (radio.start != clock_block.number_of_starts()) { /* It begins again with block 1 */
+            radio.start = clock_block.number_of_starts();
+            radio.corrected = 7680 - 2 * radio.next;
+        }
+    }
     if (metadata.error_code != rx_metadata_t::ERROR_CODE_NONE)
         return 0;
     auto *samples = static_cast<uint32_t *>(buffer);
@@ -169,6 +214,10 @@ size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, dou
     const uint64_t time = radio.next + 5 * rate + rate / 4;
     metadata.has_time_spec = !radio.no_time;
     metadata.time_spec = time_spec_t(static_cast<int64_t>(time / rate), static_cast<double>(time % rate) / radio.rate);
+    if (radio.corrected) { /* Two of them for each sample of the bands, and UHD divides by what it takes for the rate of the radio */
+        const long double seconds = static_cast<long double>(radio.corrected + 2 * radio.next) / (2 * static_cast<long double>(radio.rate));
+        metadata.time_spec = time_spec_t(static_cast<int64_t>(seconds), static_cast<double>(seconds - std::floor(seconds)));
+    }
     metadata.fragment_offset = radio.offset;
     radio.offset += count;
     metadata.more_fragments = radio.offset < radio.length;
@@ -183,28 +232,31 @@ size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, dou
 /* Registers of 32 bits to write at multiples of 4, and of 64 bits to read at multiples of 8: the channelizer's from 96 on */
 void wb_iface::poke32(uint32_t address, uint32_t value) {
     answer("poke32");
+    wait_for_answer();
+    const std::lock_guard<std::mutex> lock(in_use);
     if (std::strcmp(environment("STAND_IN_FPGA"), "stuck") != 0)
-        radio.registers[address / 4] = value;
+        clock_block.write(address / 4, value);
+    if (clock_block.loses_answer())
+        throw uhd::exception("the radio does not answer");
     if (address / 4 == 96)
         std::printf("stand-in for UHD: channelizer %s\n", value ? "on" : "off");
 }
 
 uint64_t wb_iface::peek64(uint32_t address) {
     answer("peek64");
+    wait_for_answer();
+    const std::lock_guard<std::mutex> lock(in_use);
     const uint32_t number = address / 8;
     const char *fpga = environment("STAND_IN_FPGA");
     if (!std::strcmp(fpga, "none"))
         return 0;
-    if (number == 96)
-        return uint64_t{0x4348414E} << 32 | 1 << 16;
-    if (number == 97)
-        return 1 | 2 << 8; /* band 1 was too large */
-    if (number == 104)
-        return uint64_t{7680} << 32 | (!std::strcmp(fpga, "size") ? 1920 : 3840);
-    if (gps.there && number < 48)
+    if (number == 104 && !std::strcmp(fpga, "size"))
+        return uint64_t{7680} << 32 | 1920;
+    if ((gps.there || has_clock) && number < 48)
         return gps_register(number);
-    const uint64_t value = uint64_t{radio.registers[number + 1]} << 32 | radio.registers[number];
-    std::printf("stand-in for UHD: register %" PRIu32 " is %012" PRIx64 "\n", number, value);
+    const uint64_t value = clock_block.read(number);
+    if (number == 98 || number == 100 || number == 102)
+        std::printf("stand-in for UHD: register %" PRIu32 " is %012" PRIx64 "\n", number, value);
     return value;
 }
 
@@ -214,6 +266,10 @@ multi_usrp::sptr multi_usrp::make(const device_addr_t &arguments) {
     std::printf("stand-in for UHD: %s\n", arguments.to_string().c_str());
     answer("make");
     find_gps();
+    has_clock = clock_block.set(environment("STAND_IN_CLOCK"));
+    clock_block.there = std::strcmp(environment("STAND_IN_FPGA"), "uncorrected") != 0;
+    if (!std::strcmp(environment("STAND_IN_FPGA"), "left"))
+        clock_block.leave_on();
     return std::make_shared<multi_usrp>();
 }
 
@@ -227,6 +283,7 @@ void multi_usrp::set_clock_source(const std::string &, size_t) {
 
 void multi_usrp::set_rx_rate(double rate, size_t) {
     radio.rate = rate + change("rate ");
+    clock_block.raw_rate = 2 * radio.rate; /* if that is the rate of the bands */
     answer("set_rx_rate");
 }
 
@@ -276,6 +333,10 @@ rx_streamer::sptr multi_usrp::get_rx_stream(const stream_args_t &arguments) {
     std::printf("stand-in for UHD: %s to %s, %s\n", arguments.otw_format.c_str(), arguments.cpu_format.c_str(), text.c_str());
     radio.packet = size == std::string::npos ? 4090 : std::strtoul(text.c_str() + size + 4, nullptr, 10);
     answer("get_rx_stream");
+    {
+        const std::lock_guard<std::mutex> lock(in_use);
+        clock_block.stream_opens();
+    }
     return std::make_shared<rx_streamer>();
 }
 

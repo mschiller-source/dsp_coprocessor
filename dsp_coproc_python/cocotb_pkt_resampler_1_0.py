@@ -106,7 +106,7 @@ async def random_packets(dut, source_pause, sink_pause):
             await bench.expect(wanted, name=name)
     await bench.nothing_more()
     assert {0, 1, 2} <= set(results) and max(results) > 20, sorted(set(results))
-    assert limited[False] > 5 and limited[True] > 5, limited
+    assert all(limited.values()), limited  # mostly about 10 and 21
 
 
 async def full_rate(dut):

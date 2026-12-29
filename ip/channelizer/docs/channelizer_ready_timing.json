@@ -1,0 +1,12 @@
+{"notice": "Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause",
+ "head": {"text": "The reading waits, with g_pace = 6"},
+ "clocks": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
+ "signal": [
+  {"name": "i_clk", "wave": "p........................."},
+  {"name": "i_ready", "wave": "1..0..........1..........."},
+  {},
+  {"name": "o_valid", "wave": "0....10............10....1"},
+  {"name": "o_channel", "wave": "x....=x............=x....=", "data": ["0", "0", "0"]},
+  {"name": "o_i", "wave": "x....=x............=x....=", "data": ["13091", "-10488", "7255"]},
+  {"name": "o_q", "wave": "x....=x............=x....=", "data": ["-9100", "12008", "-14197"]}
+ ]}

@@ -2,20 +2,25 @@
 -- DSP Coprocessor
 --
 -- Unit name:   channelizer_1_0
--- Description: One wide stream of samples in, a new one in every clock, and a few narrow ones out, for the
+-- Description: One wide stream of samples in, up to one in every clock, and a few narrow ones out, for the
 --              FPGA of a radio. Each channel of pkg_channelizer_1_0 has an oscillator, a multiplier and a
 --              decimating FIR. The samples of all channels come out one after the other in blocks:
 --              first those of channel 0, then those of channel 1, and so on.
 --
--- All channels together have 1/c_total_decimation of the rate, so in a block a sample comes out in every
--- c_total_decimation-th clock, and one block follows the other without a pause.
+-- All channels together have 1/c_total_decimation of the rate. With a sample in every clock one comes out in every
+-- c_total_decimation-th clock, and one block follows the other without a pause. With pauses at the input there is
+-- more time for a block, and g_pace can be larger: up to c_total_decimation times the clocks for each wide sample.
 --
 -- Everything runs from the reset on, whether somebody wants samples or not: i_run only decides if they come
--- out, always from the beginning of a block. So blocks begin at multiples of c_period clocks, the phases of the
--- oscillators go on, and after a gap all channels are still in step.
+-- out, always from the beginning of a block. So blocks begin at multiples of c_period wide samples, the phases of
+-- the oscillators go on, and after a gap all channels are still in step.
+--
+-- Nothing stops when there is no sample at the input. What is on its way goes on with a valid of its own, so pauses
+-- change nothing but the time at which the results come.
 --
 -- Result k of the FIR of a channel belongs to the time of the wide sample D*(k + 1 - c_num_dsps) - 0.5, with
 -- its decimation D. So result c_num_dsps - 1 has the same time in all channels, and a block begins with it.
+-- The FIR keeps each result until the next one is there, so each one needs D samples more than those it is made from.
 --
 -- Each channel writes into a buffer with room for two blocks. The channel with the largest decimation is the
 -- last one to finish a block, and then the reading begins. By then the others have written the first few
@@ -35,7 +40,8 @@ use dsp_coproc.pkg_channelizer_1_0.all;
 
 entity channelizer_1_0 is
   generic (
-    g_block       : positive := 640  -- samples in each block of the channel with the largest decimation
+    g_block       : positive := 640; -- samples in each block of the channel with the largest decimation
+    g_pace        : positive := c_total_decimation  -- clocks for each sample at the output
   );
   port (
     i_clk         : in  std_logic;
@@ -44,16 +50,23 @@ entity channelizer_1_0 is
     -- 48 bits for each channel, channel 0 in the lowest ones: the step of its oscillator, where 2**48 is a full turn
     i_phase_steps : in  std_logic_vector(48*c_channels'length-1 downto 0) := f_phase_steps;
 
-    i_i           : in  std_logic_vector(15 downto 0);  -- a sample in every clock
+    i_valid       : in  std_logic := '1';               -- a sample: number 0 is the first one after the reset
+    -- With i_valid: i_phase_steps are in use from this sample on. Before the first change those from the end of the reset are.
+    -- If i_change has never been low, or is not connected: always those that are at the port, a clock after the sample
+    i_change      : in  std_logic := '1';
+    i_i           : in  std_logic_vector(15 downto 0);
     i_q           : in  std_logic_vector(15 downto 0);
 
     i_run         : in  std_logic;                      -- samples come out from the next block on, until it is low
+    i_ready       : in  std_logic := '1';               -- low: the reading waits. At most 5 samples still come, 2 if g_pace is 5 or more
     o_valid       : out std_logic;
     o_first       : out std_logic;                      -- of a block
     o_channel     : out std_logic_vector(1 downto 0);
     o_i           : out std_logic_vector(15 downto 0);
     o_q           : out std_logic_vector(15 downto 0);
-    o_saturated   : out std_logic                       -- with o_valid: the channel has had a result that was too large
+    o_saturated   : out std_logic;                      -- with o_valid: the channel has had a result that was too large
+    -- One clock: the reading was too slow. Some clocks later samples are missing, or those of another block come in their place
+    o_overrun     : out std_logic
   );
 end entity;
 
@@ -87,12 +100,14 @@ architecture rtl of channelizer_1_0 is
 
   signal start            : std_logic := '1';   -- the first clock after the reset
   signal running          : std_logic := '0';
+  signal sample_valid     : std_logic := '0';
   signal sample_i         : signed(15 downto 0);
   signal sample_q         : signed(15 downto 0);
   -- The oscillator and the multiplier take this long
   constant c_mix_latency  : positive := c_sincos_latency + 4 + c_shift_round_latency;
   signal start_delay      : std_logic_vector(1 to c_mix_latency) := (others => '0');
-  signal running_delay    : std_logic_vector(1 to c_mix_latency) := (others => '0');
+  signal sample_delay     : std_logic_vector(1 to c_mix_latency) := (others => '0');
+  signal keep_steps       : std_logic := '0';   -- i_change is in use
 
   type t_samples is array (natural range <>) of signed(15 downto 0);
   signal i_delay          : t_samples(1 to c_sincos_latency);
@@ -101,7 +116,10 @@ architecture rtl of channelizer_1_0 is
   -- Reading
   signal block_written    : std_logic;
   signal page_written     : std_logic;
-  signal pace             : natural range 0 to c_total_decimation-1 := 0;
+  signal written_over     : std_logic_vector(c_channels'range) := (others => '0');
+  signal ready            : std_logic := '1';
+  signal go_on            : std_logic;          -- the sample at this address has been read, or is read now
+  signal pace             : natural range 0 to g_pace-1 := 0;
   signal reading          : std_logic := '0';
   signal page             : std_logic := '0';
   signal channel          : natural range c_channels'range := 0;
@@ -128,15 +146,22 @@ begin
       sample_q         <= signed(i_q);
       i_delay          <= sample_i & i_delay(1 to i_delay'high-1);
       q_delay          <= sample_q & q_delay(1 to q_delay'high-1);
+      sample_valid     <= i_valid;
+      sample_delay     <= sample_valid & sample_delay(1 to sample_delay'high-1);
+      -- For the filters it has to be a clock before the first sample, or earlier
       running          <= '1';
       start            <= not running;
       start_delay      <= start & start_delay(1 to start_delay'high-1);
-      running_delay    <= running & running_delay(1 to running_delay'high-1);
       if i_reset = '1' then
+        sample_valid   <= '0';
+        sample_delay   <= (others => '0');
         running        <= '0';
         start          <= '0';
         start_delay    <= (others => '0');
-        running_delay  <= (others => '0');
+      end if;
+
+      if i_change = '0' then
+        keep_steps     <= '1';
       end if;
     end if;
   end process;
@@ -145,6 +170,8 @@ begin
     constant c_channel     : t_channel := c_channels(k);
     constant c_count       : positive := f_count(k);
     signal phase           : t_phase := (others => '0');
+    signal step            : t_phase;
+    signal kept_step       : t_phase := c_channel.phase_step;
     signal cosine          : signed(c_coefficient_width-1 downto 0);
     signal sine            : signed(c_coefficient_width-1 downto 0);
     signal product_i       : signed(34 downto 0);
@@ -178,11 +205,16 @@ begin
     ----------------------------------------------------------------------------
     -- Down to 0 Hz
     ----------------------------------------------------------------------------
+    step <= kept_step when keep_steps = '1' else unsigned(i_phase_steps(48*k+47 downto 48*k));
+
     process (i_clk)
     begin
       if rising_edge(i_clk) then
-        if running = '1' then
-          phase <= phase + unsigned(i_phase_steps(48*k+47 downto 48*k));
+        if i_reset = '1' or (i_valid = '1' and i_change = '1') then
+          kept_step <= unsigned(i_phase_steps(48*k+47 downto 48*k));
+        end if;
+        if sample_valid = '1' then
+          phase <= phase + step;
         end if;
         if i_reset = '1' then
           phase <= (others => '0');
@@ -235,7 +267,7 @@ begin
         i_decimation  => to_unsigned(c_channel.decimation - 1, 4),
         i_shift       => to_unsigned(c_channel.shift, 4),
         i_start       => start_delay(c_mix_latency-1),
-        i_valid       => running_delay(c_mix_latency),
+        i_valid       => sample_delay(c_mix_latency),
         i_last        => '0',
         i_i           => mixed_i,
         i_q           => mixed_q,
@@ -298,6 +330,19 @@ begin
       end if;
     end process;
 
+    -- Into the block that is read, before its sample has been read: this is one of the next block but one
+    process (i_clk)
+    begin
+      if rising_edge(i_clk) then
+        written_over(k) <= '0';
+        if valid_delay(valid_delay'high) = '1' and write_page = page and reading = '1' and sending = '1' then
+          if channel < k or (channel = k and (address < write_address or (address = write_address and go_on = '0'))) then
+            written_over(k) <= not i_reset;
+          end if;
+        end if;
+      end if;
+    end process;
+
     gen_last : if k = c_slowest generate
       process (i_clk)
       begin
@@ -313,36 +358,48 @@ begin
   end generate;
 
   ------------------------------------------------------------------------------
-  -- All channels of a block, one after the other. block_written comes every c_period clocks, just when the block before
-  -- has been read.
+  -- All channels of a block, one after the other. With a sample in every clock block_written comes every c_period clocks,
+  -- just when the block before has been read. Each sample waits for i_ready before it is read. If nobody gets the samples, it does
+  -- not matter how long: the next block begins anyway.
   ------------------------------------------------------------------------------
+  go_on <= '1' when ready = '1' or pace /= g_pace - 1 else '0';
+
   process (i_clk)
   begin
     if rising_edge(i_clk) then
-      if pace = 0 then
-        first <= '0';
-        if address = f_count(channel) - 1 then
-          address <= (others => '0');
-          if channel = c_channels'high then
-            channel <= 0;
-            reading <= '0';
+      ready <= i_ready;
+      if go_on = '1' then
+        if pace = 0 then
+          first <= '0';
+          if address = f_count(channel) - 1 then
+            address <= (others => '0');
+            if channel = c_channels'high then
+              channel <= 0;
+              reading <= '0';
+            else
+              channel <= channel + 1;
+            end if;
           else
-            channel <= channel + 1;
+            address <= address + 1;
           end if;
+          pace <= g_pace - 1;
         else
-          address <= address + 1;
+          pace <= pace - 1;
         end if;
-        pace <= c_total_decimation - 1;
-      else
-        pace <= pace - 1;
       end if;
+
+      o_overrun <= (or written_over) and not i_reset;
       if block_written = '1' then
+        if reading = '1' and sending = '1' and
+           not (channel = c_channels'high and address = f_count(channel) - 1 and go_on = '1') then
+          o_overrun <= not i_reset;
+        end if;
         reading <= '1';
         page    <= page_written;
         channel <= 0;
         address <= (others => '0');
         first   <= '1';
-        pace    <= c_total_decimation - 1;
+        pace    <= g_pace - 1;
         sending <= i_run;
       end if;
       if i_run = '0' or i_reset = '1' then
@@ -352,7 +409,7 @@ begin
         reading <= '0';
       end if;
 
-      read(1).valid   <= reading and sending when pace = c_total_decimation - 1 else '0';
+      read(1).valid   <= reading and sending and go_on when pace = g_pace - 1 else '0';
       read(1).first   <= first;
       read(1).channel <= channel;
       read(2 to 3)    <= read(1 to 2);

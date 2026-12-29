@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="885.7" height="263" viewBox="0 0 885.7 263" font-family="Helvetica, Arial, sans-serif" fill="#1f2933" role="img">
+<!-- Drawn by scripts/generate_timing.py, do not edit. Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
+<title>The reading waits, with g_pace = 6</title>
+<rect width="885.7" height="263" fill="#ffffff"/>
+<text x="12" y="22" font-size="14" font-weight="bold">The reading waits, with g_pace = 6</text>
+<text x="79.7" y="46" font-size="11" text-anchor="end" fill="#667085">clock</text>
+<line x1="89.7" y1="54" x2="89.7" y2="257" stroke="#e4e7ec"/>
+<text x="104.7" y="46" font-size="11" text-anchor="middle" fill="#667085">0</text>
+<line x1="119.7" y1="54" x2="119.7" y2="257" stroke="#e4e7ec"/>
+<text x="134.7" y="46" font-size="11" text-anchor="middle" fill="#667085">1</text>
+<line x1="149.7" y1="54" x2="149.7" y2="257" stroke="#e4e7ec"/>
+<text x="164.7" y="46" font-size="11" text-anchor="middle" fill="#667085">2</text>
+<line x1="179.7" y1="54" x2="179.7" y2="257" stroke="#e4e7ec"/>
+<text x="194.7" y="46" font-size="11" text-anchor="middle" fill="#667085">3</text>
+<line x1="209.7" y1="54" x2="209.7" y2="257" stroke="#e4e7ec"/>
+<text x="224.7" y="46" font-size="11" text-anchor="middle" fill="#667085">4</text>
+<line x1="239.7" y1="54" x2="239.7" y2="257" stroke="#e4e7ec"/>
+<text x="254.7" y="46" font-size="11" text-anchor="middle" fill="#667085">5</text>
+<line x1="269.7" y1="54" x2="269.7" y2="257" stroke="#e4e7ec"/>
+<text x="284.7" y="46" font-size="11" text-anchor="middle" fill="#667085">6</text>
+<line x1="299.7" y1="54" x2="299.7" y2="257" stroke="#e4e7ec"/>
+<text x="314.7" y="46" font-size="11" text-anchor="middle" fill="#667085">7</text>
+<line x1="329.7" y1="54" x2="329.7" y2="257" stroke="#e4e7ec"/>
+<text x="344.7" y="46" font-size="11" text-anchor="middle" fill="#667085">8</text>
+<line x1="359.7" y1="54" x2="359.7" y2="257" stroke="#e4e7ec"/>
+<text x="374.7" y="46" font-size="11" text-anchor="middle" fill="#667085">9</text>
+<line x1="389.7" y1="54" x2="389.7" y2="257" stroke="#e4e7ec"/>
+<text x="404.7" y="46" font-size="11" text-anchor="middle" fill="#667085">10</text>
+<line x1="419.7" y1="54" x2="419.7" y2="257" stroke="#e4e7ec"/>
+<text x="434.7" y="46" font-size="11" text-anchor="middle" fill="#667085">11</text>
+<line x1="449.7" y1="54" x2="449.7" y2="257" stroke="#e4e7ec"/>
+<text x="464.7" y="46" font-size="11" text-anchor="middle" fill="#667085">12</text>
+<line x1="479.7" y1="54" x2="479.7" y2="257" stroke="#e4e7ec"/>
+<text x="494.7" y="46" font-size="11" text-anchor="middle" fill="#667085">13</text>
+<line x1="509.7" y1="54" x2="509.7" y2="257" stroke="#e4e7ec"/>
+<text x="524.7" y="46" font-size="11" text-anchor="middle" fill="#667085">14</text>
+<line x1="539.7" y1="54" x2="539.7" y2="257" stroke="#e4e7ec"/>
+<text x="554.7" y="46" font-size="11" text-anchor="middle" fill="#667085">15</text>
+<line x1="569.7" y1="54" x2="569.7" y2="257" stroke="#e4e7ec"/>
+<text x="584.7" y="46" font-size="11" text-anchor="middle" fill="#667085">16</text>
+<line x1="599.7" y1="54" x2="599.7" y2="257" stroke="#e4e7ec"/>
+<text x="614.7" y="46" font-size="11" text-anchor="middle" fill="#667085">17</text>
+<line x1="629.7" y1="54" x2="629.7" y2="257" stroke="#e4e7ec"/>
+<text x="644.7" y="46" font-size="11" text-anchor="middle" fill="#667085">18</text>
+<line x1="659.7" y1="54" x2="659.7" y2="257" stroke="#e4e7ec"/>
+<text x="674.7" y="46" font-size="11" text-anchor="middle" fill="#667085">19</text>
+<line x1="689.7" y1="54" x2="689.7" y2="257" stroke="#e4e7ec"/>
+<text x="704.7" y="46" font-size="11" text-anchor="middle" fill="#667085">20</text>
+<line x1="719.7" y1="54" x2="719.7" y2="257" stroke="#e4e7ec"/>
+<text x="734.7" y="46" font-size="11" text-anchor="middle" fill="#667085">21</text>
+<line x1="749.7" y1="54" x2="749.7" y2="257" stroke="#e4e7ec"/>
+<text x="764.7" y="46" font-size="11" text-anchor="middle" fill="#667085">22</text>
+<line x1="779.7" y1="54" x2="779.7" y2="257" stroke="#e4e7ec"/>
+<text x="794.7" y="46" font-size="11" text-anchor="middle" fill="#667085">23</text>
+<line x1="809.7" y1="54" x2="809.7" y2="257" stroke="#e4e7ec"/>
+<text x="824.7" y="46" font-size="11" text-anchor="middle" fill="#667085">24</text>
+<line x1="839.7" y1="54" x2="839.7" y2="257" stroke="#e4e7ec"/>
+<text x="854.7" y="46" font-size="11" text-anchor="middle" fill="#667085">25</text>
+<text x="79.7" y="76" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_clk</text>
+<polyline points="89.7,80 89.7,62 104.7,62 104.7,80 119.7,80 119.7,80 119.7,62 134.7,62 134.7,80 149.7,80 149.7,80 149.7,62 164.7,62 164.7,80 179.7,80 179.7,80 179.7,62 194.7,62 194.7,80 209.7,80 209.7,80 209.7,62 224.7,62 224.7,80 239.7,80 239.7,80 239.7,62 254.7,62 254.7,80 269.7,80 269.7,80 269.7,62 284.7,62 284.7,80 299.7,80 299.7,80 299.7,62 314.7,62 314.7,80 329.7,80 329.7,80 329.7,62 344.7,62 344.7,80 359.7,80 359.7,80 359.7,62 374.7,62 374.7,80 389.7,80 389.7,80 389.7,62 404.7,62 404.7,80 419.7,80 419.7,80 419.7,62 434.7,62 434.7,80 449.7,80 449.7,80 449.7,62 464.7,62 464.7,80 479.7,80 479.7,80 479.7,62 494.7,62 494.7,80 509.7,80 509.7,80 509.7,62 524.7,62 524.7,80 539.7,80 539.7,80 539.7,62 554.7,62 554.7,80 569.7,80 569.7,80 569.7,62 584.7,62 584.7,80 599.7,80 599.7,80 599.7,62 614.7,62 614.7,80 629.7,80 629.7,80 629.7,62 644.7,62 644.7,80 659.7,80 659.7,80 659.7,62 674.7,62 674.7,80 689.7,80 689.7,80 689.7,62 704.7,62 704.7,80 719.7,80 719.7,80 719.7,62 734.7,62 734.7,80 749.7,80 749.7,80 749.7,62 764.7,62 764.7,80 779.7,80 779.7,80 779.7,62 794.7,62 794.7,80 809.7,80 809.7,80 809.7,62 824.7,62 824.7,80 839.7,80 839.7,80 839.7,62 854.7,62 854.7,80 869.7,80" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="106" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_ready</text>
+<polyline points="89.7,92 179.7,92 179.7,110 509.7,110 509.7,92 869.7,92" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="151" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_valid</text>
+<polyline points="89.7,155 239.7,155 239.7,137 269.7,137 269.7,155 659.7,155 659.7,137 689.7,137 689.7,155 839.7,155 839.7,137 869.7,137" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="79.7" y="181" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_channel</text>
+<rect x="90.7" y="167" width="148" height="18" fill="#eef0f3"/>
+<polygon points="242.7,167 266.7,167 269.7,176 266.7,185 242.7,185 239.7,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="254.7" y="180" font-size="11" text-anchor="middle">0</text>
+<rect x="270.7" y="167" width="388" height="18" fill="#eef0f3"/>
+<polygon points="662.7,167 686.7,167 689.7,176 686.7,185 662.7,185 659.7,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="674.7" y="180" font-size="11" text-anchor="middle">0</text>
+<rect x="690.7" y="167" width="148" height="18" fill="#eef0f3"/>
+<polygon points="842.7,167 866.7,167 869.7,176 866.7,185 842.7,185 839.7,176" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="854.7" y="180" font-size="11" text-anchor="middle">0</text>
+<text x="79.7" y="211" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_i</text>
+<rect x="90.7" y="197" width="148" height="18" fill="#eef0f3"/>
+<polygon points="242.7,197 266.7,197 269.7,206 266.7,215 242.7,215 239.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="254.7" y="210" font-size="11" text-anchor="middle">13091</text>
+<rect x="270.7" y="197" width="388" height="18" fill="#eef0f3"/>
+<polygon points="662.7,197 686.7,197 689.7,206 686.7,215 662.7,215 659.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="674.7" y="210" font-size="11" text-anchor="middle">-10488</text>
+<rect x="690.7" y="197" width="148" height="18" fill="#eef0f3"/>
+<polygon points="842.7,197 866.7,197 869.7,206 866.7,215 842.7,215 839.7,206" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="854.7" y="210" font-size="11" text-anchor="middle">7255</text>
+<text x="79.7" y="241" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_q</text>
+<rect x="90.7" y="227" width="148" height="18" fill="#eef0f3"/>
+<polygon points="242.7,227 266.7,227 269.7,236 266.7,245 242.7,245 239.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="254.7" y="240" font-size="11" text-anchor="middle">-9100</text>
+<rect x="270.7" y="227" width="388" height="18" fill="#eef0f3"/>
+<polygon points="662.7,227 686.7,227 689.7,236 686.7,245 662.7,245 659.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="674.7" y="240" font-size="11" text-anchor="middle">12008</text>
+<rect x="690.7" y="227" width="148" height="18" fill="#eef0f3"/>
+<polygon points="842.7,227 866.7,227 869.7,236 866.7,245 842.7,245 839.7,236" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="854.7" y="240" font-size="11" text-anchor="middle">-14197</text>
+</svg>

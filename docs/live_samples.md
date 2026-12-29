@@ -31,6 +31,7 @@ flowchart LR
 | [motion_1_0.py](../dsp_coproc_python/gnss/motion_1_0.py) | A Kalman filter over the position, the speed and the clock |
 | [track_file_1_0.py](../dsp_coproc_python/gnss/track_file_1_0.py) | Writes the way of a drive, and makes files for Google Earth, Google Maps and others from it |
 | [nmea_1_0.py](../dsp_coproc_python/gnss/nmea_1_0.py) | Reads what another GPS receiver says, such as the one on the board of the radio |
+| [clock_log_1_0.py](../dsp_coproc_python/clock_log_1_0.py) | The time of each sample, if the radio corrects its clock |
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B210 or one like it. Links to a library under the GPL, and can be removed |
 | [channelizer](../ip/channelizer/docs/channelizer_1_0.md) | The front end for the FPGA of the radio, so that USB carries only the bands |
@@ -145,7 +146,8 @@ It waits for the samples, and ends with Ctrl+C or when they end. Every 5 s it sa
   fewer satellites, but at least 8. `--most` sets how many it begins with.
 - **`--clock drive.nmea`** takes from the same file how wrong the oscillator of the radio is, as its FPGA has just measured it. The first search for each satellite then
   goes over ±5 kHz instead of ±9.5 kHz. Nothing depends on that: without the file, without an antenna at the other receiver, or if the number is wrong,
-  the next search is as wide as without it. Once there is a position the receiver knows its clock better than that.
+  the next search is as wide as without it. Once there is a position the receiver knows its clock better than that. Not together with `usrp_source --correct`:
+  then the samples do not have this error any more.
 - **Dates:** a satellite says only every 30 s which week it is. Positions from before that get their date afterwards.
 
 **Without the board** it takes one of the [recordings](gnss_receiver.md), with the model of the FPGA, which is 5 to 13 times slower than real time:
@@ -214,10 +216,15 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
 - **Lost samples** are zeros in all three rings, for the same time. If the radio ends a packet early, only what is missing of this block is zero.
 - **The samples have the time of the radio:** the filters' delay is the same for all three, so for the receiver it is a part of the clock's error.
 
+**With the right frequency and rate:** the FPGA of the radio can also correct its oscillator before it makes the bands, with the
+[model above](#samples-as-if-the-oscillator-had-been-right) in hardware. `usrp_source --channelizer --correct gps --correction-log clock.log` does that with the GPS receiver on
+the board, and `--correct -0.73` with a value that is known. The receiver for navigation satellites does not need it, but other signals do. Without `--correct` nothing changes. The
+[description of the program](../software/usrp_source/README.md#as-if-the-oscillator-had-been-right) says how accurate it is, and how to get the exact time of a sample.
+
 ## The radio
 
 A B210 has the AD9361 of Analog Devices, which takes all of L1 at once with 61.44 MSPS and filters of 56 MHz: GPS, Galileo, BeiDou and GLONASS, from 1559 to 1606 MHz.
-The channelizer needs this rate. The wide stream also works with 56 MSPS, if USB or the processor cannot take more:
+The channelizer needs this rate. [What has been tried](../software/usrp_source/README.md) with a real radio so far worked. The wide stream also works with 56 MSPS, if USB or the processor cannot take more:
 
 | | 61.44 MSPS | 56 MSPS |
 | --- | --- | --- |

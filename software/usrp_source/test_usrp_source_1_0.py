@@ -2,16 +2,21 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """The program for the USRP, with a stand-in for UHD that sends samples, loses some, and fails"""
 import os
+import random
+import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
 
 from dsp_coproc_python.channelizer_1_0 import gnss_channelizer
+from dsp_coproc_python.clock_log_1_0 import FIRST_POSITION, ONE, PERIOD, ClockLog, oscillator_step, read_logs, resampler_step
 from dsp_coproc_python.gnss import drive_receiver_1_0
 from dsp_coproc_python.gnss.front_end_1_0 import BANDS
 from dsp_coproc_python.gnss.nmea_1_0 import clock_error, read_positions, sentence
@@ -61,7 +66,10 @@ class Source(unittest.TestCase):
         ring = SampleRing.open(self.file, self.memory)
         self.addCleanup(ring.close)
         self.assertEqual(ring.gaps(), gaps)
-        first, count = max(0, ring.written - ring.capacity), min(ring.written, ring.capacity)
+        first = max(0, ring.written - ring.capacity)
+        if not ring.intact(first):  # It has ended with a part of a packet, and there was already room for a whole one
+            first += 4090
+        count = ring.written - first
         expected = samples(first, count).copy()
         for gap in gaps:
             expected[max(0, gap.first - first):max(0, gap.first + gap.count - first)] = 0
@@ -137,13 +145,17 @@ class Source(unittest.TestCase):
                         self.assertEqual((ring.written, ring.state), (0, FAILED))
                 else:
                     self.assertFalse(Path(self.file).exists())
-        for change, message in (("rate 0.5", "the radio makes 1000000.500 Hz at"), ("freq -200", "at 1582499800.000 Hz of what was asked for")):
+        for change, message in (("rate 1.5", "the radio has a rate of 1000001.500 Hz"),
+                                ("freq -200", "a frequency of 1582499800.000 Hz, and not what was asked for")):
             with self.subTest(change=change):
                 self.assertIn(message, self.run_it(code=1, STAND_IN_CHANGE=change)[1])
         _, problems = self.run_it("--seconds", "0.1", STAND_IN_REFUSE="set_thread_priority")  # it only says so
         self.assertIn("no real-time priority", problems)
         self.assertEqual(self.run_it("--seconds", "0.1", STAND_IN_CHANGE="freq 1.5")[1], "")
         self.assertEqual(self.check([]).center, 1582.5e6 + 1.5)  # what the radio has really made
+        # The clock of a real B210 is 0.048 Hz too fast at 61.44 MHz. The ring has the rate that was asked for
+        self.assertEqual(self.run_it("--seconds", "0.1", STAND_IN_CHANGE="rate 0.048")[1], "")
+        self.assertEqual(self.check([]).rate, 1e6)
 
     def test_options(self):
         for options in (("--format", "sc32"), ("--rate", "1000000.5"), ("--rate", "0"), ("--gain", "x"), ("--repeat", "0"), ("more",)):
@@ -230,6 +242,8 @@ class Source(unittest.TestCase):
             self.assertIsNone(program.poll())
         while not Path(self.file).exists():
             self.assertIsNone(program.poll())
+        with SampleRing.open(self.file, self.memory) as ring:
+            ring.wait(1, 20)
         program.send_signal(signal.SIGTERM)
         self.assertEqual(program.wait(20), 0)
         self.assertEqual(self.check([]).state, ENDED)
@@ -382,6 +396,378 @@ class Bands(Source):
                 self.assertIn("--channelizer is for 61.44e6", program.communicate(timeout=20)[1])
                 self.assertEqual(program.returncode, 2)
 
+
+class Corrected(Bands):
+    """With --correct. The clock of the stand-in goes on by some time with each question for the state, see stand_in/clock_correction_1_0.hpp"""
+    test_all_blocks = test_with_gps = test_same_bands_as_the_front_end = test_frequency_of_the_radio = test_another_center = test_16_bits = None
+    test_packets_that_end_early = test_failures = test_without_a_channelizer = test_names_of_the_rings = test_what_does_not_go_together = None
+
+    def setUp(self):
+        super().setUp()
+        self.log = Path(self.memory).with_name("clock.log")
+
+    def start(self, *options, **environment) -> subprocess.Popen:
+        """It ends after some time, so that no test waits forever for a line that does not come"""
+        program = super().start(*options, **environment)
+        end = threading.Timer(60, program.kill)
+        end.start()
+        self.addCleanup(end.cancel)
+        return program
+
+    def logged(self) -> ClockLog:
+        """Its positions fit each other to the bit, and the steps are those of the errors"""
+        log = read_logs(self.log)[-1]
+        self.assertEqual([change.step for change in log.changes], [resampler_step(change.ppm, log.rate) for change in log.changes])
+        self.assertTrue(all(change.first % PERIOD == 0 for change in log.changes))
+        self.assertEqual(log.first % PERIOD, 0)
+        return log
+
+    def until(self, program: subprocess.Popen, done, seconds: float = 40) -> None:
+        """Until something is in the log"""
+        end = time.monotonic() + seconds
+        while not self.log.exists() or not done(self.log.read_text()):
+            self.assertIsNone(program.poll())
+            if time.monotonic() > end:
+                self.fail(self.log.read_text() if self.log.exists() else "there is no log")
+            time.sleep(0.02)
+
+    def stop(self, program: subprocess.Popen, code: int = 0) -> tuple:
+        program.send_signal(signal.SIGTERM)
+        output, problems = program.communicate(timeout=20)
+        self.assertEqual(program.returncode, code, output + problems)
+        self.assertNotIn("the samples wait for a register", output)
+        return output, problems
+
+    def test_fixed(self):
+        """The registers get their numbers in the right order, and it is off again at the end"""
+        output, problems = self.run_it("--seconds", "0.2", "--correct", "-0.73", "--correction-log", str(self.log), STAND_IN_FPGA="left")
+        self.assertEqual(problems, "")
+        self.check([], 1600)
+        places = [output.index(f"stand-in for UHD: {text}\n") for text in ("channelizer off", "correction off", "correction on", "channelizer on", "streams",
+                                                                         "stopped")]
+        self.assertEqual(places, sorted(places))
+        self.assertRegex(output[places[-1]:], "stopped\n(?:.*\n)*.*channelizer off\n.*correction off\n.*closed\n$")
+        for number, band in enumerate(BANDS):
+            step = oscillator_step(1582.5e6, band.center, -0.73)
+            self.assertIn(f"stand-in for UHD: register {98 + 2 * number} is {step:012x}\n", output[places[1]:places[2]])
+            self.assertNotEqual(step, self.CHANNELIZER.steps[number])
+        self.assertIn("correction of the clock: on, -0.7300 ppm\n", output)
+        self.assertRegex(output, r"0\.2 s: 0 gaps .* levels -4.. dB -4.. dB .*; correction -0\.7300 ppm\n")
+        self.assertNotIn("the samples wait for a register", output)
+        log = self.logged()
+        self.assertEqual(log.changes, [(0, FIRST_POSITION, resampler_step(-0.73), -0.73)])
+        self.assertEqual((log.start, log.rate, log.center, log.bands, log.end), (0, 61.44e6, 1582.5e6, tuple(band.center for band in BANDS), "stopped"))
+
+    def test_example(self):
+        """In the README. All lines are read, so their sums are right too"""
+        log, = read_logs(FOLDER / "README.md")
+        self.assertEqual((log.start, log.changes, log.first, len(log.pulses), log.end),
+                         (7, [(0, FIRST_POSITION, resampler_step(-0.73), -0.73)], 16 * PERIOD, 1, "stopped"))
+
+    def test_steps_to_the_bit(self):
+        """The same as in Python: errors where the last bit matters, and what a real radio says about its rate and its frequency"""
+        half, chance = 15625 * 2.0 ** -51, random.Random(5)
+        errors = [0.0, 50.0, -50.0, half, 3 * half, 5 * half, -half, -3 * half, 3 * half * (1 + 2 ** -50), 1e-30, 1 / 3]
+        errors += [chance.uniform(-50, 50) for _ in range(6)] + [chance.uniform(-1, 1) for _ in range(6)]
+        for number, error in enumerate(errors):
+            rate, center, change = ((61.44e6, 1582.5e6, ""), (61440000.048, 1582.5e6, "rate 0.024"), (61.44e6, 1582.5e6 + 1.734, "freq 1.734"))[number % 3]
+            if abs(error) == 50:  # With the other rate it would be too much
+                rate, center, change = 61.44e6, 1582.5e6, ""
+            with self.subTest(error=error, change=change):
+                output, _ = self.run_it("--seconds", "0.001", "--correct", repr(error), "--correction-log", str(self.log), STAND_IN_CHANGE=change)
+                log = self.logged()
+                self.assertEqual(log.changes[0].ppm, error)
+                self.assertEqual((log.rate, log.center), (30.72e6 + 0.024 + 30.72e6 + 0.024 if rate != 61.44e6 else rate, center))
+                self.assertEqual(log.oscillator_steps(log.changes[0]), [int(value, 16) for value in re.findall(r"register \d+ is (\w+)", output)])
+        # That is why a double is not enough for the step
+        self.assertNotEqual(int((1 + errors[-1] * 1e-6) * 2.0 ** 56), resampler_step(errors[-1]))
+
+    def test_gps(self):
+        """The value of the GPS receiver gets there in small steps, whatever the radio refuses, without a gap in the samples"""
+        ppm = -0.0083
+        # In the first 30 s there are a pulse that is a bit wrong, one that is very wrong and has none behind it that would make up for it, and one second
+        # that is much too long
+        clock = f"{ppm} 0.9 8 shift 0.5,15 shift 30,16.1 lost 0,18.5 found 0,22 shift 120,38 slow 4,45 refuse 0,50 busy 0,55 ignore 0,60 saturated 0"
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", "4", STAND_IN_CLOCK=clock)
+        self.until(program, lambda text: text.count("change") >= 9)
+        settled = self.log.read_text().count("$pps")
+        self.until(program, lambda text: text.count("$pps") > settled + 12)
+        output, problems = self.stop(program)
+        self.assertEqual(problems.count("the radio has refused a correction"), 2, problems)
+        self.assertEqual(len(problems.splitlines()), 2, problems)
+        self.assertEqual(sorted(re.findall("stand-in for UHD: (slow|refuse|busy|ignore|shift|saturated) at", output)),
+                         ["busy", "ignore", "refuse", "saturated"] + ["shift"] * 3 + ["slow"])
+        self.check([])
+        log = self.logged()
+        errors = [change.ppm for change in log.changes]
+        self.assertEqual((errors[0], errors[1]), (0, -0.001))
+        self.assertLess(max(abs(b - a) for a, b in zip(errors, errors[1:])), 0.001 + 1e-9)
+        self.assertLess(abs(errors[-1] - ppm), 0.0009)  # 0.0005 is too little for a change, and 10 ns in 30 s are 0.0003
+        self.assertEqual(log.end, "stopped")
+        self.assertRegex(output, r"; correction \+0\.0000 ppm, waits for GPS\n")
+        self.assertRegex(output, rf"; correction {errors[-1]:.4f} ppm, from \d+ s of GPS\n")
+        # The samples of full scale while the stream opens do not count, only what comes later
+        self.assertRegex(output, r"ppm \(too large!\)")
+        self.assertGreater(output.index("ppm (too large!)"), output.index("stand-in for UHD: saturated at"))
+        # From one pulse to the next there are 61.44e6 corrected samples. N and its place are whole numbers, so over more seconds it gets better
+        good = [second for second in log.seconds if second.sample > log.raw_position(log.changes[-1].first)]
+        self.assertGreater(len(good), 9)
+        count = good[-1].number - good[0].number
+        self.assertLess(abs(log.corrected_position(good[-1].sample) - log.corrected_position(good[0].sample) - count * 61440000), 1 + 0.0009 * 61.44 * count)
+        self.assertEqual({pulse.number for pulse in log.pulses[-9:]}, {(log.pulses[-1].number - n) % 2 ** 32 for n in range(9)})
+
+    def test_gps_lost(self):
+        """The last value stays. And without any pulse it stays at 0"""
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", "4", STAND_IN_CLOCK="0.0025 0.9 38 lost 0,40 error 3")
+        self.until(program, lambda text: text.count("change") >= 4)
+        time.sleep(3.5)
+        output, problems = self.stop(program)
+        self.assertEqual(problems, "")
+        errors = [change.ppm for change in self.logged().changes]
+        self.assertEqual((len(errors), errors[:3]), (4, [0, 0.001, 0.002]))
+        self.assertAlmostEqual(errors[3], 0.0025, delta=0.0004)
+        self.assertTrue(output.splitlines()[-5].endswith(f"; correction {errors[3]:+.4f} ppm, no pulses from GPS"), output[-1000:])
+        for clock in ("0.7 0.9 0.1 lost 0", "60 0.9", "-150 0.9"):  # nothing, and what no oscillator is wrong by
+            with self.subTest(clock=clock):
+                program = self.start("--correct", "gps", "--correction-log", str(self.log), STAND_IN_CLOCK=clock)
+                time.sleep(4.5)
+                output, problems = self.stop(program)
+                self.assertEqual((problems, len(self.logged().changes)), ("", 1))
+
+    def test_with_the_file_of_the_receiver(self):
+        """Both threads want the same registers. The file still says how wrong the oscillator itself is"""
+        sent, nmea_log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
+        sent.write_text(nmea(points()[:60]))
+        program = self.start("--correct", "gps", "--gps", str(nmea_log), "--correction-log", str(self.log), STAND_IN_CLOCK="-0.0021 0.9", STAND_IN_GPS=f"200 {sent}")
+        self.until(program, lambda text: text.count("change") >= 4)
+        output, problems = self.stop(program)
+        self.assertEqual(problems, "")
+        self.check([])
+        self.assertEqual(len(read_positions(nmea_log)), 60)
+        self.assertAlmostEqual(clock_error(nmea_log), -0.0021e-6, delta=0.0011e-6)
+        self.assertRegex(output, r"; GPS: 12 satellites, oscillator -0\.00\d ppm; correction -0\.002\d ppm, from \d+ s of GPS\n")
+
+    def test_lost_blocks(self):
+        """The time is the number of the corrected sample, and says how many are missing"""
+        block = self.BLOCK
+        events = f"{3 * block} overflow {2 * block},{20 * block} jump {700 * block},{1000 * block} short 1000,{1001 * block} overflow {block}"
+        for change, clock in (("", "0.5 0.9"), ("rate 0.024", "0.5 100")):  # With 100 s some samples are missing if the rate is rounded
+            with self.subTest(change=change):
+                self.run_it("--seconds", "0.2", "--correct", "0.5", "--correction-log", str(self.log), STAND_IN_EVENTS=events, STAND_IN_CHANGE=change,
+                            STAND_IN_CLOCK=clock)
+                first = self.logged().first
+                self.assertGreater(first, 100 * 61440000 if change else 0)
+                self.check([(3 * block, 2 * block), (20 * block, 700 * block), (1000 * block + 1000, block - 1000 + block)])
+
+    def test_somebody_else(self):
+        """Then nobody knows any more which time the samples have"""
+        for event, message in (("start 0", "somebody else has switched the correction of the clock or the channelizer"),
+                               ("apply 0.3", "somebody else has changed the correction of the clock"),
+                               ("fifo 0", "a FIFO in the FPGA was full")):
+            for error in ("0.2", "gps"):
+                with self.subTest(event=event, error=error):
+                    output, problems = self.run_it("--correct", error, "--correction-log", str(self.log), code=1, STAND_IN_CLOCK=f"0.2 0.9 12 {event}")
+                    self.assertEqual(problems.count("usrp_source: "), 1, problems)
+                    self.assertIn(message, problems)
+                    self.assertIn("stand-in for UHD: stopped", output)
+                    self.assertIn(message, self.logged().end)
+                    with SampleRing.open(f"{self.file}-0", self.memory) as ring:
+                        self.assertEqual(ring.state, FAILED)
+                        self.assertGreater(ring.written, 0)
+
+    def test_slow_registers(self):
+        """An answer that takes 2 s holds up neither the samples nor the lines about them"""
+        program = self.start("--correct", "0.2", "--report", "1", "--correction-log", str(self.log), STAND_IN_CLOCK="0.2 0.9 12 hang 2000")
+        while "hang at" not in program.stdout.readline():
+            self.assertIsNone(program.poll())
+        begin, times, written = time.monotonic(), [], []
+        with SampleRing.open(f"{self.file}-0", self.memory) as ring:
+            pulses = self.log.read_text().count("$pps")
+            while time.monotonic() < begin + 1.5:
+                self.assertRegex(program.stdout.readline(), r"^\d.* s: 0 gaps .*; correction \+0\.2000 ppm\n")
+                times.append(time.monotonic())
+                written.append(ring.written)
+            self.assertLessEqual(self.log.read_text().count("$pps"), pulses + 1)  # It really did not get an answer
+        self.assertLess(max(np.diff([begin, *times])), 1)
+        self.assertGreater(min(np.diff(written)), 0)
+        self.until(program, lambda text: text.count("$pps") > pulses + 4)
+        self.assertEqual(self.stop(program)[1], "")
+        self.check([])
+
+    def test_registers_fail(self):
+        """The radio goes on with the correction that it has"""
+        program = self.start("--correct", "0.2", "--correction-log", str(self.log), STAND_IN_CLOCK="0.2 0.9 12 gone 5,20 gone 1000000")
+        silent = "the correction of the clock stays as it is until the radio answers: cannot read a register of the radio: the radio does not answer"
+        for message in (silent, "the radio answers again", silent):
+            self.assertIn(message, program.stderr.readline())
+        time.sleep(0.3)
+        self.assertIsNone(program.poll())
+        self.assertGreater(self.log.read_text().count("$pps"), 10)  # There were 6 before it was silent for the first time
+        output, problems = self.stop(program)
+        self.assertIn("cannot stop" if "cannot stop" in problems else "is still on: cannot write a register", problems)
+        self.assertIn("ppm; it stays as it is: cannot read a register of the radio: the radio does not answer\n", output)
+        self.assertEqual(self.logged().end, "cannot read a register of the radio: the radio does not answer")
+        self.check([])
+
+    def test_radio_refuses(self):
+        """Five times one after the other, and then it takes the step after all"""
+        refuse = ",".join(f"{second} refuse 0" for second in range(5, 60))
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", "1", STAND_IN_CLOCK=f"0.0012 0.9 {refuse}")
+        for _ in range(5):
+            self.assertIn("has refused a correction of +0.0010 ppm: it is too large", program.stderr.readline())
+        self.until(program, lambda text: text.count("change") >= 3)
+        time.sleep(0.3)
+        output, problems = self.stop(program)
+        self.assertEqual((problems, len(self.logged().changes)), ("", 3))
+        self.assertRegex(output, r"; correction \+0\.0000 ppm, from \d+ s of GPS; it stays as it is: the radio refuses to change it\n")
+        self.assertRegex(output, r"; correction \+0\.001\d ppm, from \d+ s of GPS\n")
+
+    def test_slow_apply(self):
+        """One that needs 2 s, and one whose answer gets lost. The program waits for them, and asks for nothing else until then"""
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), STAND_IN_CLOCK="0.0043 0.9 28 slow 25,28 unsure 0,55 unsure 0")
+        self.until(program, lambda text: text.count("change") >= 6)
+        output, problems = self.stop(program)
+        self.assertEqual(problems, "usrp_source: the radio takes very long for a change of the correction of the clock\n")
+        self.assertEqual(output.count("unsure at"), 2)
+        self.assertEqual([change.ppm for change in self.logged().changes][:5], [0, 0.001, 0.002, 0.003, 0.004])
+        self.check([])
+
+    def test_registers_fail_for_a_short_time(self):
+        """Also between an APPLY and its answer: nothing gets lost, and nothing is there twice"""
+        gone = ",".join(f"{second} gone {1 + number % 2}" for number, second in enumerate(range(33, 70, 5)))
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), STAND_IN_CLOCK=f"0.0083 0.9 {gone}")
+        self.until(program, lambda text: text.count("change") >= 10)
+        output, problems = self.stop(program)
+        self.assertEqual(problems, "")
+        self.assertGreater(output.count("gone at"), 5)
+        self.check([])
+        self.assertAlmostEqual(self.logged().changes[-1].ppm, 0.0083, delta=0.0009)
+
+    def test_file_fails(self):
+        program = self.start("--correct", "0.2", "--correction-log", "/dev/full", STAND_IN_CLOCK="0.2 0.9")
+        self.assertIn("nothing more about the correction of the clock in its file: No space", program.stderr.readline())
+        time.sleep(0.5)
+        output, problems = self.stop(program)
+        self.assertEqual(problems, "")
+        self.assertIn("; correction +0.2000 ppm; its file has ended: No space left on device\n", output)
+        self.check([])
+        output, problems = self.run_it("--correct", "0.2", "--correction-log", "/nowhere/x", code=1)
+        self.assertIn("cannot write /nowhere/x: No such", problems)
+        self.assertLess(output.index("correction on"), output.index("correction off"))
+
+    def test_not_possible(self):
+        """What --correct needs in the FPGA. And if something fails before the samples come, the correction is off again"""
+        for error, environment, message in (("0.2", dict(STAND_IN_FPGA="uncorrected"), "has no correction of the clock of version 1, so --correct is not possible"),
+                                            ("0.2", dict(STAND_IN_FPGA="none"), "has no channelizer of version 1"),
+                                            ("0.2", dict(STAND_IN_FPGA="stuck"), "does not keep what was written|cannot switch the correction"),
+                                            ("gps", {}, "no registers for a GPS receiver"),
+                                            ("gps", dict(STAND_IN_FPGA="old", STAND_IN_CLOCK="1 1"), "no registers for a GPS receiver"),
+                                            ("50", dict(STAND_IN_CHANGE="rate 0.024"), "takes no step that is more than 50 ppm away from 1"),
+                                            ("0.2", dict(STAND_IN_REFUSE="get_rx_stream"), "get_rx_stream was refused"),
+                                            ("0.2", dict(STAND_IN_REFUSE="issue_stream_cmd"), "issue_stream_cmd was refused")):
+            with self.subTest(error=error, **environment):
+                output, problems = self.run_it("--correct", error, code=1, **environment)
+                self.assertRegex(problems, message)
+                if "correction on" in output:
+                    self.assertEqual(re.findall("(?:channelizer|correction) (?:on|off)", output)[-2:], ["channelizer off", "correction off"], output)
+        for options in (("--correct", "50.001"), ("--correct", "-51"), ("--correct", "nan"), ("--correct", "GPS"), ("--correct", ""), ("--correct",),
+                        ("--correction-log", "x")):
+            with self.subTest(options=options):
+                program = self.start(*options)
+                self.assertIn("correct", program.communicate(timeout=20)[1])
+                self.assertEqual(program.returncode, 2)
+        program = subprocess.run([self.program, "--memory", self.memory, "--correct", "0.1"], capture_output=True, text=True)
+        self.assertEqual((program.returncode, "--correct is only for --channelizer" in program.stderr), (2, True))
+
+    def test_without_it(self):
+        """The same samples and steps as ever, with an image that can correct the clock and with one that cannot. What a killed program has left on goes off"""
+        for fpga in ("", "uncorrected", "left"):
+            with self.subTest(fpga=fpga):
+                output, problems = self.run_it("--seconds", "0.2", STAND_IN_FPGA=fpga)
+                self.check([], 1600)
+                self.assertEqual(problems, "")
+                self.assertEqual([int(value, 16) for value in re.findall(r"register \d+ is (\w+)", output)], self.CHANNELIZER.steps)
+                self.assertNotIn("correction on", output)
+                self.assertNotRegex(output, "correction [+-]")
+                self.assertEqual("correction off" in output, fpga == "left")
+                self.assertLess(output.index("register 102 is"), output.index("channelizer on"))
+
+
+class Registers(unittest.TestCase):
+    """The registers of the stand-in are as the document of clock_correction says"""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.program = str(Path(folder.name) / "registers")
+        subprocess.run(["g++", "-std=c++17", "-o", cls.program, FOLDER / "stand_in/registers_1_0.cpp", FOLDER / "stand_in/clock_correction_1_0.cpp"], check=True)
+
+    def run_it(self, commands: str, clock: str = "0 0.5") -> list:
+        """All that was read"""
+        result = subprocess.run([self.program, clock], input=commands, stdout=subprocess.PIPE, text=True, check=True, timeout=20).stdout
+        return [int(line) for line in result.splitlines() if line.isdigit()]
+
+    @staticmethod
+    def step(value: int) -> str:
+        return f"write 113 {value % 2 ** 32} write 114 {value >> 32} "
+
+    def test_limit(self):
+        """What is 50 ppm away is good, and one more is not. Neither for APPLY nor for switching it on"""
+        limit = ONE * 50 // 10 ** 6
+        for difference, good in ((limit, True), (-limit, True), (limit + 1, False), (-limit - 1, False), (-ONE, False)):
+            with self.subTest(difference=difference):
+                state, = self.run_it(self.step(ONE + difference) + "write 112 1 read 113")
+                self.assertEqual(state & 0xFF, 1 if good else 4)
+                *states, step, cleared = self.run_it(self.step(ONE) + "write 112 1 write 96 1 " + self.step(ONE + difference) +
+                                                     "write 115 1 read 113 read 113 read 114 write 117 1 read 113")
+                self.assertEqual([state & 0xFF for state in states], [3, 1] if good else [5, 5])
+                self.assertEqual((states[1] >> 32, step), (1, ONE + difference) if good else (0, ONE))
+                self.assertEqual(cleared & 0xFF, 1)
+
+    def test_positions(self):
+        """S0 is the beginning of a block, and P0 the exact sum of all steps before it"""
+        one, two = resampler_step(-31.4159), resampler_step(27.18)
+        read = "read 113 read 114 read 115 read 116 read 117 "
+        values = self.run_it(self.step(one) + "write 112 1 write 96 1 " + read + self.step(two) + "write 115 1 " + read * 2 + self.step(ONE) + "write 115 1 " +
+                             read * 2)
+        values = [values[n:n + 5] for n in range(0, len(values), 5)]
+        self.assertEqual([state >> 32 for state, *_ in values], [0, 0, 1, 1, 2])
+        self.assertEqual(values[0][1:], [one, 0, 17, 0])
+        (_, step, first, whole, fraction), last = values[2], values[4]
+        self.assertEqual((step, first % PERIOD), (two, 0))
+        self.assertGreater(first, 0)
+        self.assertEqual((whole << 56) + fraction, FIRST_POSITION + first * one)
+        self.assertEqual((last[3] << 56) + last[4], FIRST_POSITION + first * one + (last[2] - first) * two)
+
+    def test_refused(self):
+        begin = self.step(ONE + 5) + "write 112 1 write 96 1 "
+        states = self.run_it(begin + "run 1 write 112 0 read 113 write 117 1 run 0 write 112 0 read 113")
+        self.assertEqual([state & 0xFF for state in states], [0x21, 0])  # not while a stream runs
+        self.assertEqual((states[1] >> 16) % 2 ** 16, ((states[0] >> 16) + 1) % 2 ** 16)  # Each time it begins again
+        states = self.run_it(begin + "write 115 1 write 115 1 read 113 read 113", "0 0.5")
+        self.assertEqual([state & 0xFF for state in states], [0x83, 0x81])  # The first one still happens
+        self.assertEqual(states[1] >> 32, 1)
+
+    def test_in_force(self):
+        """A start uses the step of the last APPLY, or that with which it was switched on, and not one that was only written. It can always be switched off"""
+        begin, start = self.step(ONE + 5) + "write 112 1 read 114 ", "write 96 1 read 113 read 114 read 116 write 96 0 "
+        values = self.run_it(begin + self.step(ONE + 6) + start + "write 115 1 read 113 read 114 " + self.step(0) + start + "write 115 1 write 112 0 read 113 read 114")
+        self.assertEqual([value & 0xFFFFFFFF0000FFFF if number in (1, 4, 6, 9) else value for number, value in enumerate(values)],
+                         [ONE + 5, 1, ONE + 5, 17, 1, ONE + 6, 1, ONE + 6, 17, 4, ONE])
+
+    def test_counters(self):
+        """S, N and T at the same moment, and a pulse with N and T"""
+        s, n, t, number, first, clock = self.run_it(self.step(resampler_step(-40)) + "write 112 1 write 96 1 " + "read 113 " * 9 +
+                                                    "write 116 1 read 118 read 119 read 120 read 123 read 121 read 122", "-40 0.5")[9:]
+        self.assertLess(abs((n - 17) / Fraction(resampler_step(-40), ONE) - s), 1)
+        self.assertAlmostEqual(n, 4.5 * 61.44e6 * (1 - 40e-6), delta=1)
+        self.assertAlmostEqual((clock + (number >> 32) / 5 - t) / 40e6, (first - n) / 61.44e6, delta=2e-8)
+
+    def test_without_the_correction(self):
+        """Step 1 and zeros. The steps of the oscillators are used as ever"""
+        self.assertEqual(self.run_it("write 96 1 read 113 read 114 read 115 read 116 read 117 write 98 5 read 98 write 99 7 read 98")[1:],
+                         [ONE, 0, 0, 0, 0, 7 << 32 | 5])
 
 
 if __name__ == "__main__":

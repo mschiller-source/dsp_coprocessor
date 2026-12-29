@@ -76,7 +76,8 @@ answer that takes the same way as the pointers of a FIFO.
 
 Vivado needs `fifo_async_1_0.xdc` and `sync_bits_1_0.xdc`, which are next to the VHDL files, for every instance:
 `read_xdc -ref`, as in `vivado/build_ooc.tcl`. They limit the delay of the counts and of the RAM (`set_max_delay -datapath_only`), and how far
-the bits of a count can be apart (`set_bus_skew`). They ask Vivado for the periods, so there is nothing to change when the clocks do.
+the bits of a count can be apart (`set_bus_skew`). They ask Vivado for the periods, so there is nothing to change when the clocks do. If one of
+the pins has several clocks, because there is a BUFGMUX before it, the shortest period counts.
 
 ## Known issues
 

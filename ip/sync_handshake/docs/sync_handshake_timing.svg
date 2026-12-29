@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="942.5" height="398" viewBox="0 0 942.5 398" font-family="Helvetica, Arial, sans-serif" fill="#1f2933" role="img">
+<!-- Drawn by scripts/generate_timing.py, do not edit. Copyright (c) 2026, Matthew Schiller. SPDX-License-Identifier: BSD-2-Clause -->
+<title>Two words, one right after the other. Both sides have the same clock.</title>
+<rect width="942.5" height="398" fill="#ffffff"/>
+<text x="12" y="22" font-size="14" font-weight="bold">Two words, one right after the other. Both sides have the same clock.</text>
+<text x="196.5" y="46" font-size="11" text-anchor="end" fill="#667085">clock</text>
+<line x1="206.5" y1="54" x2="206.5" y2="392" stroke="#e4e7ec"/>
+<text x="221.5" y="46" font-size="11" text-anchor="middle" fill="#667085">0</text>
+<line x1="236.5" y1="54" x2="236.5" y2="392" stroke="#e4e7ec"/>
+<text x="251.5" y="46" font-size="11" text-anchor="middle" fill="#667085">1</text>
+<line x1="266.5" y1="54" x2="266.5" y2="392" stroke="#e4e7ec"/>
+<text x="281.5" y="46" font-size="11" text-anchor="middle" fill="#667085">2</text>
+<line x1="296.5" y1="54" x2="296.5" y2="392" stroke="#e4e7ec"/>
+<text x="311.5" y="46" font-size="11" text-anchor="middle" fill="#667085">3</text>
+<line x1="326.5" y1="54" x2="326.5" y2="392" stroke="#e4e7ec"/>
+<text x="341.5" y="46" font-size="11" text-anchor="middle" fill="#667085">4</text>
+<line x1="356.5" y1="54" x2="356.5" y2="392" stroke="#e4e7ec"/>
+<text x="371.5" y="46" font-size="11" text-anchor="middle" fill="#667085">5</text>
+<line x1="386.5" y1="54" x2="386.5" y2="392" stroke="#e4e7ec"/>
+<text x="401.5" y="46" font-size="11" text-anchor="middle" fill="#667085">6</text>
+<line x1="416.5" y1="54" x2="416.5" y2="392" stroke="#e4e7ec"/>
+<text x="431.5" y="46" font-size="11" text-anchor="middle" fill="#667085">7</text>
+<line x1="446.5" y1="54" x2="446.5" y2="392" stroke="#e4e7ec"/>
+<text x="461.5" y="46" font-size="11" text-anchor="middle" fill="#667085">8</text>
+<line x1="476.5" y1="54" x2="476.5" y2="392" stroke="#e4e7ec"/>
+<text x="491.5" y="46" font-size="11" text-anchor="middle" fill="#667085">9</text>
+<line x1="506.5" y1="54" x2="506.5" y2="392" stroke="#e4e7ec"/>
+<text x="521.5" y="46" font-size="11" text-anchor="middle" fill="#667085">10</text>
+<line x1="536.5" y1="54" x2="536.5" y2="392" stroke="#e4e7ec"/>
+<text x="551.5" y="46" font-size="11" text-anchor="middle" fill="#667085">11</text>
+<line x1="566.5" y1="54" x2="566.5" y2="392" stroke="#e4e7ec"/>
+<text x="581.5" y="46" font-size="11" text-anchor="middle" fill="#667085">12</text>
+<line x1="596.5" y1="54" x2="596.5" y2="392" stroke="#e4e7ec"/>
+<text x="611.5" y="46" font-size="11" text-anchor="middle" fill="#667085">13</text>
+<line x1="626.5" y1="54" x2="626.5" y2="392" stroke="#e4e7ec"/>
+<text x="641.5" y="46" font-size="11" text-anchor="middle" fill="#667085">14</text>
+<line x1="656.5" y1="54" x2="656.5" y2="392" stroke="#e4e7ec"/>
+<text x="671.5" y="46" font-size="11" text-anchor="middle" fill="#667085">15</text>
+<line x1="686.5" y1="54" x2="686.5" y2="392" stroke="#e4e7ec"/>
+<text x="701.5" y="46" font-size="11" text-anchor="middle" fill="#667085">16</text>
+<line x1="716.5" y1="54" x2="716.5" y2="392" stroke="#e4e7ec"/>
+<text x="731.5" y="46" font-size="11" text-anchor="middle" fill="#667085">17</text>
+<line x1="746.5" y1="54" x2="746.5" y2="392" stroke="#e4e7ec"/>
+<text x="761.5" y="46" font-size="11" text-anchor="middle" fill="#667085">18</text>
+<line x1="776.5" y1="54" x2="776.5" y2="392" stroke="#e4e7ec"/>
+<text x="791.5" y="46" font-size="11" text-anchor="middle" fill="#667085">19</text>
+<line x1="806.5" y1="54" x2="806.5" y2="392" stroke="#e4e7ec"/>
+<text x="821.5" y="46" font-size="11" text-anchor="middle" fill="#667085">20</text>
+<line x1="836.5" y1="54" x2="836.5" y2="392" stroke="#e4e7ec"/>
+<text x="851.5" y="46" font-size="11" text-anchor="middle" fill="#667085">21</text>
+<line x1="866.5" y1="54" x2="866.5" y2="392" stroke="#e4e7ec"/>
+<text x="881.5" y="46" font-size="11" text-anchor="middle" fill="#667085">22</text>
+<line x1="896.5" y1="54" x2="896.5" y2="392" stroke="#e4e7ec"/>
+<text x="911.5" y="46" font-size="11" text-anchor="middle" fill="#667085">23</text>
+<text x="196.5" y="76" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_clk</text>
+<polyline points="206.5,80 206.5,62 221.5,62 221.5,80 236.5,80 236.5,80 236.5,62 251.5,62 251.5,80 266.5,80 266.5,80 266.5,62 281.5,62 281.5,80 296.5,80 296.5,80 296.5,62 311.5,62 311.5,80 326.5,80 326.5,80 326.5,62 341.5,62 341.5,80 356.5,80 356.5,80 356.5,62 371.5,62 371.5,80 386.5,80 386.5,80 386.5,62 401.5,62 401.5,80 416.5,80 416.5,80 416.5,62 431.5,62 431.5,80 446.5,80 446.5,80 446.5,62 461.5,62 461.5,80 476.5,80 476.5,80 476.5,62 491.5,62 491.5,80 506.5,80 506.5,80 506.5,62 521.5,62 521.5,80 536.5,80 536.5,80 536.5,62 551.5,62 551.5,80 566.5,80 566.5,80 566.5,62 581.5,62 581.5,80 596.5,80 596.5,80 596.5,62 611.5,62 611.5,80 626.5,80 626.5,80 626.5,62 641.5,62 641.5,80 656.5,80 656.5,80 656.5,62 671.5,62 671.5,80 686.5,80 686.5,80 686.5,62 701.5,62 701.5,80 716.5,80 716.5,80 716.5,62 731.5,62 731.5,80 746.5,80 746.5,80 746.5,62 761.5,62 761.5,80 776.5,80 776.5,80 776.5,62 791.5,62 791.5,80 806.5,80 806.5,80 806.5,62 821.5,62 821.5,80 836.5,80 836.5,80 836.5,62 851.5,62 851.5,80 866.5,80 866.5,80 866.5,62 881.5,62 881.5,80 896.5,80 896.5,80 896.5,62 911.5,62 911.5,80 926.5,80" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="196.5" y="106" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_valid</text>
+<polyline points="206.5,110 236.5,110 236.5,92 596.5,92 596.5,110 926.5,110" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="196.5" y="136" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">i_data</text>
+<rect x="207.5" y="122" width="28" height="18" fill="#eef0f3"/>
+<polygon points="239.5,122 263.5,122 266.5,131 263.5,140 239.5,140 236.5,131" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="251.5" y="135" font-size="11" text-anchor="middle">D1</text>
+<polygon points="269.5,122 593.5,122 596.5,131 593.5,140 269.5,140 266.5,131" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="431.5" y="135" font-size="11" text-anchor="middle">D2</text>
+<rect x="597.5" y="122" width="328" height="18" fill="#eef0f3"/>
+<text x="196.5" y="166" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_ready</text>
+<polyline points="206.5,152 266.5,152 266.5,170 566.5,170 566.5,152 596.5,152 596.5,170 896.5,170 896.5,152 926.5,152" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="196.5" y="196" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">word that stands still</text>
+<polygon points="209.5,182 263.5,182 266.5,191 263.5,200 209.5,200 206.5,191" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="236.5" y="195" font-size="11" text-anchor="middle">0</text>
+<polygon points="269.5,182 593.5,182 596.5,191 593.5,200 269.5,200 266.5,191" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="431.5" y="195" font-size="11" text-anchor="middle">D1</text>
+<polygon points="599.5,182 923.5,182 926.5,191 923.5,200 599.5,200 596.5,191" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="761.5" y="195" font-size="11" text-anchor="middle">D2</text>
+<text x="196.5" y="226" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">flag</text>
+<polyline points="206.5,230 266.5,230 266.5,212 596.5,212 596.5,230 926.5,230" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="196.5" y="271" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">flag as i_clk_out sees it</text>
+<polyline points="206.5,275 386.5,275 386.5,257 716.5,257 716.5,275 926.5,275" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="196.5" y="301" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_valid</text>
+<polyline points="206.5,305 416.5,305 416.5,287 446.5,287 446.5,305 746.5,305 746.5,287 776.5,287 776.5,305 926.5,305" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+<text x="196.5" y="331" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">o_data</text>
+<polygon points="209.5,317 413.5,317 416.5,326 413.5,335 209.5,335 206.5,326" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="311.5" y="330" font-size="11" text-anchor="middle">0</text>
+<polygon points="419.5,317 743.5,317 746.5,326 743.5,335 419.5,335 416.5,326" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="581.5" y="330" font-size="11" text-anchor="middle">D1</text>
+<polygon points="749.5,317 923.5,317 926.5,326 923.5,335 749.5,335 746.5,326" fill="#d9e8fb" stroke="#1f2933" stroke-width="1.2"/>
+<text x="836.5" y="330" font-size="11" text-anchor="middle">D2</text>
+<text x="196.5" y="376" font-size="12" text-anchor="end" font-family="Menlo, Consolas, monospace">flag back at i_clk_in</text>
+<polyline points="206.5,380 536.5,380 536.5,362 866.5,362 866.5,380 926.5,380" fill="none" stroke="#1f2933" stroke-width="1.5"/>
+</svg>

@@ -40,7 +40,8 @@ flowchart LR
   in the DSP.
 - **Two results from one sample:** with a step below 1 the next result can still lie before the same newest sample. The filters keep their samples
   in a clock without a new one, so the second result needs no more DSPs, only one more clock. The next sample waits in the FIFO for so long.
-- **The core knows nothing of packets with headers.** `resampler_core_1_0` can be used without `pkt_shell`, for example in the FPGA of a radio.
+- **The core knows nothing of packets with headers.** `resampler_core_1_0` can be used without `pkt_shell`. For the FPGA of a radio there is
+  a smaller one, see [A stream that never ends](#a-stream-that-never-ends).
 
 ## Settings
 
@@ -153,12 +154,145 @@ saturate, use an output shift of 1 or 2.
 
 - **It cannot raise the sample rate more than to twice the rate.** A step below 1/2 is refused, and the packet ends with the error flag.
 - **It does not filter.** What is in the input above half of the output rate aliases. `DownConverter` designs the FIR for the output rate.
-- **The step cannot change inside a packet.** A clock that drifts needs a new packet with a new step from time to time.
+- **The step cannot change inside a packet.** A clock that drifts needs a new packet with a new step from time to time. In
+  [resampler_stream](#a-stream-that-never-ends) it can.
 - **The header goes on as it came in.** Its time, sample rate and number of samples are those of the input of the route.
   [`Flow`](../../../docs/requirements.md#sample-rate-time-and-frequency-of-the-results) works out those of the results.
 - **A packet that is too short looks like one with a wrong step:** one empty word with the error flag. Compare its length before sending it.
 - **This block cannot be on only one of the ways of two streams that part and meet again.** The route can hang, see
   [pkt_router](../../pkt_router/docs/pkt_router_1_0.md#streams-that-part-and-meet-again). The Python driver refuses it.
+
+## A stream that never ends
+
+`resampler_stream_1_0` has the same filters, without packets. It is for the FPGA of a radio whose oscillator is a little too fast or too slow: the
+samples come from the converter without an end, the step is very close to 1, and it changes from time to time, when somebody has measured the
+oscillator again.
+
+```mermaid
+flowchart LR
+  in(["i_i, i_q<br/>16 bits"]) --> hb["Half-band filter<br/>17 DSPs"]
+  step(["i_step<br/>i_change"]) --> pos["Position of the<br/>next result, 56 bits<br/>behind the point"]
+  pos -- "wait for a<br/>second result" --> in
+  hb -- "22 bits, first the two<br/>samples of I, then of Q" --> wi["Window of I"] & wq["Window of Q"]
+  wi & wq -- "one after<br/>the other" --> far["Farrow filter<br/>24 DSPs"]
+  pos -- "nu, the same<br/>for I and Q" --> far
+  far --> round["Rounded to<br/>16 bits"] --> out(["o_i, o_q"])
+  pos --> change(["S0, P0, step"])
+```
+
+- **I and Q share the filters.** So a sample takes two clocks, and half of the DSPs are enough. For 61.44 MSPS the clock needs at least 122.9 MHz. It is
+  made for 200 MHz.
+- **The words are narrower:** 20 bits in the filters and 22 between them, so that each multiplier fits into one DSP48E1 of a 7 series FPGA, which has
+  25 x 18 bits.
+- **There is no way to stop the results.** Whoever takes them has to be fast enough. `o_ready` stops the samples, for two clocks after each one.
+
+### Positions
+
+**Result S is the value of the signal at the position P(S)**, counted in samples from the reset on:
+
+    P(0) = 17
+    P(S + 1) = P(S) + the step in use at result S
+
+Nothing is rounded in it, ever. From one change of the step to the next one it is `P(S) = P0 + (S - S0) * step`, exact to the last of the 56 bits. S0, P0 and
+the step are at the output, and change together in one clock. With them a program can work out later, to the bit, where each result was.
+
+The filter itself gets the first 19 bits behind the point, so a result is at most 2^-19 samples before its position. This error does not
+add up.
+
+### A new step
+
+1. Put it on `i_step`, and set `i_change` to 1.
+2. It is used from the next result on whose number is a multiple of `g_period`. That is decided in one single clock, that of the last result
+   before it. If `i_change` comes later, the step before stays in use for another period.
+3. `o_changed` is 1 for a clock: the one in which result S0 is at the output. From this clock on S0, P0 and the step are the new ones.
+4. Set `i_change` to 0, for at least one clock. Until then the same step is not taken again.
+
+The first step is what is at `i_step` in the first clock after a reset. It gives no `o_changed`. An `i_change` that is already 1 then is for result
+`g_period`.
+
+### Timing
+
+![Samples and results, with a change of the step](resampler_stream_timing.svg)
+
+With a step of 0.75 some samples have a second result. The next ones wait for it, as x37 does here. With 1.25 some samples have no result, which is the
+gap between y7 and y8.
+
+- **Latency:** 46 clocks from the one in which the last sample that a result needs is taken. It is always the same, but for a second result from
+  the same sample, which comes 2 clocks later.
+- **The first result** needs samples 0 to 35.
+- **In a radio with 61.44 MSPS and a clock with 200 MHz** a sample comes every 3.25 clocks and takes 2, so there is room for any step from 0.62 on. In the
+  simulation, with steps up to 50 ppm from 1, at most 2 samples waited in the FIFO in front of it. More only if they were there at the reset.
+
+### Its generics and ports
+
+| Generic | Type | Default | Description |
+| --- | --- | --- | --- |
+| g_period | `positive` | `7680` | The step can change at results with a number that is a multiple of it |
+
+| Port | Direction | Type | Description |
+| --- | --- | --- | --- |
+| i_clk | in | `std_logic` | Clock |
+| i_reset | in | `std_logic` | Synchronous reset, active high. One clock is enough |
+| i_step | in | `unsigned(63 downto 0)` | Samples for each result, times 2^56. Must stay as it is while `i_change` is 1 |
+| i_change | in | `std_logic` | A new step waits |
+| o_changed | out | `std_logic` | One clock: the new step is in use |
+| o_change_number | out | `unsigned(63 downto 0)` | S0: number of the first result with the step in use |
+| o_change_whole | out | `unsigned(63 downto 0)` | P0: its position, whole samples. 17 after a reset |
+| o_change_fraction | out | `unsigned(55 downto 0)` | P0: the 56 bits behind the point |
+| o_step | out | `unsigned(63 downto 0)` | The step in use |
+| o_count | out | `unsigned(63 downto 0)` | Number of results before this clock. While `o_valid` is 1 it is the number of the result at the output |
+| i_valid | in | `std_logic` | There is a sample |
+| o_ready | out | `std_logic` | It is taken. 0 during a reset |
+| i_i, i_q | in | `signed(15 downto 0)` | The sample |
+| o_valid | out | `std_logic` | A result, never two clocks in a row |
+| o_new_step | out | `std_logic` | This is result S0 of a change. The same as `o_changed` |
+| o_i, o_q | out | `signed(15 downto 0)` | The result, rounded to the nearest number, or the even one from the middle |
+| o_saturated | out | `std_logic` | I or Q was too large, and is the largest or smallest number that fits. Only while `o_valid` is 1 |
+
+### Accuracy
+
+The error of the filters, with their coefficients of 18 bits:
+
+| Highest frequency, relative to the rate | Largest error | Mean error |
+| --- | --- | --- |
+| 1/3 | -85 dB | -87 dB |
+| 0.35 | -81 dB | -87 dB |
+| 0.386 | -80 dB | -82 dB |
+
+The largest one is for the worst position between two samples, and the mean one over all of them. Both are for the worst frequency up to the one in the
+table. The frequency 0.386 itself has -80 and -86 dB.
+
+The rounding comes on top. It was measured with the model and the exact values of tones and of noise, in 26,000 results with a step 50 ppm below 1, so
+that they are at all places between two samples. 1 LSB is the last of the 16 bits of a sample. All values are for I, and the same for Q:
+
+- **The rounding inside the filters** has a deviation of only 0.026 LSB, and is always below 0.17 LSB. More than 20 bits would gain nothing.
+- **Noise** from 0 to 0.386 of the rate, with a deviation of 6000 LSB: the results have an error with a deviation of 0.46 LSB. That is the rounding of the samples to
+  16 bits (0.29), that of the results (0.29), and the filters. A converter with 12 bits has 4.6 LSB of its own.
+- **A tone of nearly full scale** at 0.37 of the rate, where the filters are at their worst: the results are up to 4.3 LSB from the exact values. That is
+  1/7000 of the tone.
+
+### Known issues of the stream
+
+- **It does not check the step.** The results are right for any step up to 254 (tested from 0.02 on), but a small one needs many clocks for a sample. The block
+  around it has to refuse what the radio cannot need.
+- **There is no output for the number of samples.** The position P0 of a change is the way to find out where the results are.
+
+### Size of the stream
+
+Alone in an XC7K325T-2 (Vivado 2026.1, placed and routed, without the wires to other blocks):
+
+| Clock | Setup slack | DSP48E1 | LUTs | Registers | Block RAMs |
+| --- | --- | --- | --- | --- | --- |
+| 200 MHz | +2.06 ns | 41 | 667, of which 334 are shift registers | 4,186 | 0 |
+| 222 MHz | +1.43 ns | 41 | 667 | 4,186 | 0 |
+| 286 MHz | +0.77 ns | 41 | 676 | 4,186 | 0 |
+
+Vivado stops when the timing is met, so these are not limits.
+
+- **The cascades have 9, 8, and 5 times 4 DSPs,** and 4 DSPs are on their own. So each one fits into a DSP column, wherever it is.
+- **Each cascade has registers of its own for its samples,** and each of the last 4 DSPs one for nu. The placer can put them next to the DSPs. That is worth
+  most in a full FPGA, where the cascades are far apart.
+- **The reset only goes to what controls the filters.** The samples in them do not need one.
 
 ## Size
 
@@ -170,3 +304,8 @@ As part of the routed [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#size)
 `python run.py "*pkt_resampler*"` compares it with the Python model, bit for bit, for all kinds of steps and starts, and with the exact values of
 tones. It draws the plot above in `vunit_out/resampler.png`. `down_converter_new_rate` is a test of the resampler behind the FIR in
 [dsp_coproc](../../dsp_coproc/docs/dsp_coproc_1_0.md#test).
+
+`python run.py "*resampler_stream*"` compares the stream with `resampler_stream_1_0.py`, bit for bit: any steps, pauses and resets, a new step in each clock
+around a boundary, results exactly at a sample and 2^-56 beside it, the largest signals there are, the 64 bits of the counters, and 61.44 MSPS from
+a FIFO at 200 MHz. In every clock it looks at whether S0, P0 and the step belong together. `python -m unittest dsp_coproc_python.test_resampler_stream_1_0`
+compares the model with exact values.
