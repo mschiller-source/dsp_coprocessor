@@ -12,6 +12,7 @@
 #include <getopt.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -2129,16 +2130,43 @@ void run(settings wanted, const sample_memory &memory) {
     running.samples->end(SAMPLE_RING_ENDED);
 }
 
+/* A file gets all of its room now. Otherwise Linux would kill the program without a word when a sample finds none. 0, or what went wrong */
+int reserve(const std::string &path, uint64_t bytes) {
+    struct stat info;
+    if (stat(path.c_str(), &info) < 0)
+        return errno;
+    if (!S_ISREG(info.st_mode))
+        return 0;
+    /* Not left to posix_fallocate: that takes all there is before it gives up, and for this time other programs have nothing */
+    struct statvfs room;
+    if (statvfs(path.c_str(), &room) == 0 && bytes > uint64_t{512} * static_cast<uint64_t>(info.st_blocks) + uint64_t{room.f_bavail} * room.f_frsize)
+        return ENOSPC;
+    const int file = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (file < 0)
+        return errno;
+    const int problem = posix_fallocate(file, 0, static_cast<off_t>(bytes));
+    close(file);
+    return problem;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
     const settings wanted = read_options(argc, argv);
+    const bool is_new = access(wanted.memory.c_str(), F_OK) < 0;
     sample_memory memory;
     if (sample_memory_open(&memory, wanted.memory.c_str(), static_cast<size_t>(wanted.bytes), wanted.cached) < 0) {
         std::fprintf(stderr, "usrp_source: %s: %s\n", wanted.memory.c_str(), std::strerror(errno));
         return 1;
     }
     const std::unique_ptr<sample_memory, memory_closer> closer(&memory);
+    if (const int problem = reserve(wanted.memory, memory.ring.bytes)) {
+        std::fprintf(stderr, "usrp_source: %s with %.0f MB: %s\n", wanted.memory.c_str(), static_cast<double>(memory.ring.bytes) / 1e6,
+                     std::strerror(problem));
+        if (is_new)
+            unlink(wanted.memory.c_str());
+        return 1;
+    }
     struct sigaction action = {};
     action.sa_handler = on_signal;
     sigaction(SIGINT, &action, nullptr);

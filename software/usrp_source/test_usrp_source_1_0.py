@@ -7,6 +7,7 @@ import os
 import random
 import re
 import resource
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -294,6 +295,15 @@ class Source(unittest.TestCase):
         self.assertEqual((there[0], there[-1]), (before[0], before[-1]))
         self.assertLess(set(there), set(before))
 
+    def test_too_little_memory(self):
+        """It says so at once, before it uses the radio, and leaves no file"""
+        bytes_ = shutil.disk_usage("/dev/shm").free + (1 << 26)
+        program = self.start("--bytes", str(bytes_))
+        output, problems = program.communicate(timeout=20)
+        self.assertEqual((program.returncode, output), (1, ""))
+        self.assertRegex(problems, f"^usrp_source: {self.memory} with \\d+ MB: No space left on device\n$")
+        self.assertFalse(Path(self.memory).exists())
+
     def test_nobody_reads_the_lines(self):
         """As when a terminal stands still: the samples go on, the program can be stopped, and of the lines the last ones are there"""
         program = self.start("--report", "0.0005")
@@ -346,6 +356,7 @@ class Bands(Source):
     # Those of the wide stream are not for this one
     test_all_samples = test_gps = test_other_formats = test_frames = test_lost_samples = test_around_the_end_after_a_gap = test_lost_more_than_the_ring = None
     test_the_radio_fails = test_refused_settings = test_options = test_stopped = test_nobody_reads_the_lines = test_lines_that_are_left_out = None
+    test_too_little_memory = None
     test_gps_without_a_position = test_gps_fails = None
 
     def start(self, *options, **environment) -> subprocess.Popen:

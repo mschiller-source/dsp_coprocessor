@@ -51,7 +51,7 @@ jobs:
     timeout-minutes: 20
     container:
       image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
-      options: --user root  # the checkout belongs to another user than the one of the image
+      options: --user root --shm-size 512m  # the checkout belongs to another user than the one of the image
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -82,7 +82,7 @@ jobs:
         part: [signals, coprocessor, dma, radio, blocks]  # PARTS in run.py
     container:
       image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
-      options: --user root
+      options: --user root --shm-size 512m
     env:
       VUNIT_SIMULATOR: ${{ matrix.simulator }}
       TEST_PATTERN: ${{ inputs.test_pattern }}
