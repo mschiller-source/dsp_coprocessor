@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """The program that records rings of samples: every sample at its place, and all that is missing in the list"""
+import contextlib
 import datetime
 import json
 import os
@@ -82,15 +83,21 @@ class Radio:
             thread.join()
 
 
+def build(folder: str) -> tuple:
+    """(record_samples, the disk with problems for LD_PRELOAD)"""
+    program, disk = str(Path(folder) / "record_samples"), str(Path(folder) / "disk.so")
+    subprocess.run(["make", "-s", "-C", str(SOFTWARE / "sample_ring"), f"BUILD={folder}"], check=True)
+    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", "-o", disk,
+                    str(SOFTWARE / "sample_ring" / "stand_in" / "disk_1_0.c")], check=True)
+    return program, disk
+
+
 class Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        subprocess.run(["make", "-s", "-C", str(SOFTWARE / "sample_ring"), f"BUILD={folder.name}"], check=True)
-        cls.program, cls.disk = str(Path(folder.name) / "record_samples"), str(Path(folder.name) / "disk.so")
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", "-o", cls.disk,
-                        str(SOFTWARE / "sample_ring" / "stand_in" / "disk_1_0.c")], check=True)
+        cls.program, cls.disk = build(folder.name)
 
     def setUp(self):
         memory, disk = tempfile.TemporaryDirectory(dir="/dev/shm"), tempfile.TemporaryDirectory()
@@ -500,6 +507,29 @@ class Ends(Case):
                 self.assertEqual((found["state"], found["reason"]), (state, "stopped by a signal"))
                 self.assertGreater(found["seconds"], 0.1)
 
+    def test_parent(self):
+        """With --parent it ends when the program that has started it is killed, also while it waits. Without it, it goes on"""
+        radio = self.radio()
+        names = [f"{self.shared}/ring-{n}" for n in range(3)]
+        for waits in (False, True):
+            with self.subTest(waits=waits), contextlib.nullcontext() if waits else radio.running():
+                script = f'"$@" --parent $$ {self.folder} {" ".join(names)} & wait'
+                shell = subprocess.Popen(["sh", "-c", script, "sh", self.program, "--memory", f"{self.shared}/memory"], stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True)
+                self.addCleanup(shell.communicate)
+                self.addCleanup(shell.kill)
+                if waits:
+                    self.assertIn("waiting for samples", shell.stdout.readline())
+                else:
+                    self.begun(shell, 0.1)
+                shell.kill()
+                said = shell.stdout.read()      # until the recorder has ended too
+                self.assertIn("stopped before there were samples" if waits else " s in ", said)
+            if not waits:
+                self.assertEqual(self.check(radio)["reason"], "stopped by a signal")
+                self.folder = self.folder.with_name("another")
+        self.assertFalse(self.folder.exists())
+
     def test_writer_ends(self):
         """The last samples of it are there too, as far as all rings have them"""
         for state, options, code, expected, reason in ((ENDED, (), 0, "complete", "the program that writes the samples has ended"),
@@ -578,6 +608,26 @@ class Ends(Case):
         self.assertEqual((found["state"], found["reason"]), ("stopped", "no new samples for 1.0 s"))
         for entry, ring in zip(found["files"], radio.rings):
             self.assertEqual(round(entry["begin"] * ring.rate) + entry["samples"], ring.written)
+
+    def test_room_for_others(self):
+        """--keep: it ends as with SIGINT when another program has filled the disk so far, and does not begin with less"""
+        free, radio = self.folder.with_name("free"), self.radio()
+        for options, code, state in (((), 0, "complete"), (("--seconds", 100), 1, "stopped")):
+            with self.subTest(options=options), radio.running():
+                self.folder = self.folder.with_name(state)
+                free.write_text("2e9")
+                program = self.start("--keep", 1e9, *options, DISK_FREE=str(free))
+                self.begun(program, 2.5)        # It has looked at least once
+                free.write_text("1e9")
+                output, problems = self.ended(program, code)
+                found, reason = self.description(), "there is no more room: the last 1 GB always stays free"
+                self.assertEqual((found["state"], found["reason"]), (state, reason))
+                self.assertIn(reason, problems if code else output)
+        self.check(radio)
+        self.folder = self.folder.with_name("another")
+        with radio.running():
+            self.assertIn("has only room for 0.0 GB", self.ended(self.start("--keep", 1e9, DISK_FREE=str(free)), 1)[1])
+        self.assertFalse(self.folder.exists())
 
     def test_full_disk(self):
         """What recording.json says is there, although there was no room for it either. Or the error comes later, as from a file server, and the

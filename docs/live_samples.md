@@ -299,7 +299,8 @@ Both programs write one every 10 s, or as `--report` says:
 ## Recording
 
 `record_samples` writes the rings into files, for as long as there is room. So a small computer can stand at a window with the radio, and the receiver works on the
-samples later, on a PC. It needs nothing but a C compiler, and also takes the ring of the wide stream, or that of `play_samples`.
+samples later, on a PC. It needs nothing but a C compiler, and also takes the ring of the wide stream, or that of `play_samples`. The
+[page of the radio](radio_view.md#recordings) can start it too, and sends the files to a browser.
 
 **Nobody has tried this yet with a real radio or on a Raspberry Pi, and with a file server only for 8 s.** On a PC, with three rings that a program filled in real time, it took 7 %
 of one core for a minute, and Linux kept no more than 160 MB of the files in memory.
@@ -328,6 +329,8 @@ kill %1
   then.
 - **It ends** after `--seconds`, with Ctrl+C, when the program with the radio ends or sends nothing for 3 s, or when a file does not take any more. The files are equally
   long then too, and `recording.json` says why it has ended. The code is 0 if the recording is complete, and 1 if it has stopped early.
+- **`--keep 1e9`** leaves 1 GB of the disk free, for example if it is the one of the system. It looks every 2 s, so it also ends if other programs have filled the disk.
+  Without `--seconds` the recording is complete then.
 - **When the power goes off,** the samples up to a few seconds before that can be used: `recording.json` is written again every 2 s, after its samples are on the disk.
 - **`hard`** in the line with `mount` is what NFS does by itself: when the server is away for a moment, the program only waits. With `soft` that is an error, and the
   recording ends.

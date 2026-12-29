@@ -9,6 +9,7 @@
  *     DISK_STALL   "BYTES SECONDS": the first write behind so many bytes takes so long
  *     DISK_SLOW    seconds that each pwrite() takes
  *     DISK_SYNC    seconds that each fdatasync() takes
+ *     DISK_FREE    a file with the number of bytes that are free, for fstatvfs()
  *     DISK_NFS     if it is there: a file that is deleted while it is open only gets another name. That is how NFS does it. Here it keeps that name
  *
  * Only what is written with pwrite() and write() counts, and only for files. The program must not open them a second time.
@@ -21,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -116,6 +119,20 @@ int fdatasync(int file) {
         return -1;
     }
     return (int)syscall(SYS_fdatasync, file);
+}
+
+int fstatvfs(int file, struct statvfs *info) {
+    struct statfs real;
+    double bytes;
+    FILE *in = getenv("DISK_FREE") ? fopen(getenv("DISK_FREE"), "r") : NULL;
+    if (fstatfs(file, &real) < 0)
+        return -1;
+    *info = (struct statvfs){.f_blocks = real.f_blocks, .f_bavail = real.f_bavail, .f_frsize = (unsigned long)real.f_frsize};
+    if (in && fscanf(in, "%lf", &bytes) == 1)
+        *info = (struct statvfs){.f_blocks = 1, .f_bavail = (fsblkcnt_t)bytes, .f_frsize = 1};
+    if (in)
+        fclose(in);
+    return 0;
 }
 
 int close(int file) {

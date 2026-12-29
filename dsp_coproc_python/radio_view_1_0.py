@@ -32,17 +32,19 @@ import traceback
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 
 from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
+from dsp_coproc_python.recordings_1_0 import Recordings, RecordingsHandler, Refused
 from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing
 
 PAGE = Path(__file__).resolve().parent / "radio_view"
 FILES = {"/": ("radio_view_1_0.html", "text/html"), "/radio_view_1_0.css": ("radio_view_1_0.css", "text/css"),
-         "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript")}
+         "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript"),
+         "/recordings_1_0.css": ("recordings_1_0.css", "text/css"), "/recordings_1_0.js": ("recordings_1_0.js", "text/javascript")}
 # Nothing on the page may come from another computer, and no other page may show this one inside itself
 HEADERS = {"Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff",
            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Frame-Options": "DENY"}
@@ -292,14 +294,6 @@ class Spectrum:
 
 # ------------------------------------------------------------- settings and GPS -------------------------------------------------------------
 
-class Refused(Exception):
-    """These settings are not possible, or not now"""
-
-    def __init__(self, code: int, text: str):
-        super().__init__(text)
-        self.code = code
-
-
 class State(NamedTuple):
     """What the program with the radio says about itself"""
     mode: str
@@ -503,8 +497,8 @@ class Gps:
 class Viewer:
     """One page. It has room for the newest event of each kind, so one that reads slowly misses some, and one that does not read costs nothing"""
 
-    def __init__(self, choice: Choice):
-        self.choice, self.new = choice, True
+    def __init__(self, choice: Choice, spectra: bool = True):
+        self.choice, self.spectra, self.new = choice, spectra, True
         self.lock, self.events = threading.Lock(), {}
         self.signal = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)   # so that one poll() can wait for this and for the browser
 
@@ -530,14 +524,14 @@ class Viewer:
 class View:
     """All that the pages show. It does nothing while there are none"""
 
-    def __init__(self, arguments: argparse.Namespace):
+    def __init__(self, arguments: argparse.Namespace, recordings: Optional[Recordings] = None):
         self.view_only, self.share = arguments.view_only, arguments.share
         self.sets = [RingSet("bands", [f"{arguments.rings}-{n}" for n in range(len(BAND_RATES))], arguments.memory),
                      RingSet("wide", [arguments.wide], arguments.memory)]
         self.waits_for = f"waiting for the program with the radio: there are no samples at {arguments.rings}-0 and {arguments.wide}"
         self.gps = Gps(arguments.gps) if arguments.gps else None
         self.lock, self.viewers = threading.Lock(), []
-        self.ended = False
+        self.ended, self.recordings = False, recordings
         self.wake = {name: threading.Event() for name in ("samples", "control", "gps")}
         self.control = Control(arguments.control, self.wake["samples"].set)
         self.random = np.random.default_rng()
@@ -549,8 +543,24 @@ class View:
             self.threads.append(threading.Thread(target=self._every_second, args=("gps", lambda: self.publish("gps", self.gps.event())), daemon=True))
         for thread in self.threads:
             thread.start()
+        if recordings:
+            recordings.begin(lambda content: self.publish("recording", event("recording", content)), lambda: self.viewers, self.sources)
+
+    def sources(self) -> tuple:
+        """For a recording: the mode, and (file, rate) of each ring that gets samples now. (None, []) if none does. Not with the rings of the thread with the
+        spectra, which rests while no page is open"""
+        for each in [RingSet(own.mode, own.paths, own.memory) for own in self.sets]:
+            try:
+                each.look()
+                if each.runs:
+                    return each.mode, [(path, ring.rate) for path, ring in zip(each.paths, each.rings)]
+            finally:
+                each.close()
+        return None, []
 
     def end(self) -> None:
+        if self.recordings:
+            self.recordings.end()
         self.ended = True
         self._wake_all()
         for thread in self.threads:
@@ -560,14 +570,16 @@ class View:
         for each in self.wake.values():
             each.set()
 
-    def join(self, choice: Choice) -> Optional[Viewer]:
-        """None if there are too many"""
+    def join(self, choice: Choice, spectra: bool = True) -> Optional[Viewer]:
+        """None if there are too many. spectra: False if this page needs none, because something else is in front of them"""
         with self.lock:
             if len(self.viewers) >= MOST_VIEWERS:
                 return None
-            viewer = Viewer(choice)
+            viewer = Viewer(choice, spectra)
             self.viewers.append(viewer)
         self._wake_all()
+        if self.recordings:
+            self.recordings.greet(lambda content: viewer.put("recording", event("recording", content)))
         return viewer
 
     def leave(self, viewer: Viewer) -> None:
@@ -618,13 +630,17 @@ class View:
             each.close()
         self.spectra, self.told, self.told_at, self.measured_at = {}, None, -math.inf, -math.inf
         # Of the processor, since one second or less: when that began, what all threads had used then, and what the transforms have used since then
-        self.room, self.counted, self.transforms = self.share / 2, (time.monotonic(), time.process_time()), 0.0
+        self.room, self.counted, self.transforms = self.share / 2, (time.monotonic(), self._used()), 0.0
+
+    def _used(self) -> float:
+        """Seconds of the processor. Without those of downloads, which only get what is left over: they come on top of `share`"""
+        return time.process_time() - (self.recordings.traffic.used if self.recordings else 0.0)
 
     def _share_out(self, now: float) -> None:
         """How much of a core the transforms may take, so that all together take `share`"""
         begin, used = self.counted
         if now - begin >= 1:
-            total = time.process_time()
+            total = self._used()
             others = (total - used - self.transforms) / (now - begin)
             self.room += 0.5 * (max(self.share / 4, self.share - others) - self.room)
             self.counted, self.transforms = (now, total), 0.0
@@ -634,14 +650,14 @@ class View:
         for each in self.sets:
             each.look()
         rings, now = max(self.sets, key=lambda each: each.age), time.monotonic()
-        wanted = {viewer: viewer.choice if rings.mode == "bands" else viewer.choice._replace(channel=0) for viewer in viewers}
+        wanted = {viewer: viewer.choice if rings.mode == "bands" else viewer.choice._replace(channel=0) for viewer in viewers if viewer.spectra}
         self.spectra = {choice: self.spectra.get(choice) or Spectrum(choice) for choice in wanted.values()}
         self._share_out(now)
         if rings.runs:
             for choice, spectrum in self.spectra.items():
                 self.transforms += spectrum.take(rings.rings[choice.channel], self.room / len(self.spectra))
                 if (data := spectrum.event(now)) is not None:
-                    self.publish("spectrum", data, [viewer for viewer in viewers if wanted[viewer] == choice])
+                    self.publish("spectrum", data, [viewer for viewer in viewers if wanted.get(viewer) == choice])
             if now - self.measured_at >= 1 or any(ring.level is None for ring in rings.rings):
                 self.measured_at = now
                 for ring in rings.rings:
@@ -700,7 +716,7 @@ class Request(io.RawIOBase):
             self.connection.settimeout(self.seconds)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(RecordingsHandler, BaseHTTPRequestHandler):
     """One request, in a thread of its own. Then the connection ends"""
     protocol_version, timeout = "HTTP/1.1", PATIENCE
 
@@ -740,7 +756,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.request_version == "HTTP/0.9":  # That is also what the base class believes until it has understood the first line
             self.request_version = "HTTP/1.0"
         text = message or self.responses.get(code, ("wrong request",))[0]
-        self.answer(code, "application/json", json.dumps({"error": text}).encode(), **({"Retry_After": "5"} if code == 503 else {}))
+        headers = ({"Retry_After": "5"} if code == 503 else {}) | ({"Problem": quote(text)} if self.command == "HEAD" else {})
+        self.answer(code, "application/json", json.dumps({"error": text}).encode(), **headers)
         # If a connection ends while something in it was not read, the answer can get lost
         self.connection.shutdown(socket.SHUT_WR)
         self.connection.settimeout(0.5)
@@ -778,8 +795,10 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.send_error(404, f"the file {name} of the page is missing")
             self.answer(200, f"{kind}; charset=utf-8", body)
+        elif path.startswith("/recordings"):
+            self.send_recordings(path)
         else:
-            self.send_error(405 if path in ("/set", "/events") else 404)
+            self.send_error(405 if path in ("/set", "/events", "/record") else 404)
 
     do_HEAD = do_GET
 
@@ -790,13 +809,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(411)
         if not 0 <= length <= LONGEST:
             return self.send_error(413 if length > 0 else 400)
-        body = self.rfile.read(length)
-        if self.parts.path != "/set":
+        body, answer = self.rfile.read(length), {"ok": True}
+        if self.parts.path != "/set" and not (self.parts.path == "/record" and self.server.view.recordings):
             return self.send_error(404)
         if self.headers.get_content_type() != "application/json" or "Content-Type" not in self.headers:
             return self.send_error(415, "the settings have to come as application/json")
         if self.server.view.view_only:
-            return self.send_error(403, "the settings cannot be changed: the view was started with --view-only")
+            return self.send_error(403, "nothing can be changed or recorded: the view was started with --view-only")
         try:
             wanted = json.loads(body)
         except (ValueError, RecursionError):
@@ -804,20 +823,25 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(wanted, dict):
             return self.send_error(400, "the settings are not JSON")
         try:
-            self.server.view.control.change(wanted)
+            if self.parts.path == "/record":
+                answer = self.server.view.recordings.record(wanted)
+            else:
+                self.server.view.control.change(wanted)
         except Refused as problem:
             return self.send_error(problem.code, str(problem))
-        self.answer(200, "application/json", b'{"ok":true}')
+        self.answer(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
 
     def _events(self, query: str) -> None:
         wanted = parse_qs(query, keep_blank_values=True)
-        values = []
+        spectra, values = wanted.get("spectra", ["1"]), []
+        if spectra not in (["0"], ["1"]):
+            return self.send_error(400, "spectra is one of 0, 1")
         for name, possible in (("channel", range(len(BAND_RATES))), ("bins", BINS), ("rate", RATES)):
             given = wanted.get(name, [str(1024 if name == "bins" else possible[0])])
             if len(given) != 1 or given[0] not in map(str, possible):
                 return self.send_error(400, f"{name} is one of {', '.join(map(str, possible))}")
             values.append(int(given[0]))
-        viewer = self.server.view.join(Choice(*values))
+        viewer = self.server.view.join(Choice(*values), spectra == ["1"])
         if viewer is None:
             return self.send_error(503, f"{MOST_VIEWERS} pages are open already")
         try:
@@ -897,14 +921,15 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
     parser.add_argument("--view-only", action="store_true", help="nobody can change the settings here, but they are shown")
     parser.add_argument("--name", action="append", default=[], metavar="NAME", help="another name of this computer for browsers. More than once if needed")
     parser.add_argument("--share", type=float, default=SHARE, metavar="X", help="how much of one core this program may take. Default: %(default)s")
+    Recordings.add_options(parser)
     arguments = parser.parse_args(words)
     address, _, port = arguments.listen.rpartition(":")
     try:
         arguments.address, arguments.port = str(ipaddress.ip_address(address[1:-1] if address[:1] == "[" else address)), int(port)
     except ValueError:
         parser.error(f"{arguments.listen} is no ADDRESS:PORT, such as 192.0.2.1:8080")
-    if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1:
-        parser.error("the port is from 0 to 65535, and the share from 0 to 1")
+    if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1 or not 0 <= arguments.download_rate <= 1e6:
+        parser.error("the port is from 0 to 65535, the share from 0 to 1, and --download-rate a number from 0 on")
     return arguments
 
 
@@ -915,6 +940,11 @@ def main() -> int:
     except (OSError, subprocess.CalledProcessError) as problem:
         print(f"radio_view: cannot compile the code that reads the samples: {problem}", file=sys.stderr)
         return 1
+    try:
+        recordings = Recordings.of(arguments)       # before nice(): what this one starts comes before the spectra
+    except ValueError as problem:
+        print(f"radio_view: {problem}", file=sys.stderr)
+        return 1
     # Linux may give a signal to any thread, and Python runs its function only in this one, which may wait for ever then. But all threads write it into a pipe
     signals, into = os.pipe()
     os.set_blocking(into, False)
@@ -922,7 +952,7 @@ def main() -> int:
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: None)
     os.nice(10)     # The samples come first
-    view = View(arguments)
+    view = View(arguments, recordings)
     try:
         server = Server(arguments.address, arguments.port, view, arguments.name)
     except OSError as problem:
