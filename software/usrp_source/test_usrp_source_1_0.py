@@ -471,6 +471,7 @@ class Corrected(Bands):
         super().setUp()
         self.log = Path(self.memory).with_name("clock.log")
         self.remembered = Path(self.memory).with_name("ppm")
+        self.readers = {}
 
     def start(self, *options, **environment) -> subprocess.Popen:
         """It ends after some time, so that no test waits forever for a line that does not come"""
@@ -489,7 +490,12 @@ class Corrected(Bands):
         return log
 
     def until(self, program: subprocess.Popen, done, seconds: float = 40) -> None:
-        """Until something is in the log"""
+        """Until something is in the log. Meanwhile somebody has to read what the program says: the faster the computer, the more samples the stand-in sends in a
+        second, and the more lines about them there are. If nobody takes them, the program stands still after 64 KB"""
+        if program not in self.readers:
+            lines = []
+            self.readers[program] = threading.Thread(target=lines.extend, args=(program.stdout,), daemon=True), lines
+            self.readers[program][0].start()
         end = time.monotonic() + seconds
         while not self.log.exists() or not done(self.log.read_text()):
             self.assertIsNone(program.poll())
@@ -497,9 +503,19 @@ class Corrected(Bands):
                 self.fail(self.log.read_text() if self.log.exists() else "there is no log")
             time.sleep(0.02)
 
+    def rest(self, program: subprocess.Popen) -> tuple:
+        """What it has said, when it has ended"""
+        if program not in self.readers:
+            return program.communicate(timeout=20)
+        thread, lines = self.readers[program]
+        problems = program.stderr.read()
+        thread.join(20)
+        program.wait(20)
+        return "".join(lines), problems
+
     def stop(self, program: subprocess.Popen, code: int = 0) -> tuple:
         program.send_signal(signal.SIGTERM)
-        output, problems = program.communicate(timeout=20)
+        output, problems = self.rest(program)
         self.assertEqual(program.returncode, code, output + problems)
         self.assertNotIn("the samples wait for a register", output)
         return output, problems
@@ -689,7 +705,7 @@ class Corrected(Bands):
         second = self.kept()
         self.assertGreater(second[1], first[1])
         program.kill()
-        self.assertIn(f"correction of the clock: there is no value in {self.remembered} yet\n", program.communicate()[0])
+        self.assertIn(f"correction of the clock: there is no value in {self.remembered} yet\n", self.rest(program)[0])
         self.assertEqual(self.kept(), second)
         errors, _, output = self.with_gps("-0.0353 0.9", 60, *options[4:])
         self.assertEqual(errors, second[:1])
