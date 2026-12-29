@@ -61,7 +61,10 @@ class Source(unittest.TestCase):
         ring = SampleRing.open(self.file, self.memory)
         self.addCleanup(ring.close)
         self.assertEqual(ring.gaps(), gaps)
-        first, count = max(0, ring.written - ring.capacity), min(ring.written, ring.capacity)
+        first = max(0, ring.written - ring.capacity)
+        if not ring.intact(first):  # it was stopped while it waited for samples, which would have been written over these
+            first += REPEAT
+        count = ring.written - first
         expected = samples(first, count).copy()
         for gap in gaps:
             expected[max(0, gap.first - first):max(0, gap.first + gap.count - first)] = 0
@@ -178,6 +181,8 @@ class Source(unittest.TestCase):
                 while drive.splitlines()[-1] not in log.read_text() and time.monotonic() < end:
                     self.assertIsNone(program.poll())
                     time.sleep(0.02)
+                with SampleRing.open(self.file, self.memory) as ring:
+                    ring.wait(1, 20)
                 program.send_signal(signal.SIGTERM)
                 output, problems = program.communicate(timeout=20)
                 self.assertEqual((program.returncode, problems), (0, ""))
@@ -209,6 +214,8 @@ class Source(unittest.TestCase):
                 while not log.exists() or len(log.read_text()) < len(text):
                     self.assertIsNone(program.poll())
                     time.sleep(0.02)
+                with SampleRing.open(self.file, self.memory) as ring:
+                    ring.wait(1, 20)
                 program.send_signal(signal.SIGTERM)
                 output, problems = program.communicate(timeout=20)
                 self.assertEqual((program.returncode, problems, log.read_text()), (0, "", text))
@@ -224,7 +231,8 @@ class Source(unittest.TestCase):
                 program = self.start("--gps", str(name), "--report", "1000", STAND_IN_GPS=f"200 {sent}", **environment)
                 self.assertIn(f"nothing more from the GPS receiver: {'' if name == '/dev/full' else 'cannot read a register of the radio: '}{message}",
                               program.stderr.readline())
-                time.sleep(0.05)
+                with SampleRing.open(self.file, self.memory) as ring:
+                    ring.wait(ring.written + 1, 20)
                 self.assertIsNone(program.poll())
                 program.send_signal(signal.SIGTERM)
                 output, _ = program.communicate(timeout=20)
@@ -241,6 +249,8 @@ class Source(unittest.TestCase):
             self.assertIsNone(program.poll())
         while not Path(self.file).exists():
             self.assertIsNone(program.poll())
+        with SampleRing.open(self.file, self.memory) as ring:
+            ring.wait(1, 20)
         program.send_signal(signal.SIGTERM)
         self.assertEqual(program.wait(20), 0)
         self.assertEqual(self.check([]).state, ENDED)
