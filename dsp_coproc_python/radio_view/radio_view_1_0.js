@@ -90,7 +90,7 @@ function connect() {
   if (source) source.close();
   sent = zoom;
   const part = zoom ? `&low=${zoom.low}&high=${zoom.high}` : "";
-  const mine = source = new EventSource(`/events?channel=${choice.channel}&bins=${choice.bins}&rate=${choice.rate}${part}`);
+  const mine = source = new EventSource(`/events?channel=${choice.channel}&bins=${choice.bins}&rate=${choice.rate}${part}${recordings.query()}`);
   heard = performance.now();
   const on = (name, take) => mine.addEventListener(name, event => {
     if (mine !== source) return;
@@ -105,6 +105,7 @@ function connect() {
   on("radio", takeRadio);
   on("spectrum", takeSpectrum);
   on("gps", takeGps);
+  on("recording", recordings.take);
   opened = performance.now();
   mine.onerror = () => {
     if (mine !== source) return;
@@ -214,6 +215,7 @@ function showState() {
   else if (performance.now() < saidUntil) notice = said;
   setText($("notice"), notice);
   $("notice").hidden = !notice;
+  recordings.show();
 
   if (!radio) return;
   showZoom();
@@ -556,6 +558,7 @@ function axisNow() {
 }
 
 function resize() {
+  if (!$("plot").offsetParent) return;  // the list of recordings is open
   const scale = window.devicePixelRatio || 1;
   const fit = canvas => {
     const box = canvas.parentElement.getBoundingClientRect(), width = Math.round(box.width * scale), height = Math.round(box.height * scale);
@@ -1321,7 +1324,8 @@ function isKnown(wanted) {
     (wanted.bands || []).every((center, n) => same(center, known[BANDS[n]]));
 }
 
-async function send() {
+// sure: also if it ends a recording
+async function send(sure = false) {
   if ($("apply").disabled) return;
   for (const field of NUMBERS) settings.checked[field] = true;
   const first = NUMBERS.find(field => wrong(field));
@@ -1339,10 +1343,12 @@ async function send() {
     const all = wanted.center !== undefined && BANDS.every(field => Number.isFinite(valueOf(field)));
     if (all || BANDS.some(changed)) wanted.bands = BANDS.map(field => all || changed(field) ? valueOf(field) : null);
   }
+  if (!sure && recordings.askToEnd(wanted)) return;
   settings.sending = true;
   answer("");
   showState();
   showSettings();
+  const way = recordings.makeWay();
   try {
     const response = await fetch("/set", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wanted)});
     const body = await response.json().catch(() => ({}));
@@ -1354,6 +1360,7 @@ async function send() {
   } catch {
     answer("The server did not answer. Nobody knows if the settings were changed", true);
   }
+  clearTimeout(way);
   settings.sending = false;
   showState();
   showSettings();
@@ -1466,4 +1473,5 @@ setUpOptions();
 setUpPlot();
 showZoom();
 setUpSettings();
+recordings.setUp();
 connect();

@@ -20,6 +20,9 @@ recording.json
 recording.json.new
 samples-*.sc8
 samples-*.sc16
+# Downloads of the view of the radio, which show it too
+*Z_*MHz_*MSPS*.sc8
+*Z_recording.json
 # Vivado
 *.jou
 *.log

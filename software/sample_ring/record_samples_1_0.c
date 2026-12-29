@@ -75,16 +75,27 @@ typedef struct {
     _Atomic uint64_t copied;        /* units that are in all files */
     uint64_t safe;                  /* units that are on the disk. Of the thread `keep`, and of main after its end */
     _Atomic int failed, over;       /* the files do not work any more; the thread `copy` has ended */
+    double spare;                   /* bytes that stay free on the disk */
+    _Atomic int full;               /* there is no more than that */
     pthread_mutex_t lock;           /* for the lists, and for all below */
     int complete;
     char reason[256];               /* why it ends at `last`, or why the files do not work any more */
 } recording;
 
 static volatile sig_atomic_t stop;
+static pid_t parent; /* 0 if it does not matter which program has started this one */
 
 static void on_signal(int number) {
     (void)number;
     stop = 1;
+}
+
+/* A signal, or --parent. PR_SET_PDEATHSIG would be no help: when a program with threads is killed it can send its signal once for each of them, and the
+ * second one ends this program at once */
+static int has_to_stop(void) {
+    if (parent && getppid() != parent)
+        stop = 1;
+    return stop;
 }
 
 static _Noreturn void usage(int code) {
@@ -99,6 +110,8 @@ static _Noreturn void usage(int code) {
           "                     that has no more than 8 bits, and sc16 for the others\n"
           "  --silence S        seconds without new samples, after which the program that writes them counts as dead: 3 if not given\n"
           "  --report S         seconds from one line on the screen to the next: 10 if not given\n"
+          "  --keep BYTES       ends when no more than that is free on the disk, also if other programs have filled it\n"
+          "  --parent PID       ends as with SIGINT when the program that has started this one, with this process ID, has ended or was killed\n"
           "\n"
           "It ends with 0 if the recording is complete, with 3 if it is, but this program was too slow for some of the samples or to note all\n"
           "that the radio has lost, and with 1 if it has stopped early or could not begin.\n",
@@ -166,9 +179,9 @@ static void wait_for_rings(recording *it, const char *memory) {
         if (strcmp(problem, said))
             printf("waiting for samples: %s\n", problem);
         snprintf(said, sizeof said, "%s", problem);
-        if (!stop)
+        if (!has_to_stop())
             pause_for(0.2);
-        if (stop)
+        if (has_to_stop())
             refuse(it, "stopped before there were samples");
     }
 }
@@ -222,8 +235,8 @@ static void check_room(recording *it, double seconds) {
         rate += it->streams[n].config.rate * it->streams[n].bytes;
     struct statvfs info;
     const int known = fstatvfs(it->directory, &info) == 0 && info.f_blocks;
-    const double room = known ? (double)info.f_bavail * (double)info.f_frsize : 0;
-    if (known && room < seconds * rate)
+    const double room = known ? fmax(0, (double)info.f_bavail * (double)info.f_frsize - it->spare) : 0;
+    if (known && room < fmax(1, seconds * rate))
         refuse(it, "%.0f s need %.1f GB, and %s has only room for %.1f GB", seconds, seconds * rate / 1e9, it->folder, room / 1e9);
     printf("%.1f MB a second into %s, which has room for ", rate / 1e6, it->folder);
     if (known)
@@ -526,6 +539,10 @@ static void *keep(void *argument) {
             cannot_write(it, DESCRIPTION);
             break;
         }
+        /* Now, when all is on the disk: before, a file server does not count it. Not in main, which must not wait for the disk */
+        struct statvfs info;
+        if (it->spare > 0 && fstatvfs(it->directory, &info) == 0 && (double)info.f_bavail * (double)info.f_frsize <= it->spare)
+            atomic_store(&it->full, 1);
         saved = now();
     }
     return NULL;
@@ -602,13 +619,15 @@ static void watch(recording *it, int limited, double silence, double report) {
             newest = there;
             changed = time;
         }
-        if (stop)
+        if (has_to_stop())
             end_at(it, there, !limited, "stopped by a signal");
         else if (state != SAMPLE_RING_RUNS)
             end_at(it, there, !limited && state == SAMPLE_RING_ENDED, "the program that writes the samples has ended%s",
                    state == SAMPLE_RING_ENDED ? "" : " with an error");
         else if (time - changed > silence)
             end_at(it, there, 0, "no new samples for %.1f s", silence);
+        else if (atomic_load(&it->full))
+            end_at(it, there, !limited, "there is no more room: the last %g GB always stays free", it->spare / 1e9);
         behind = fmax(behind, there > copied ? (double)(there - copied) * it->unit : 0);
         const losses lost = count_losses(it, copied, there);
         if (lost.recorder > told && time - told_at >= 1) {
@@ -658,7 +677,8 @@ static int finish(recording *it) {
 
 int main(int argc, char **argv) {
     static const struct option options[] = {{"memory", 1, 0, 'm'}, {"seconds", 1, 0, 's'}, {"format", 1, 0, 'f'}, {"silence", 1, 0, 'S'},
-                                            {"report", 1, 0, 'r'}, {"help", 0, 0, 'h'},    {0, 0, 0, 0}};
+                                            {"report", 1, 0, 'r'}, {"parent", 1, 0, 'p'},  {"keep", 1, 0, 'k'},
+                                            {"help", 0, 0, 'h'},    {0, 0, 0, 0}};
     static recording it = {.directory = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .complete = 1};
     const char *memory_path = NULL;
     double seconds = 0, silence = 3, report = 10;
@@ -675,6 +695,8 @@ int main(int argc, char **argv) {
             break;
         case 'S': silence = number(optarg, "silence"); break;
         case 'r': report = number(optarg, "report"); break;
+        case 'p': parent = (pid_t)number(optarg, "parent"); break;
+        case 'k': it.spare = number(optarg, "keep"); break;
         case 'h': usage(0);
         default: usage(2);
         }
@@ -731,6 +753,8 @@ int main(int argc, char **argv) {
     const int written = finish(&it);
 
     const losses lost = count_losses(&it, it.safe, 0);
+    if (it.complete)
+        printf("complete: %s\n", it.reason);
     printf("%.3f s in %s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s\n", (double)it.safe * it.unit, it.folder, lost.radio, lost.gaps,
            lost.recorder);
     if (lost.forgotten)

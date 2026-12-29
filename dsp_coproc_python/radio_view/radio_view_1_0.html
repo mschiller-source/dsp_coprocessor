@@ -9,11 +9,14 @@
 <meta name="color-scheme" content="light dark">
 <title>Radio view</title>
 <link rel="stylesheet" href="/radio_view_1_0.css">
+<link rel="stylesheet" href="/recordings_1_0.css">
+<script src="/recordings_1_0.js" defer></script>
 <script src="/radio_view_1_0.js" defer></script>
 </head>
 <body>
 
 <header>
+  <nav id="tabs" aria-label="Tabs" hidden><a href="#live" id="tab-live">Live</a><a href="#recordings" id="tab-recordings">Recordings</a></nav>
   <h1 id="state" role="status" data-state="waiting"><span class="lamp" aria-hidden="true"></span><span id="state-text">Connecting</span></h1>
   <dl id="facts">
     <div class="more"><dt>Center</dt><dd id="fact-center">–</dd></div>
@@ -24,7 +27,16 @@
   <p id="notice" role="status" hidden></p>
 </header>
 
-<main>
+<div id="recording" role="group" aria-label="The recording that runs" hidden>
+  <strong id="recording-state">Recording</strong>
+  <span id="recording-time"></span>
+  <span id="recording-bytes"></span>
+  <span id="recording-lost"></span>
+  <span id="recording-place"></span>
+  <button type="button" id="recording-stop">Stop</button>
+</div>
+
+<main id="live-view">
   <section id="view" aria-label="Spectrum">
     <fieldset id="channels">
       <legend class="unseen">Shown channel</legend>
@@ -127,7 +139,48 @@
           <button type="button" id="gnss" title="Fills in 1582.5, 1575.42, 1561.098 and 1601.71875 MHz">GNSS L1</button>
         </div>
       </fieldset>
+      <div id="end-question" class="question" role="group" aria-labelledby="end-text" hidden>
+        <p id="end-text">This ends the recording.</p>
+        <button type="button" id="end-no">Keep recording</button>
+        <button type="button" id="end-yes">Apply and end it</button>
+      </div>
       <p id="answer" role="status"></p>
+    </form>
+  </section>
+
+  <section id="record" aria-labelledby="record-title" hidden>
+    <h2 id="record-title">Record</h2>
+    <form id="record-form" novalidate autocomplete="off">
+      <fieldset id="record-fields" disabled>
+        <legend class="unseen">What to record</legend>
+        <div class="field">
+          <label for="record-place">Place</label>
+          <span class="value"><select id="record-place"></select></span>
+          <span class="hint" id="record-free"></span>
+        </div>
+        <div class="field" role="group" aria-labelledby="record-channels-label">
+          <span class="label" id="record-channels-label">Subchannels</span>
+          <span id="record-channels"></span>
+        </div>
+        <div class="field">
+          <label for="record-length">Length</label>
+          <span id="record-lengths">
+            <select id="record-length">
+              <option value="10">10 s</option><option value="60" selected>1 min</option><option value="300">5 min</option><option value="600">10 min</option>
+              <option value="none">Until stopped</option><option value="own">Other</option>
+            </select>
+            <span id="record-own" hidden>
+              <input id="record-number" inputmode="decimal" aria-label="Length as a number">
+              <select id="record-unit" aria-label="Unit of the length">
+                <option value="1">s</option><option value="60" selected>min</option><option value="3600">h</option>
+              </select>
+            </span>
+          </span>
+        </div>
+        <p id="record-amount"></p>
+        <div class="buttons"><button type="submit" id="record-begin" aria-describedby="record-amount" disabled>Record</button></div>
+      </fieldset>
+      <p id="record-answer" role="status"></p>
     </form>
   </section>
 
@@ -149,6 +202,16 @@
         <th scope="col" class="number">Elev.</th><th scope="col" class="number">Azim.</th><th scope="col">State</th>
       </tr></thead>
     </table>
+  </section>
+</main>
+
+<main id="list-view" hidden>
+  <section aria-labelledby="list-title">
+    <h2 id="list-title" tabindex="-1">Recordings</h2>
+    <p id="list-state" role="status"></p>
+    <ul id="list"></ul>
+    <p class="note">sc8: one signed byte for I, one for Q, no header. All files of a recording begin at the same instant.</p>
+    <p class="note">A recording of GPS signals shows where the antenna was, to some metres. Give it only to people who may know that.</p>
   </section>
 </main>
 

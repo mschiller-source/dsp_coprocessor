@@ -4,12 +4,14 @@
 
     python -m dsp_coproc_python.radio_view_demo_1_0 --listen 127.0.0.1:8080
 
-Then http://127.0.0.1:8080/ has the page. It ends with Ctrl+C, and leaves nothing behind. FakeRadio takes the place of usrp_source: the same rings, the same
+Then http://127.0.0.1:8080/ has the page. It ends with Ctrl+C, and leaves nothing behind: recordings go into two folders that are deleted then, one of which
+takes no more than an SD card. FakeRadio takes the place of usrp_source: the same rings, the same
 lines at the control socket, the same kind of file as --gps. The signals of navigation satellites are drawn far above the noise. Real ones are below it, and
 nobody sees them in a spectrum. PAIR is what the zoom is for: in the spectrum of a whole channel it is one carrier, with any number of bins. In a zoom to some
 100 kHz around it there are two.
 """
 import argparse
+import contextlib
 import datetime
 import functools
 import math
@@ -26,6 +28,7 @@ from typing import Optional
 
 import numpy as np
 
+from dsp_coproc_python.c_library_1_0 import SOFTWARE
 from dsp_coproc_python.gnss.nmea_1_0 import sentence
 from dsp_coproc_python.sample_ring_1_0 import FAILED, SampleRing
 
@@ -357,6 +360,25 @@ class FakeRadio:
                 self.busy = False
 
 
+@contextlib.contextmanager
+def places():
+    """The options of the view for recordings, if there is what makes record_samples"""
+    try:
+        subprocess.run(["make", "-s", "-C", str(SOFTWARE / "sample_ring")], check=True)
+    except (OSError, subprocess.CalledProcessError) as problem:
+        print(f"no recordings: {problem}", file=sys.stderr)
+        yield []
+        return
+    # Not in /tmp, which can be in memory
+    with tempfile.TemporaryDirectory(prefix="radio-view-demo-", dir="/var/tmp") as name:
+        options = []
+        for place, rate in (("Small card", 33), ("Large disk", 200)):
+            folder = Path(name) / place
+            folder.mkdir()
+            options += ["--records", f"{place}={folder},{rate}"]
+        yield options
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--listen", default="127.0.0.1:8080", help="ADDRESS:PORT of the page. Default: %(default)s")
@@ -368,13 +390,14 @@ def main() -> int:
     ends = threading.Event()
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: ends.set())
-    with tempfile.TemporaryDirectory(prefix="radio-view-demo-", dir="/dev/shm") as name:
+    own = contextlib.nullcontext([]) if any(word.startswith("--records") for word in others) else places()
+    with tempfile.TemporaryDirectory(prefix="radio-view-demo-", dir="/dev/shm") as name, own as records:
         folder = Path(name)
         print("making samples", flush=True)
         radio = FakeRadio(folder, arguments.bytes, arguments.mode, lose=arguments.lose)
         paths = {"memory": radio.memory, "rings": radio.rings_file, "wide": radio.wide_file, "gps": radio.nmea, "control": radio.control}
         view = subprocess.Popen([sys.executable, "-m", "dsp_coproc_python.radio_view_1_0", "--listen", arguments.listen,
-                                 *(word for name, path in paths.items() for word in (f"--{name}", str(path))), *others])
+                                 *(word for name, path in paths.items() for word in (f"--{name}", str(path))), *records, *others])
         fails = time.monotonic() + arguments.fail if arguments.fail else math.inf
         try:
             while not ends.wait(0.2) and view.poll() is None:
