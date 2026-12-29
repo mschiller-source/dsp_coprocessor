@@ -5,6 +5,7 @@
 In every clock: what belongs together changes together, and the counters are right. The positions are compared with sums of whole numbers
 in Python, which are exact.
 """
+import math
 import random
 
 import cocotb
@@ -13,7 +14,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, Timer
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import parameterize_test, set_counter
 from dsp_coproc_python.coco_timing_1_0 import Timing, bit, label
 from dsp_coproc_python.resampler_coefficients_1_0 import FARROW, HALF_BAND
 from dsp_coproc_python.resampler_stream_1_0 import BEFORE, BEHIND, MORE_BITS, ONE, resample_stream
@@ -437,11 +438,13 @@ async def counters_with_64_bits(dut):
         await bench.reset(ONE - ONE // 300)
         for _ in range(3):
             await bench.tick()
-        # As if so many samples and results had been there before. The filters are empty, so nothing else is different
-        bench.number_offset = ((1 << bits) - 200) // bench.period * bench.period
+        # As if so many samples and results had been there before. The filters are empty, so nothing else is different.
+        # An even number of results, as set_counter() wants it after a reset. The next change is at a multiple of the period
+        multiple = math.lcm(bench.period, 2)
+        bench.number_offset = ((1 << bits) - 200) // multiple * multiple
         bench.whole_offset = (1 << bits) - 300
-        dut.count.value = bench.number_offset
-        dut.whole.value = bench.whole_offset - 1 - BEHIND
+        set_counter(dut.count, bench.number_offset)
+        set_counter(dut.whole, bench.whole_offset - 1 - BEHIND)
         i, q = noise(rng, 900)
 
         def actions():

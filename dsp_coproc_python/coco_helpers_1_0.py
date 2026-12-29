@@ -61,6 +61,22 @@ def parameterize_test(coroutine, test_name, *args, limit_ms=LIMIT_MS, **kwargs):
     return test
 
 
+def set_counter(counter, number: int) -> None:
+    """A counter in the design goes on from this number, as if it had counted that far
+
+    This writes to the signal, but not to the process that counts, and simulators do not agree on what comes next. In NVC every assignment of the
+    process changes the signal. In GHDL an assignment only does that for a bit that gets another value than from the assignment before it. So a bit
+    that already had its new value before this function would keep the one from here when the design counts. Hence the bits that the next count
+    changes, which are those up to the lowest 0, must be the same in the old number and in this one. Before this is done to a counter again, it
+    has to count at least once.
+    """
+    old = counter.value.to_unsigned()
+    number %= 1 << len(counter.value)
+    changes = number ^ (number + 1)
+    assert not (old ^ number) & changes, f"in GHDL {counter._name} would not count from {number:#x} on: before, it was {old:#x}"
+    counter.value = number
+
+
 def output_file_path(filename) -> str:
     """The path for a file a test writes: in the folder of the test that is running
 

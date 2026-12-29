@@ -11,7 +11,7 @@ from vcst.utils import set_top_level
 from dsp_coproc_python.blocks_1_0 import Fft, fft_hop
 from dsp_coproc_python.coco_block_bench_1_0 import (ERROR, SATURATED, BlockBench, StreamPacket, header_with,
                                                     random_bad_gain, random_gain, random_samples)
-from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import CLOCK_NS, parameterize_test, set_counter
 from dsp_coproc_python.model_1_0 import Stream, fft
 from dsp_coproc_python.packet_1_0 import Gain
 from dsp_coproc_python.tb_pkt_fft_1_0 import BLOCK_ID
@@ -271,8 +271,7 @@ async def full_memory(dut, settings, numbers):
 
 async def many_frames(dut):
     """The frame counters have 16 bits. In the middle of a packet they get a value as if 65472 more frames had
-    passed. That is a multiple of 64, so the lowest bits stay as they are: in GHDL a bit that is written from outside only changes again
-    when the design gives it another value than it did before."""
+    passed. That is a multiple of 64, so the lowest bits stay as they are, as set_counter() needs it."""
     bench = await Bench(dut).start()
     core = dut.dut.core
     for more in (0, 1, 10):
@@ -281,7 +280,7 @@ async def many_frames(dut):
         while core.frames_started.value.to_unsigned() != 30:
             await FallingEdge(dut.i_clk)
         for counter in (core.frames_started, core.reorder.frames_read):
-            counter.value = counter.value.to_unsigned() + 65536 - 64
+            set_counter(counter, counter.value.to_unsigned() + 65536 - 64)
         await bench.expect(result, name=f"65536 + {more} frames")
 
 

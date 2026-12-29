@@ -232,6 +232,7 @@ Everything but `i_dsp_clk` and `i_pps` belongs to `i_radio_clk`.
 - **The resampler is good up to 0.386 of the rate:** there its error is at most -80 dB. The channels end at 0.38. Signals beyond that can come out wrong in the places where
   they would fold back.
 - **Two edges of the PPS within 0.2 µs can count as one.** While the clock of the radio stands still only the first two count.
+- **A SNAPSHOT less than 10 clocks after another one that a reset has ended** can get the T of that one, which is some clocks too old. Software is never that fast.
 - **If a pulse is shorter than a clock of the radio,** N can be up to 3 samples off. The number of edges and T are right.
 - **Bit 4 of the status comes with the next sample of a block,** up to 0.3 ms after a start.
 - **One APPLY at a time:** the next one can only follow when this one has happened, so there is at most one change in a block, 125 µs.

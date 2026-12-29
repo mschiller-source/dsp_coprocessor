@@ -11,7 +11,7 @@ from vcst.utils import set_top_level
 from dsp_coproc_python.blocks_1_0 import CFAR_FULL_SCALE_DB, Cfar, cfar_hop
 from dsp_coproc_python.coco_block_bench_1_0 import (ERROR, NO_SAMPLE, SATURATED, BlockBench, StreamPacket, header_with,
                                                     random_bad_gain, random_gain)
-from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
+from dsp_coproc_python.coco_helpers_1_0 import parameterize_test, set_counter
 from dsp_coproc_python.coco_timing_1_0 import Timing, bit
 from dsp_coproc_python.detections_1_0 import Detections
 from dsp_coproc_python.model_1_0 import Stream, cfar, cfar_crossings
@@ -320,8 +320,8 @@ async def hours_of_samples(dut):
         bench.send_one(to_stream(values * LSB), Cfar(20.0))
         while counters.position.value.to_unsigned() != 1200:
             await FallingEdge(dut.i_clk)
-        counters.position.value = hours + 1200
-        counters.detections.value = hours + 2
+        set_counter(counters.position, hours + 1200)
+        set_counter(counters.detections, hours + 2)
         frame = await bench.sinks[0].recv()
         words = [int(word) & (1 << 48) - 1 for word in frame.tdata[-2 * 6:]]
         assert words[0:4:2] == [500, 1000]

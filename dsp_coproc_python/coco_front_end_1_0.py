@@ -5,8 +5,10 @@ import ctypes
 import tempfile
 from unittest.mock import Mock
 
+import cocotb
 import numpy as np
 from cocotb.task import bridge
+from cocotb.triggers import Timer
 
 from dsp_coproc_python.blocks_1_0 import FirFilter
 from dsp_coproc_python.coco_dma_bench_1_0 import Bench
@@ -48,6 +50,16 @@ class Reader:
         return np.concatenate(self.parts).astype(np.float32).view(np.complex64)
 
 
+async def read_all_the_time(readers: list) -> None:
+    """As other programs do on the board, also while the C code runs. After a run would be too late: a packet whose samples are not there any more goes by
+    without the FPGA, so one run can step over many of them, and the rings of the bands only have room for seven. The C code uses registers in each
+    of its steps, which takes longer than the pause here, and a step ends one packet of one band at most."""
+    while True:
+        for reader in readers:
+            reader.read()
+        await Timer(100, unit="ns")
+
+
 async def ring_to_bands(dut, packets, packet=1280, late=False):
     """Samples of a radio with 8 bits. The results are those of the model, also where a packet or a ring ends
 
@@ -63,6 +75,7 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
     before = int(rng.integers(3 * new))  # what the radio has sent before the front end begins
     total = before + packets * new + front_end.longest + int(rng.integers(new))
     stream = np.clip(np.rint(rng.normal(0, 15, 2 * total)), -128, 127).astype(np.int16) << 8
+    readers = []
 
     def write(source, position, end):
         for start in range(position, end, new):
@@ -76,7 +89,7 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
             first = first_packet(front_end, source)
             rings = make_rings(front_end, source, f"{folder}/band", ring_memory(bench, size=22000 * new // 1280, write=True), first,
                                22000 * new // 1280, milliseconds=1e3 * PIECE / 5.6e6)
-            readers = [Reader(ring) for ring in rings]
+            readers.extend(Reader(ring) for ring in rings)
             with LiveFrontEnd(bench.dma, front_end, source, rings, first, packets=on_their_way) as live:
                 position, overtaken = before, False
                 while position < total:
@@ -96,26 +109,21 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
                     write(source, position, position := min(position + count, total))
                     for _ in range(int(rng.integers(1, 4))):
                         assert live.run(float(rng.uniform(1e-6, 5e-6)))
-                        for reader in readers:
-                            reader.read()
                     # Without this it would be late nearly all the time
                     while (not late or choice > 0.4) and rings[-1].written < ((position - front_end.longest) // new - first) * front_end.new // 5:
                         assert live.run(2e-6)
-                        for reader in readers:
-                            reader.read()
                 assert all(ring.state == RUNS for ring in rings)
                 source.end()
                 while live.run(2e-6):
-                    for reader in readers:
-                        reader.read()
+                    pass
                 assert not live.run(1e-6)
                 counts = live.counts
             for reader in readers:
                 reader.read()
             assert all(ring.state == ENDED for ring in rings)
-            check(first, readers, counts)
+            check(first, counts)
 
-    def check(first, readers, counts):
+    def check(first, counts):
         # Packets are numbered from the start of the stream, so the model begins there too
         parts = [stream[n::2].astype(np.float64) for n in range(2)]
         expected = front_end.packet((parts[0] + 1j * parts[1])[first * new:], first * new)
@@ -136,8 +144,10 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
         dut._log.info(f"{done} packets, {lost} of {3 * done} for one band were too late")
         assert counts.lost == lost and bool(lost) == late
 
+    reading = cocotb.start_soon(read_all_the_time(readers))
     with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
         await bridge(run)(folder)
+    reading.cancel()
 
 
 async def front_end_problems(dut):

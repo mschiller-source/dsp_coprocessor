@@ -141,7 +141,7 @@ python scripts/build_ooc.py -c i_clk=250 -c i_clk_flow=250    # with other clock
 1. Put `tb_<block>_<major>_<minor>.vhd` in `ip/<block>/testbench/`. A VUnit testbench has a `runner_cfg` generic and calls `test_runner_setup` and `test_runner_cleanup`. So far all testbenches use cocotb, see step 4. Seed random data from VUnit's seed (`get_seed(runner_cfg)`), so that every run tries new data and a failure can be repeated with `--seed`.
 2. Add the directory to `run.py` with `add_tb(...)`, cocotb tests with `add_cocotb(...)`, and the block's sources to `dsp_coproc_python/compile_dsp_coproc.py` if they are not there.
 3. Configurations with different generics go in a setup function in `dsp_coproc_python/tb_<block>_<major>_<minor>.py`, called from `run.py`.
-4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish, and fails a test that has not ended after 6 ms of simulated time), and write files to `output_file_path(...)` from the same module.
+4. cocotb tests register themselves with `parameterize_test` from `dsp_coproc_python/coco_helpers_1_0.py` (not the one from `vcst.utils`: ours ends each test in a way GHDL can finish, and fails a test that has not ended after 6 ms of simulated time), and write files to `output_file_path(...)` from the same module. To give a counter inside the design another value, use `set_counter(...)` from there: after a plain write to its signal, GHDL and NVC can count differently.
 
 `python scripts/check_testbenches.py` checks that no testbench file is left out of `run.py`, and that every block has a testbench.
 

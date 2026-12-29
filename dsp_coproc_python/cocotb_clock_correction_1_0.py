@@ -518,10 +518,20 @@ async def snapshot_and_reset(dut):
         assert await bench.read(STATUS) >> 6 & 1 == 0, "a SNAPSHOT from before the reset is still pending"
         await bench.next(20)
         assert [await bench.read(address) for address in (SNAPSHOT_S, SNAPSHOT_N, SNAPSHOT_T)] == [0, 0, 0], "an answer from before the reset"
-    dut.times.pending.value = 1  # as after a SNAPSHOT, but nothing is on its way
-    await bench.next(50)
-    assert await bench.read(STATUS) >> 6 & 1 == 1
-    await bench.do_reset()
+
+    async def lose_answer():
+        """A 1 written into `pending` would not do. In GHDL a bit that is written from outside stays until the design gives it another value than it gave it
+        before, so the 0 of a reset does nothing if there was a 0. Here the design itself has set both bits that have to change."""
+        while dut.times.answer_valid.value != 1:
+            await FallingEdge(dut.i_dsp_clk)
+        dut.times.answer_valid.value = 0
+
+    losing = cocotb.start_soon(lose_answer())
+    for _ in range(2):  # the second one is without effect
+        await bench.write(SNAPSHOT)
+        await bench.next(50)
+        assert losing.done() and await bench.read(STATUS) >> 6 & 1 == 1, "the answer is not lost"
+    await bench.do_reset(1)
     await snapshot_works()
 
 
