@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //
 // Recordings on the page of radio_view_1_0.py: the tabs, the bar while one runs, the panel that begins one, and the list with the downloads.
-// radio_view_1_0.js comes after this file and uses only the last lines of it. What is used from there: $, setText, the numbers as text, radio, lost,
-// opened, connect, say, showState and send.
+// radio_view_1_0.js and analysis_1_0.js come after this file and use only the last lines of it. What is used from the first: $, setText, the numbers as
+// text, radio, lost, opened, connect, say, showState and send. From the other: show and take.
 "use strict";
 
 const recordings = (() => {
@@ -64,27 +64,41 @@ const recordings = (() => {
     const way = method === "GET" ? 0 : makeWay();
     let response;
     try { response = await fetch(path, options); } catch { throw new Error(NEVER_ANSWERED); } finally { clearTimeout(way); }
+    if (!response.ok) throw await refusal(response);
+    return response.json().catch(() => ({}));
+  }
+
+  // Why the server has refused something, as an error
+  async function refusal(response) {
     const answered = await response.json().catch(() => ({}));
-    if (response.ok) return answered;
     const problem = answered.error || decodeURIComponent(response.headers.get("Problem") || "");  // HEAD has only headers
-    throw new Error(typeof problem === "string" && problem ? asSentence(problem) : `The server refused it (${response.status})`);
+    return new Error(typeof problem === "string" && problem ? asSentence(problem) : `The server refused it (${response.status})`);
   }
 
   // ---- Tabs ----
 
-  let shown = null;                      // whether the list is open
+  const TABS = {live: "live-view", recordings: "list-view", analysis: "analysis-view"};
+  let shown = null;                      // the tab that is open, one of these names
+
+  const tabNow = () => none ? "live" : location.hash === "#recordings" ? "recordings" : /^#analysis(\/|\?|$)/.test(location.hash) ? "analysis" : "live";
 
   function showTab() {
-    const open = location.hash === "#recordings" && !none;
-    if (open === shown) return;
-    const before = shown;
-    shown = open;
-    $("live-view").hidden = open;
-    $("list-view").hidden = !open;
-    $(open ? "tab-recordings" : "tab-live").setAttribute("aria-current", "page");
-    $(open ? "tab-live" : "tab-recordings").removeAttribute("aria-current");
-    // The server then makes no spectra for this page, or begins again. The list comes with the first event of the new connection
-    if (before !== null) connect();
+    const open = tabNow(), before = shown;
+    if (open !== shown) {
+      shown = open;
+      for (const [name, view] of Object.entries(TABS)) {
+        $(view).hidden = name !== open;
+        if (name === open) $(`tab-${name}`).setAttribute("aria-current", "page");
+        else $(`tab-${name}`).removeAttribute("aria-current");
+      }
+      // The server only makes spectra for Live, so a page that goes there or leaves it begins again. The list comes with the first event of the new connection
+      if (before !== null && (open === "live") !== (before === "live")) connect();
+      else if (before !== null) showList();
+      // Its beginning, and not a place as far down as the one in the list where somebody has pressed Analyze. The way back leads there again
+      if (before !== null && open === "analysis") scrollTo(0, 0);
+    }
+    // Also if only what is behind the name of the tab in the address is new
+    analysis.show(open === "analysis");
   }
 
   // ---- The bar at the top ----
@@ -326,11 +340,12 @@ const recordings = (() => {
       listProblem = "";
     } catch (problem) {
       listProblem = problem.message;
-      if (shown) retry = setTimeout(load, 5000);
+      if (shown !== "live") retry = setTimeout(load, 5000);
     }
     loading = false;
-    if (again) load();
-    else showList();
+    if (again) return load();
+    showList();
+    return analysis.take(list, listProblem, state);
   }
 
   function stateText(it) {
@@ -365,6 +380,15 @@ const recordings = (() => {
     link.append(make("span", "long", text));
     if (short) link.append(make("span", "short", short));   // for a phone
     link.addEventListener("click", event => download(event, link, it, tell));
+    return link;
+  }
+
+  // It reads the file as a download does, so it waits in the same cases
+  function linkToAnalysis(file) {
+    const link = make("a", "button waits", "Analyze");
+    link.dataset.url = analysis.addressOf(file.url);
+    link.title = "Waterfall and FFT of this file, with a zoom in time and frequency";
+    link.setAttribute("aria-label", `Analyze ${file.name}`);
     return link;
   }
 
@@ -431,7 +455,7 @@ const recordings = (() => {
       for (const file of it.files) {
         const row = make("div", "file");
         row.append(make("span", "center", `${megahertz(file.center, 3)} MHz`), make("span", "rate", `${megahertz(file.rate, 2)} MSPS`),
-                   make("span", "size", sizeText(file.bytes)), linkTo(it, file, tell, file.name, "Download"));
+                   make("span", "size", sizeText(file.bytes)), linkToAnalysis(file), linkTo(it, file, tell, file.name, "Download"));
         files.append(row);
       }
       element.append(files);
@@ -452,7 +476,7 @@ const recordings = (() => {
   }
 
   function showList() {
-    if (!shown || !state) return;
+    if (shown !== "recordings" || !state) return;
     const box = $("list"), found = list ? list.recordings : [], away = list ? list.away : [], texts = [];
     const now = new Map(found.map(it => [it.url, JSON.stringify([it, state.allowed])]));
     for (const [url, entry] of entries) {
@@ -510,7 +534,7 @@ const recordings = (() => {
     if (ran && !state.running) say(state.last ? resultText(state.last) : "The recording has ended: see Recordings");
     if (!isAnyRunning()) closeQuestion();
     const key = `${opened} ${state.list}`;
-    if (shown && key !== listOf) {
+    if (shown !== "live" && key !== listOf) {
       listOf = key;
       load();
     }
@@ -559,5 +583,6 @@ const recordings = (() => {
     for (const id of ["undo", "presets"]) $(id).addEventListener("click", () => closeQuestion());
   }
 
-  return {take, show, askToEnd, makeWay, setUp, query: () => shown ? "&spectra=0" : ""};
+  return {take, show, askToEnd, makeWay, setUp, query: () => shown === "live" ? "" : "&spectra=0", NEVER_ANSWERED, refusal, make, timeText, lengthText, lossText,
+          isAnyRunning};
 })();

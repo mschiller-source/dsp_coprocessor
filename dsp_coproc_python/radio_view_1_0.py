@@ -37,6 +37,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 
+from dsp_coproc_python import analysis_1_0 as analysis
 from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
 from dsp_coproc_python.recordings_1_0 import Recordings, RecordingsHandler, Refused
@@ -46,7 +47,8 @@ from dsp_coproc_python.zoom_1_0 import Filter, Layout, benchmark, narrowest_span
 PAGE = Path(__file__).resolve().parent / "radio_view"
 FILES = {"/": ("radio_view_1_0.html", "text/html"), "/radio_view_1_0.css": ("radio_view_1_0.css", "text/css"),
          "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript"),
-         "/recordings_1_0.css": ("recordings_1_0.css", "text/css"), "/recordings_1_0.js": ("recordings_1_0.js", "text/javascript")}
+         "/recordings_1_0.css": ("recordings_1_0.css", "text/css"), "/recordings_1_0.js": ("recordings_1_0.js", "text/javascript"),
+         "/analysis_1_0.css": ("analysis_1_0.css", "text/css"), "/analysis_1_0.js": ("analysis_1_0.js", "text/javascript")}
 # Nothing on the page may come from another computer, and no other page may show this one inside itself
 HEADERS = {"Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff",
            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Frame-Options": "DENY"}
@@ -775,6 +777,7 @@ class View:
         self.gps = Gps(arguments.gps) if arguments.gps else None
         self.lock, self.viewers = threading.Lock(), []
         self.ended, self.recordings = False, recordings
+        self.analyses = analysis.Analyses(recordings, arguments.analysis_threads) if recordings else None
         self.wake = {name: threading.Event() for name in ("samples", "control", "gps")}
         self.control = Control(arguments.control, self.wake["samples"].set)
         self.random = np.random.default_rng()
@@ -877,7 +880,7 @@ class View:
         self.room, self.counted, self.transforms = self.share / 2, (time.monotonic(), self._used()), 0.0
 
     def _used(self) -> float:
-        """Seconds of the processor. Without those of downloads, which only get what is left over: they come on top of `share`"""
+        """Seconds of the processor. Without those of downloads and analyses, which only get what is left over: they come on top of `share`"""
         return time.process_time() - (self.recordings.traffic.used if self.recordings else 0.0)
 
     def _share_out(self, now: float) -> None:
@@ -968,7 +971,7 @@ class Request(io.RawIOBase):
             self.connection.settimeout(self.seconds)
 
 
-class Handler(RecordingsHandler, BaseHTTPRequestHandler):
+class Handler(RecordingsHandler, analysis.AnalysisHandler, BaseHTTPRequestHandler):
     """One request, in a thread of its own. Then the connection ends"""
     protocol_version, timeout, disable_nagle_algorithm = "HTTP/1.1", PATIENCE, True     # An event should not wait for the answer to the one before
 
@@ -1049,6 +1052,8 @@ class Handler(RecordingsHandler, BaseHTTPRequestHandler):
             self.answer(200, f"{kind}; charset=utf-8", body)
         elif path.startswith("/recordings"):
             self.send_recordings(path)
+        elif path.startswith("/analysis/"):
+            self.send_analysis(path, self.parts.query)
         else:
             self.send_error(405 if path in ("/set", "/events", "/record") else 404)
 
@@ -1192,6 +1197,7 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
     parser.add_argument("--benchmark", action=Benchmark, nargs=0, help="only measure what a zoom costs on this computer, which takes some seconds")
     parser.add_argument("--share", type=float, default=SHARE, metavar="X", help="how much of one core this program may take. Default: %(default)s")
     Recordings.add_options(parser)
+    analysis.Analyses.add_options(parser)
     arguments = parser.parse_args(words)
     address, _, port = arguments.listen.rpartition(":")
     try:
@@ -1205,12 +1211,21 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
     return arguments
 
 
+def keep_memory_together() -> None:
+    """glibc gives new threads areas of memory of their own, up to 8 for each processor, and hardly gives back what was freed there. Here each request is a new
+    thread, and an analysis has some more. After thousands of them these areas had hundreds of MB. Two areas are enough"""
+    with contextlib.suppress(AttributeError):           # Another C library does not have this
+        ctypes.CDLL(None).mallopt(-8, 2)                # M_ARENA_MAX
+
+
 def main() -> int:
+    keep_memory_together()                              # before the first thread
     arguments = read_arguments()
     try:
         # What reads the rings and the filters, if they are needed for the first time. Better now than when somebody opens the page
         compiled(*SOURCES)
         prepare()
+        analysis.prepare()
     except (OSError, subprocess.CalledProcessError) as problem:
         print(f"radio_view: cannot compile the code that reads the samples: {problem}", file=sys.stderr)
         return 1

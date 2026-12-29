@@ -168,6 +168,13 @@ document.addEventListener("visibilitychange", () => {
   draw();
 });
 
+// Browsers keep a page that somebody has left, for the way back, and its connection too. After some of those no new page would get anything
+window.addEventListener("pagehide", () => {
+  if (source) source.close();
+  source = null;
+});
+window.addEventListener("pageshow", event => { if (event.persisted && !source) connect(); });
+
 // ---- State ----
 
 const highOrLow = [];  // the hint of each channel, so that it does not flicker when the level is just at the limit
@@ -542,8 +549,8 @@ const COLORS = (() => {
   return colors;
 })();
 
-function colorOf(level) {
-  return Math.round(Math.min(1, Math.max(0, (level - colorRange.low) / (colorRange.high - colorRange.low))) * 255);
+function colorOf(level, {low, high} = colorRange) {
+  return Math.round(Math.min(1, Math.max(0, (level - low) / (high - low))) * 255);
 }
 
 let ink = {};
@@ -628,9 +635,9 @@ function binsOn(axis) {
   return [Math.max(0, Math.floor(place(axis.first))), Math.min(own.bins, Math.ceil(place(axis.first + axis.span)))];
 }
 
-function drawSpectrum() {
-  const context = $("spectrum").getContext("2d"), {scale, left, width, top, bottom} = sizes, axis = axisNow();
-  const x = frequency => left + (frequency - axis.first) / axis.span * width;
+// What a spectrum is drawn on: levels, frequencies, and the colors of the waterfall. first and span: of the frequencies, in Hz. range: of the colors
+function drawGrid(context, {scale, left, width, top, bottom}, {first, span}, levels, range) {
+  const x = frequency => left + (frequency - first) / span * width;
   const y = level => bottom - (level - levels.low) / (levels.high - levels.low) * (bottom - top);
   const sharp = value => Math.round(value) + 0.5;
   context.fillStyle = ink.surface;
@@ -643,7 +650,7 @@ function drawSpectrum() {
   context.textBaseline = "middle";
   context.strokeStyle = ink.grid;
   context.fillStyle = ink["ink-2"];
-  const levelStep = 10 * (bottom - top) / (levels.high - levels.low) >= 22 * scale ? 10 : 20;
+  const pixels = (bottom - top) / (levels.high - levels.low), levelStep = 10 * pixels >= 22 * scale ? 10 : 20 * pixels >= 16 * scale ? 20 : 40;
   context.beginPath();
   for (let level = Math.ceil(levels.low / levelStep) * levelStep; level <= levels.high; level += levelStep) {
     context.moveTo(left, sharp(y(level)));
@@ -654,9 +661,9 @@ function drawSpectrum() {
   // Frequencies, whole Hz so that nothing is rounded away
   context.textAlign = "center";
   context.textBaseline = "alphabetic";
-  const step = Math.max(1, stepFor(axis.span, width / (76 * scale))), digits = digitsFor(step);
+  const step = Math.max(1, stepFor(span, width / (76 * scale))), digits = digitsFor(step);
   const unit = "MHz", unitWidth = context.measureText(unit).width;
-  for (let n = Math.ceil(axis.first / step); n * step <= axis.first + axis.span; n++) {
+  for (let n = Math.ceil(first / step); n * step <= first + span; n++) {
     const at = x(n * step), text = (n * step / MHZ).toFixed(digits), half = context.measureText(text).width / 2;
     context.moveTo(sharp(at), top);
     context.lineTo(sharp(at), bottom + 4 * scale);
@@ -669,12 +676,19 @@ function drawSpectrum() {
 
   // Which color of the waterfall belongs to which level
   for (let row = top; row < bottom; row++) {
-    const color = COLORS[colorOf(levels.high - (row - top) / (bottom - top) * (levels.high - levels.low))];
+    const color = COLORS[colorOf(levels.high - (row - top) / (bottom - top) * (levels.high - levels.low), range)];
     const bytes = new Uint8Array(new Uint32Array([color]).buffer);
     context.fillStyle = `rgb(${bytes[0]} ${bytes[1]} ${bytes[2]})`;
     context.fillRect(left - Math.round(6 * scale), row, Math.round(5 * scale), 1);
   }
+}
 
+function drawSpectrum() {
+  const context = $("spectrum").getContext("2d"), {scale, left, width, top, bottom} = sizes, axis = axisNow();
+  const x = frequency => left + (frequency - axis.first) / axis.span * width;
+  const y = level => bottom - (level - levels.low) / (levels.high - levels.low) * (bottom - top);
+  const sharp = value => Math.round(value) + 0.5;
+  drawGrid(context, sizes, axis, levels, colorRange);
   context.save();
   context.beginPath();
   context.rect(left, top, width, bottom - top);
@@ -1524,5 +1538,6 @@ setUpOptions();
 setUpPlot();
 showZoom();
 setUpSettings();
+analysis.setUp();
 recordings.setUp();
 connect();

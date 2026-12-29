@@ -9,11 +9,14 @@ takes no more than an SD card. FakeRadio takes the place of usrp_source: the sam
 lines at the control socket, the same kind of file as --gps. The signals of navigation satellites are drawn far above the noise. Real ones are below it, and
 nobody sees them in a spectrum. PAIR is what the zoom is for: in the spectrum of a whole channel it is one carrier, with any number of bins. In a zoom to some
 100 kHz around it there are two.
+
+One recording is there from the beginning, for the analysis: PACKETS, as devices for the home send them, and a gap.
 """
 import argparse
 import contextlib
 import datetime
 import functools
+import json
 import math
 import random
 import signal
@@ -39,6 +42,15 @@ BLOCK = 0.01                               # seconds of samples that are made in
 STEPS = 8                                  # places of the carrier that moves
 PAIR = (0.31, 400.0, 30.0)                 # two carriers: where, as a part of the rate from the center, how many Hz from each other, and dB as in carriers()
 GAINS, CENTERS = (0, 76), (70e6, 6000e6)
+# The recording that is there. Its packets are like those of Z-Wave, but there is nothing in them: a frequency that jumps by SHIFT, up for a 1 and down for a 0,
+# so many times a second at most. A packet begins with SAME bits in turns, by which a receiver finds its beginning
+RECORDED, SECONDS = ((912.0e6, 4), (908.4e6, 12)), 2.0          # (center, decimation) of its files
+BITS, SHIFT, SAME = 100e3, 58e3, 80
+PACKET_LEVEL = 25.0                        # dB above the noise in 100 kHz
+HOME = 908.42e6, 916.0e6                   # Hz
+PACKETS = ((0.3012, 0, 0.0042), (0.3097, 0, 0.0018), (0.4425, 1, 0.0061), (0.4532, 1, 0.0018), (0.8031, 0, 0.0083), (0.8154, 0, 0.0018),
+           (0.9250, 1, 0.0042), (1.2806, 0, 0.0025), (1.2871, 0, 0.0025), (1.6518, 1, 0.0096), (1.6655, 1, 0.0018))    # begin, frequency, seconds
+GAP = 1.4, 0.0256                          # seconds: where it begins, and how long it is
 KEYS = ("mode", "center", "band0", "band1", "band2", "gain")
 
 
@@ -126,6 +138,54 @@ class Signal:
         samples += self.least // 2
         samples &= -self.least
         return samples
+
+
+def packet(rate: float, offset: float, seconds: float, maker: np.random.Generator) -> np.ndarray:
+    """The samples of one packet, 1 at its strongest. offset: Hz from the center"""
+    bits = maker.integers(0, 2, math.ceil(seconds * BITS))
+    bits[:SAME] = np.arange(len(bits[:SAME])) % 2
+    time_of = np.arange(int(seconds * rate)) / rate
+    turns = np.cumsum(offset + SHIFT * (bits[(time_of * BITS).astype(int)] - 0.5)) / rate
+    edge = np.clip(np.minimum(time_of, seconds - time_of) / 20e-6, 0, 1)        # What begins at once is seen at all frequencies. No transmitter does so
+    return (np.exp(2j * np.pi * (turns % 1)) * np.sin(np.pi / 2 * edge) ** 2).astype(np.complex64)
+
+
+def _recorded(center: float, rate: float, decimation: int) -> np.ndarray:
+    """All samples of a file of the recording, int8, I and Q in turns"""
+    noise, block = Signal(center, decimation, 50.0, 16, np.random.default_rng(decimation)), round(rate * BLOCK)
+    parts = []
+    for n in range(round(SECONDS / BLOCK)):
+        noise.next_block(n // 25 % STEPS, False)
+        parts.append(noise.part(0, block))
+    samples = np.concatenate(parts)
+    # As those of a carrier in Signal: `shape_of` is what the channel does to it
+    level = 32768 * float(shape_of(center, decimation)[0]) * math.sqrt(2 * 10 ** ((PACKET_LEVEL - 33) / 10) / WIDE * 100e3)
+    for number, (begin, which, seconds) in enumerate(PACKETS):
+        if abs(HOME[which] - center) < 0.45 * rate:
+            values, first = packet(rate, HOME[which] - center, seconds, np.random.default_rng(number)) * level, 2 * round(begin * rate)
+            samples[first:first + 2 * len(values)] += np.rint(values.view(np.float32)).astype(np.int16)
+    samples += 128
+    samples >>= 8
+    return samples.astype(np.int8)
+
+
+def make_recording(place: Path) -> Path:
+    """PACKETS and the usual noise, as record_samples leaves a recording. Returns its folder"""
+    begun = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=SECONDS + 1)
+    folder, files = place / begun.strftime("%Y-%m-%d_%H%M%SZ"), []
+    folder.mkdir()
+    for n, (center, decimation) in enumerate(RECORDED):
+        rate = WIDE / decimation
+        samples, (first, count) = _recorded(center, rate, decimation), (round(value * rate) for value in GAP)
+        samples[2 * first:2 * (first + count)] = 0
+        samples.tofile(folder / f"samples-{n}.sc8")
+        files.append({"name": f"samples-{n}.sc8", "format": "sc8", "rate": rate, "center": center, "bits": 8, "begin": 1.0, "samples": len(samples) // 2,
+                      "lost_by_radio": [[first, count]], "unlisted_gaps_of_radio": 0, "lost_by_recorder": []})
+    (folder / "recording.json").write_text(json.dumps({
+        "program": "record_samples", "version": 1, "state": "complete", "reason": "the time is over", "seconds": SECONDS,
+        "utc": begun.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "utc_remark": "The clock of the computer. The samples were made by the demonstration",
+        "files": files}, indent=1))
+    return folder
 
 
 class Sky:
@@ -376,6 +436,7 @@ def places():
             folder = Path(name) / place
             folder.mkdir()
             options += ["--records", f"{place}={folder},{rate}"]
+        make_recording(folder)
         yield options
 
 

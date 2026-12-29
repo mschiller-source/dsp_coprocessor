@@ -106,10 +106,21 @@ class Layout(NamedTuple):
     @property
     def samples(self) -> int:
         """That one transform needs, with those that the filters look ahead"""
-        needed = self.points
+        return self.samples_for(self.points)
+
+    def samples_for(self, points: int) -> int:
+        """That go into the filters until so many points have come out"""
         for stage in reversed(self.stages):
-            needed = (needed - 1) * stage.decimation + stage.taps
-        return needed
+            points = (points - 1) * stage.decimation + stage.taps
+        return points
+
+    @property
+    def delay(self) -> float:
+        """The first point that comes out belongs to the time of this sample, which is in the middle of what the filters have looked at"""
+        found, distance = 0.0, 1
+        for stage in self.stages:
+            found, distance = found + distance * stage.count * (stage.decimation - 1) / 2, distance * stage.decimation
+        return found
 
     def order(self) -> np.ndarray:
         """Which results of the transform are shown, in the order that a transform of them alone would have: first 0 Hz, then up, then from the lowest up"""
@@ -187,11 +198,21 @@ def _best(bins: int, least: int, most: int) -> tuple:
             found += [(_work(points, bins, way) * (most / span) ** 2, points, way) for way in _ways(most // points)
                       for span in (points * math.prod(way),) if span >= least]
     _, points, way = min(found)
+    return points, _stages(points, bins, way)
+
+
+def _stages(points: int, bins: int, way: tuple) -> tuple:
     stages, rate = [], points
     for n in reversed(way):
         stages.append(Stage(n, averages(n, bins / rate), bins / rate))
         rate *= n
-    return points, tuple(reversed(stages))
+    return tuple(reversed(stages))
+
+
+@functools.lru_cache(maxsize=64)
+def stages_for(points: int, bins: int, decimation: int) -> tuple:
+    """With the least work, for exactly this decimation, if there is a way to it. All powers of 2 up to 16384 have one"""
+    return _stages(points, bins, min((way for way in _ways(decimation) if math.prod(way) == decimation), key=lambda way: _work(points, bins, way)))
 
 
 def plan(bins: int, rate: float, low: float, high: float, longest: float) -> Layout:

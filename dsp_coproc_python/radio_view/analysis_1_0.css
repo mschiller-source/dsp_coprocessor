@@ -1,0 +1,139 @@
+/* Copyright (c) 2026, Matthew Schiller
+   SPDX-License-Identifier: BSD-2-Clause
+   The tab Analysis on the page of radio_view_1_0.py. The colors, buttons and choices are those of radio_view_1_0.css */
+
+#analysis-view { grid-template-columns: minmax(0, 1fr); }
+#analysis-view > section { display: flex; flex-direction: column; gap: 8px; }
+#analysis-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; }
+#analysis-recordings { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#analysis-recording { min-width: 0; max-width: 360px; text-overflow: ellipsis; font-weight: 600; }
+#analysis-files span { gap: 8px; }
+#analysis-files b { font-weight: 600; }
+#analysis-files small { font-size: 12px; }
+#analysis-note { color: var(--ink-2); }
+#analysis-note:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; background: var(--warning); }
+
+#analysis-work { display: flex; flex-direction: column; gap: 6px; }
+#analysis-tools, #analysis-moves, #analysis-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+#analysis-tools label, .pair { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+#analysis-tools .choice label { display: block; }
+.pair button { min-width: 32px; }
+.pair button[aria-label] { padding: 0 9px; font-weight: 600; }
+#analysis-colors input:not([type]) { width: 46px; text-align: right; }
+#analysis-colors input[aria-invalid="true"] { border-color: var(--critical); box-shadow: inset 0 0 0 1px var(--critical); }
+#analysis-points { width: 228px; }
+
+/* Lines that always have the same height, so that the plots do not move, whatever is said here */
+#analysis-lines { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 20px; line-height: 18px; color: var(--ink-2); }
+#analysis-range { height: 18px; overflow: hidden; color: var(--ink); font-weight: 600; }
+#analysis-range span { white-space: nowrap; }
+#analysis-progress { white-space: nowrap; }
+#analysis-help, #analysis-problem { grid-column: 1 / -1; height: 26px; }
+#analysis-help { padding-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#analysis-problem { display: flex; align-items: center; gap: 10px; }
+#analysis-why { color: var(--error-ink); font-weight: 600; }
+
+#analysis-about { color: var(--ink-2); white-space: nowrap; }
+#analysis-about > div { display: flex; align-items: center; gap: 18px; height: 22px; }
+#analysis-about b, #analysis-moment { color: var(--ink); font-weight: 600; }
+#analysis-unmark { height: 22px; padding: 0 8px; }
+#analysis-most { display: inline-block; min-width: 24ch; }
+#analysis-place { display: inline-block; min-width: 14ch; }
+#analysis-levels .level { margin-right: 10px; }
+#analysis-levels .level b { display: inline-block; min-width: 8.5ch; }
+.nothing { visibility: hidden; }
+.pair .short { display: none; }
+
+#analysis-plots { display: flex; flex-direction: column; cursor: crosshair; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#analysis-plots.pans { cursor: grab; }
+#analysis-plots.held { cursor: grabbing; }
+/* Used with the mouse, although it has the focus and a key was pressed before */
+#analysis-plots.pointed:focus-visible { outline: none; }
+#analysis-fft-box, #analysis-waterfall-box { position: relative; min-height: 0; }
+/* One finger draws the box in the waterfall, and moves the page everywhere else */
+#analysis-fft-box { height: 150px; touch-action: pan-y; }
+#analysis-waterfall-box { height: 56vh; min-height: 280px; touch-action: none; }
+
+/* In the list */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--axis);
+  border-radius: 3px;
+  background: var(--field);
+  color: var(--ink);
+  text-decoration: none;
+}
+a.button:hover { border-color: var(--ink-2); }
+a.button.waits { border-color: var(--border); }
+
+@media (pointer: coarse) {
+  .pair button { min-width: 40px; }
+  #analysis-unmark, #analysis-about > div:first-child { height: 34px; }
+  #analysis-colors input:not([type]) { width: 56px; }
+  #analysis-points { width: 264px; }
+  #analysis-help, #analysis-problem { height: 38px; }
+  #analysis-help { padding: 0; white-space: normal; }
+  a.button { height: 36px; padding: 0 12px; }
+}
+
+@media (max-width: 699px) {
+  #analysis-choice { gap: 8px; }
+  #analysis-recordings { flex: 1 1 100%; }
+  /* Its name takes the room that the length and the place need. It is still there for a screen reader */
+  #analysis-recordings span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #analysis-recording { flex: 1; max-width: none; font-weight: 400; }
+  #analysis-files { flex: 1 1 100%; flex-wrap: wrap; }
+  #analysis-files label { flex: 1 1 100px; }
+  #analysis-files span { flex-direction: column; justify-content: center; height: 42px; gap: 0; padding: 0 6px; line-height: 1.25; }
+  /* What says how it looks is below the plots, and what one needs all the time above them */
+  #analysis-tools { display: contents; }
+  #analysis-options { order: 1; margin-top: 4px; }
+  #analysis-moves { gap: 6px; justify-content: space-between; }
+  #analysis-moves button { min-width: 36px; padding: 0 8px; }
+  .pair { gap: 5px; }
+  .pair .long { display: none; }
+  .pair .short { display: inline; }
+  #analysis-lines { gap: 0 8px; font-size: 12px; line-height: 17px; }
+  #analysis-range { height: 34px; }
+  #analysis-range span { display: block; }
+  #analysis-help, #analysis-problem { height: 38px; line-height: 15px; }
+  #analysis-help { padding-top: 2px; white-space: normal; }
+  #analysis-about { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; font-size: 12px; line-height: 17px; }
+  #analysis-about > div { display: contents; }
+  #analysis-moment, #analysis-strongest, #analysis-there, #analysis-levels { grid-column: 1 / -1; }
+  #analysis-detail { grid-column: 1; min-height: 34px; white-space: normal; }
+  #analysis-unmark { grid-column: 2; }
+  #analysis-most, #analysis-place { min-width: 0; }
+}
+
+/* So that the waterfall is not below the end of the smallest phones */
+@media (max-width: 359px) {
+  #analysis-moves { font-size: 12px; }
+  #analysis-moves button { min-width: 30px; padding: 0 6px; }
+  .pair { gap: 4px; }
+  #analysis-fft-box { height: 125px; }
+}
+
+@media (min-width: 700px) {
+  #analysis-fft-box { height: 180px; }
+  #analysis-waterfall-box { height: 60vh; min-height: 340px; }
+}
+
+/* A phone held sideways: both plots at once, and there is always something beside the waterfall that a finger can move the page with */
+@media (max-height: 499px) and (max-width: 1099px) {
+  #analysis-fft-box { height: 110px; }
+  #analysis-waterfall-box { height: calc(100vh - 170px); min-height: 140px; }
+}
+
+/* All of it on the screen, and the waterfall gets what is left */
+@media (min-width: 1100px) {
+  body:has(#analysis-view:not([hidden])) { min-height: 560px; }
+  #analysis-view { grid-template-rows: minmax(0, 1fr); }
+  #analysis-view > section { min-height: 0; }
+  #analysis-work, #analysis-plots { flex: 1; min-height: 0; }
+  #analysis-fft-box { flex: 1 1 0; height: auto; min-height: 120px; }
+  #analysis-waterfall-box { flex: 3 1 0; height: auto; min-height: 0; }
+}

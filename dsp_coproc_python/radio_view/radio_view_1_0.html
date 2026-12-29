@@ -10,13 +10,16 @@
 <title>Radio view</title>
 <link rel="stylesheet" href="/radio_view_1_0.css">
 <link rel="stylesheet" href="/recordings_1_0.css">
+<link rel="stylesheet" href="/analysis_1_0.css">
 <script src="/recordings_1_0.js" defer></script>
+<script src="/analysis_1_0.js" defer></script>
 <script src="/radio_view_1_0.js" defer></script>
 </head>
 <body>
 
 <header>
-  <nav id="tabs" aria-label="Tabs" hidden><a href="#live" id="tab-live">Live</a><a href="#recordings" id="tab-recordings">Recordings</a></nav>
+  <nav id="tabs" aria-label="Tabs" hidden><a href="#live" id="tab-live">Live</a><a href="#recordings" id="tab-recordings">Recordings</a><a
+    href="#analysis" id="tab-analysis">Analysis</a></nav>
   <h1 id="state" role="status" data-state="waiting"><span class="lamp" aria-hidden="true"></span><span id="state-text">Connecting</span></h1>
   <dl id="facts">
     <div class="more"><dt>Center</dt><dd id="fact-center">–</dd></div>
@@ -222,6 +225,92 @@
     <ul id="list"></ul>
     <p class="note">sc8: one signed byte for I, one for Q, no header. All files of a recording begin at the same instant.</p>
     <p class="note">A recording of GPS signals shows where the antenna was, to some metres. Give it only to people who may know that.</p>
+  </section>
+</main>
+
+<main id="analysis-view" hidden>
+  <section aria-labelledby="analysis-title">
+    <h2 id="analysis-title" class="unseen">Analysis of a recorded file</h2>
+    <div id="analysis-choice" hidden>
+      <label id="analysis-recordings"><span>Recording</span> <select id="analysis-recording"></select></label>
+      <span id="analysis-files" class="choice" role="radiogroup" aria-label="File of this recording"></span>
+      <span id="analysis-note"></span>
+    </div>
+    <p id="analysis-state" role="status"></p>
+
+    <div id="analysis-work" hidden>
+      <div id="analysis-tools">
+        <div id="analysis-moves">
+          <span class="pair">
+            <button type="button" id="analysis-back" title="The view before this one, also after a move">Back</button>
+            <button type="button" id="analysis-all" title="The whole file">All</button>
+          </span>
+          <span class="pair" role="group" aria-label="Time">
+            <span aria-hidden="true">Time</span>
+            <button type="button" id="analysis-time-out" aria-label="Zoom out: twice the time" title="Twice the time">&minus;</button>
+            <button type="button" id="analysis-time-in" aria-label="Zoom in: half of the time" title="Half of the time, with the marker in the middle">+</button>
+          </span>
+          <span class="pair" role="group" aria-label="Frequency">
+            <span aria-hidden="true"><span class="long">Frequency</span><span class="short">Freq.</span></span>
+            <button type="button" id="analysis-frequency-out" aria-label="Zoom out: twice the frequencies" title="Twice as wide">&minus;</button>
+            <button type="button" id="analysis-frequency-in" aria-label="Zoom in: half of the frequencies"
+                    title="Half as wide, with the marker in the middle">+</button>
+          </span>
+        </div>
+        <div id="analysis-options">
+          <span class="pair" role="radiogroup" aria-labelledby="analysis-drag-label" title="With Shift it is the other one">
+            <span id="analysis-drag-label">Drag</span>
+            <span class="choice">
+              <label><input type="radio" name="analysis-drag" value="zoom" checked><span>Zoom</span></label>
+              <label><input type="radio" name="analysis-drag" value="move"><span>Move</span></label>
+            </span>
+          </span>
+          <label title="How long the piece of time is that one FFT sees. A short one shows when something was, a long one at which frequency">FFT
+            <select id="analysis-points"></select></label>
+          <label title="Of each row the highest level, which shows short signals, or the mean">Waterfall
+            <select id="analysis-shows"><option value="peak" selected>peak</option><option value="mean">mean</option></select></label>
+          <span id="analysis-colors" class="pair" role="group" aria-label="Range of the colors in the waterfall">
+            <span>Colors</span>
+            <label class="tick"><input type="checkbox" id="analysis-auto" checked>Auto</label>
+            <input id="analysis-low" inputmode="text" autocomplete="off" aria-label="Darkest color, in dB of full scale" disabled>
+            <span>to</span>
+            <input id="analysis-high" inputmode="text" autocomplete="off" aria-label="Brightest color, in dB of full scale" disabled>
+            <span>dBFS</span>
+          </span>
+        </div>
+      </div>
+
+      <div id="analysis-lines">
+        <p id="analysis-range" role="status"><span id="analysis-times"></span> <span id="analysis-frequencies"></span></p>
+        <p id="analysis-progress"></p>
+        <p id="analysis-help"></p>
+        <div id="analysis-problem" hidden><p id="analysis-why" role="alert"></p><button type="button" id="analysis-again">Try again</button></div>
+      </div>
+
+      <div id="analysis-about">
+        <div>
+          <p id="analysis-moment" role="status"></p>
+          <p id="analysis-detail"></p>
+          <button type="button" id="analysis-unmark" title="Escape does the same. The FFT is then that of all of the shown time" hidden>Remove marker</button>
+        </div>
+        <div>
+          <p id="analysis-strongest">Strongest <b id="analysis-most">–</b></p>
+          <p id="analysis-there"><span id="analysis-what">Marker</span> <b id="analysis-place">–</b></p>
+          <p id="analysis-levels">
+            <span class="level"><i class="line mean" aria-hidden="true"></i><span id="analysis-mean-name">mean</span> <b id="analysis-mean">–</b></span>
+            <span class="level" id="analysis-peak-part"><i class="line peak" aria-hidden="true"></i>peak <b id="analysis-peak">–</b></span>
+          </p>
+        </div>
+      </div>
+
+      <div id="analysis-plots" tabindex="0" role="application" aria-describedby="analysis-range analysis-moment"
+           aria-label="FFT and waterfall. P puts the marker on the strongest signal, arrow keys move it, Escape removes it. T zooms in to the time and F to the
+                       frequencies around it, and with Shift out. Page up and page down move the time, comma and point the frequencies. Backspace goes back, 0
+                       shows all">
+        <div id="analysis-fft-box"><canvas id="analysis-fft"></canvas></div>
+        <div id="analysis-waterfall-box"><canvas id="analysis-waterfall"></canvas></div>
+      </div>
+    </div>
   </section>
 </main>
 

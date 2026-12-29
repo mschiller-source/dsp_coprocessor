@@ -289,7 +289,8 @@ class Files(Program):
                 {"name": "../outside/samples-0.sc8"}, {"name": "/etc/passwd"}, {"name": "samples-1.sc8"}, {"name": "samples-0.sc16"},
                 {"name": "recording.json"}, {"format": "u8"}, {"rate": 0}, {"rate": float("nan")}, {"rate": 1e99}, {"center": float("inf")}, {"center": None},
                 {"samples": -1}, {"samples": 1.5}, {"samples": True}, {"samples": 1 << 70}, {"lost_by_radio": 5}, {"lost_by_radio": [[1]]},
-                {"lost_by_recorder": [[1, -2]]}, {"unlisted_gaps_of_radio": "x"})):
+                {"lost_by_recorder": [[1, -2]]}, {"unlisted_gaps_of_radio": "x"}, {"lost_by_radio": [["x", 5]]}, {"lost_by_radio": [[None, 5]]},
+                {"lost_by_radio": [[5.5, 5]]}, {"lost_by_recorder": [[-5, 100]]}, {"lost_by_recorder": [[10 ** 30, 5]]})):
             wrong[f"entry {number}"] = json.dumps(good | {"files": [entry() | change]})
         for name in good:
             if name != "utc_remark":
@@ -1163,6 +1164,20 @@ class Recorded(Program):
         until(lambda: not traffic.line)
         self.assertEqual(len(self.ask("GET", url)[2]), len(content))
         self.check(self.list()["recordings"][0], (0,))
+
+    def test_after_a_recording_by_hand_with_no_page(self):
+        """With 0, and only a program that wants to load something. It sees the end of the recording too"""
+        make(self.nas / "one", entry())
+        make(self.nas / "two", entry(), state="running", written=time.time())
+        self.serve("--download-rate", "0")
+        page = self.page()
+        until(lambda: self.view.recordings.others)
+        page.close()
+        self.assertEqual(self.ask("GET", "/recordings/NAS/one/samples-0.sc8")[0], 503)
+        until(lambda: not self.view.recordings.viewers())
+        path = self.nas / "two" / "recording.json"
+        path.write_text(path.read_text().replace('"running"', '"complete"'))
+        until(lambda: self.ask("GET", "/recordings/NAS/one/samples-0.sc8")[0] == 200, recordings.LOOK + 5)
 
     def test_priority_of_downloads(self):
         """The last of all, for the processor and for the disk. The rest of the view keeps its own"""

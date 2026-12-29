@@ -3,7 +3,8 @@
 
 `radio_view_1_0` shows what a radio receives while [usrp_source](../software/usrp_source/README.md) takes its samples: spectrum and waterfall, the level of each
 channel, lost samples, and what the GPS receiver on its board says. One can zoom in until two carriers with some Hz between them are two, tune the radio, and
-[record](#recordings) what it receives. A browser on any computer or phone in the same network is enough.
+[record](#recordings) what it receives, and look at single packets in [what was recorded](#analysis). A browser on any computer or phone in the same network is
+enough.
 
 ```mermaid
 flowchart LR
@@ -66,7 +67,8 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 | `--records "NAME=PATH,MB/s"` | [A place for recordings](#recordings). More than once if needed. Without it, there are none |
 | `--recorder PATH` | The program `record_samples`: `build/software/record_samples` if not given |
 | `--recorder-buffer MB` | Memory of `record_samples` between the samples and the files, for [the time in which a file server takes nothing](live_samples.md#recording). It is only taken while a recording runs. If not given, `record_samples` chooses it: 256 MB at most |
-| `--download-rate MB/s` | For [downloads while a recording runs](#downloads): 10 if not given. 0 lets them wait until it has ended |
+| `--download-rate MB/s` | For [downloads while a recording runs](#downloads), and for the analysis: 10 if not given. 0 lets them wait until it has ended |
+| `--analysis-threads N` | How many processors [an analysis](#what-an-analysis-costs) may use, 1 to 4. If not given, all but one |
 | `--benchmark` | Nothing but a table of what [a zoom costs](#what-a-zoom-costs) on this computer. It takes some seconds, and needs no radio and no other option |
 
 **Without a radio** there is a demonstration, with samples, a control socket and satellites that are all made up:
@@ -79,7 +81,8 @@ In each subchannel, at 31 % of its rate above its center, there are two carriers
 number of bins. In a zoom to 100 kHz or less there are two.
 
 `--lose 20` loses some samples every 20 s, `--fail 30` lets the radio fail after 30 s and come again after 5, and options of the view such as `--view-only` go
-there. It has two places for recordings in `/var/tmp`, a slow and a fast one, and deletes them when it ends.
+there. It has two places for recordings in `/var/tmp`, a slow and a fast one, and deletes them when it ends. One recording of 2 s is there from the beginning, with
+packets like those of Z-Wave and with a gap. [Analysis](#analysis) shows what to do with it.
 
 ## The page
 
@@ -102,9 +105,9 @@ there. It has two places for recordings in `/var/tmp`, a slow and a fast one, an
 - **`Oscillator`** is how wrong that of the radio itself is. With `usrp_source --correct` the subchannels do not have this error any more, and the page does not say so. `Full radio`
   always has it, for all programs that use the samples.
 - **More than one page** can be open. Each has its own subchannel, bins and updates, but there is only one radio: if somebody tunes it, all see that.
-- **At most 5 pages and downloads together in one browser,** side by side. It makes only 6 connections to one computer, and a list or another download needs one
-  too. If none is left, `Apply`, `Stop` and `Delete` take 2 s longer: the page gives its own back for that. A page that nobody sees, in another tab or on a phone
-  that is locked, does that after 5 s. So its waterfall has a gap then.
+- **At most 5 pages and downloads together in one browser,** side by side. It makes only 6 connections to one computer, and a list or another download needs
+  one too. `Analysis` needs up to two more while it looks at something. If none is left, `Apply`, `Stop` and `Delete` take 2 s longer: the page gives its own
+  back for that. A page that nobody sees, in another tab or on a phone that is locked, does that after 5 s. So its waterfall has a gap then.
 
 ### Presets
 
@@ -127,10 +130,46 @@ there. It has two places for recordings in `/var/tmp`, a slow and a fast one, an
   920 and 921.6 MHz with `Z-Wave`, 1560 and 1600 MHz with `GNSS L1`, all exact to 1 Hz.
 - **The 2.4 GHz band is wider than the radio:** 2400 to 2483.5 MHz. For its upper end, type 2453 as the center.
 
+### Zoom and move
+
+| | On the whole channel | In a zoom |
+| --- | --- | --- |
+| Drag sideways, with the mouse or a finger | Selects the range to zoom to | Moves what is shown, as if one pulled the paper. The width stays the same |
+| Turn the wheel | Zooms in where the mouse is | In and out where the mouse is. A wheel that also turns sideways moves |
+| Two fingers | Zoom in between them | In and out, and move |
+| `Shift` and drag | Selects a range | Selects a range, to go further in |
+| `+` and `-` | Half of the width | Half and twice the width, around the marker if it is in the picture, or else around the middle |
+| `,` and `.` | | Move by a tenth of the width, to lower and to higher frequencies |
+| `Zoom out` | | One step back. To move is no step, and what is shown stays in the picture |
+| `Full`, a double click, a double tap, or `0` | | The whole channel |
+
+The keys need the focus on the plots: a click there, or `Tab`, and then the page also says which keys there are. `Escape` during a drag brings back what was
+there before. A finger that moves up or down still moves the page, and so does the wheel where it would zoom out of the whole channel, and as long as a turn
+goes on that has moved the page already. With `Ctrl` it is left to the browser.
+
+- **The line above the plots** says what is shown, such as `Subchannel 0, 15.0 kHz a bin` or `Zoom 1575.791 to 1576.409 MHz, 604 Hz a bin`, and `not measured
+  yet` if no samples come. The line below it has the buttons and all other notes. On a small phone the end of a long one is cut off, so that the plots stay
+  where they are.
+- **It is there at once.** What the page knows already is drawn at its new place while the mouse moves, and what it does not know stays empty. When the mouse
+  rests for 0.2 s or is let go, the view makes a real spectrum of the new range, which takes [some hundredths of a
+  second](#the-first-spectrum-of-a-new-range).
+- **At the end of the channel** it stops, with `Edge of the subchannel` or `Edge of the radio's range`. It does not tune the radio by itself, because that would
+  interrupt the samples of all other programs. For that there are the settings.
+- **The marker** was put on one bin, and a carrier can be anywhere in it. When a zoom shows finer bins, the marker moves to the strongest of those that were in
+  the old one. So `P` and then `+` again and again leads to a carrier. A mouse that rests keeps the marker below it instead. `not in view` says that the marker
+  is outside of what is shown.
+- **When updates come clearly less often than chosen,** the page says `3.7 updates a second to spare the processor`, or `1 update in 2.4 s`.
+- **The narrowest range** depends on the number of bins, and with fewer of them it is narrower. `Wider than selected: 1024 bins need 4.10 kHz` says that this
+  was reached. [Here is why](#how-the-zoom-works). The page learns the limit with the first zoom, so only that one can jump to a wider range when its spectrum
+  comes. What is below the mouse stays there.
+- **The waterfall keeps its lines,** each at its frequencies. Those from before a zoom are as coarse as they were. Noise has the same color in all of them, so a
+  carrier in an old line can have another color than now. The marker says its real level.
+- **Another center** does not end a zoom, as long as the range is still in the channel. Another subchannel or mode does, and so does loading the page again.
+
 ## Recordings
 
-With `--records` the page has a panel `Record` beside the settings, and a second tab, `Recordings`, with all that was recorded. Without it there is neither. The
-view starts and stops [record_samples](live_samples.md#recording) for that, which writes the samples into files.
+With `--records` the page has a panel `Record` beside the settings, a second tab, `Recordings`, with all that was recorded, and a third one, [Analysis](#analysis),
+to look at it. Without it there is none of them. The view starts and stops [record_samples](live_samples.md#recording) for that, which writes the samples into files.
 
 ### Places for the files
 
@@ -161,7 +200,7 @@ python3 -m dsp_coproc_python.radio_view_1_0 ... --records "SD card=/recordings,3
   full for that, or away, it says so, and the button is off. At first all three subchannels are chosen, or only the first one that the place is fast enough for.
   With `Full radio` it is the wide stream.
 - **`Until stopped`** goes on until somebody presses `Stop`, or there is no more room. The bar says how long that will be.
-- **While it runs,** a bar at the top shows its time and size, what was lost, and `Stop`, in both tabs and on every page that is open. If the place is too slow for
+- **While it runs,** a bar at the top shows its time and size, what was lost, and `Stop`, in all tabs and on every page that is open. If the place is too slow for
   the moment, the bar says by how many seconds the files are behind, and from how many on samples are lost. The recording goes on when all pages are closed. There
   is only one at a time.
 - **Tuning ends it,** and so does another mode, because both make new rings. `Apply` asks first. Another gain does not end it.
@@ -182,6 +221,7 @@ The tab `Recordings` has all recordings in all places, the newest first, also th
 
 - **Each file has its own link,** and [a name that says what it is](#what-a-file-is). `Description` is
   [recording.json](live_samples.md#what-is-in-the-folder), with the exact time and all places where samples are missing.
+- **`Analyze`** opens a file in the tab [Analysis](#analysis).
 - **`Delete`** asks first. It deletes the samples and `recording.json`, and nobody can bring them back. If there is something else in the folder, that stays.
 - **What is not there:** folders without a right `recording.json`. Nobody can get anything of them. If a place is away, the page says so.
 - **With hundreds of thousands of gaps** `recording.json` can have more than 16 MB. Such a recording is in the list and can be deleted, but not downloaded.
@@ -225,41 +265,102 @@ samples = raw.astype(np.float32).view(np.complex64) / 128
 files. The names in it are those of the downloads. So with all files in one folder, and this one renamed to `recording.json`, the receiver takes them [as a
 recording](live_samples.md#using-it).
 
-### Zoom and move
+## Analysis
 
-| | On the whole channel | In a zoom |
+The third tab shows a recorded file as a waterfall, with time from top to bottom, and above it an FFT. One can zoom in on both axes, from the whole recording to
+one packet of some milliseconds, and a click shows the FFT of any moment. It looks at all samples, not only at a part of them as `Live` does. It only reads: the
+file stays as it is.
+
+### From a recording to a packet
+
+The [demonstration](#how-to-start-it) has a recording for this. All numbers here are from it:
+
+1. In `Recordings`, press `Analyze` at the file with 912.000 MHz. The waterfall shows all of its 2 s and 15.36 MHz. The short bright dashes at 908.42 and 916
+   MHz are packets. The long lines are carriers, and the gray bar at 1.4 s is a gap.
+2. Draw a box around the dash at 916 MHz and 0.45 s. The sides of the box say how long and how wide it is. Let go, and the box fills the plot.
+3. There are two packets, a long and a short one. Draw a box around the long one, some 15 ms high and 300 kHz wide. It lasts from 0.4425 to 0.4486 s, and is
+   about 120 kHz wide. In its first 0.8 ms there are three lines, 50 kHz from each other. There, ones and zeros come in turns, 100 000 a second.
+4. Click on the packet. The plot above is now the FFT of this moment, with its time and its strongest frequency.
+5. `Back` leads to the view before, and `All` to the whole file.
+
+**To measure something without a zoom,** draw the box and press `Escape` before you let go.
+
+### Mouse, fingers and keys
+
+| | Mouse | Fingers | Keys |
+| --- | --- | --- | --- |
+| Zoom to a part | Draw a box around it in the waterfall | The same, with one finger | |
+| Only the time, or only the frequencies | Drag up or down, or sideways. A drag sideways over the FFT works too | The same | `T`, `F`: half of it. With `Shift` twice as much |
+| In and out | The wheel for the time, with `Shift` or over the FFT for the frequencies | Two fingers, up and down for the time, sideways for the frequencies | `+`, `-` for both |
+| Move | `Shift` and drag, or `Drag: Move` | Two fingers, or `Drag: Move` | `Page up` and `Page down` for the time, `,` and `.` for the frequencies |
+| FFT of a moment | Click on it | Tap | `P`: the strongest signal. Arrow keys go on by a row or a column, with `Shift` by 10 |
+| FFT of all that is shown | `Remove marker` | Tap on the marker | `Escape` |
+| One step back, or all | `Back`, `All` | `Back`, `All` | `Backspace`, `0` |
+
+The buttons `-` and `+` for `Time` and for `Frequency` do the same as `T` and `F`. To zoom in, they put the marker into the middle. Without a marker, they keep the
+middle of what is shown. The wheel zooms around the mouse instead. The keys need the focus on the plots: `Tab`, or a click there.
+
+- **A click goes to what is close by** if that is at least 10 dB stronger, because a packet can be a dot of two pixels. After a zoom, the marker moves to the
+  strongest place of what the dot has become.
+- **A click on the FFT** chooses the frequency: at the time of the marker, or else at the time when it was strongest.
+- **If the marker is not in view,** the FFT is still that of its moment, for all frequencies that are shown.
+- **Another file of the same recording** keeps the time, and the frequencies as far as it has them.
+- **The address of the page** has the file and what is shown. So a link to it shows the same, but without the marker.
+
+### What the choices mean
+
+- **`FFT`** is the length of the piece of time that one FFT sees, as in `1024: 67 µs, 15 kHz`. A short one shows when something was, a long one at which
+  frequency: never both, as one is 1 divided by the other. `Auto` takes about one bin for each column of the picture. In a zoom to a short time it takes fewer
+  points, so that the picture is as sharp in time as in frequency.
+- **`but each FFT sees 17 ms`**: this FFT is longer than the time that is shown, or than the row of the marker. So it also has signals that were a little before or
+  after it. A shorter FFT has less of them.
+- **`Strongest`** is the frequency with the highest level. It has only the digits that are known: with 15 kHz a bin that is to about 1 kHz.
+- **`Waterfall`**: `peak` has the highest level of all FFTs in a row. So a packet of 2 ms can be seen in a row of 80 ms. `mean` has their average, which is
+  better for weak signals that are always there.
+- **`Colors`**: `Auto` follows the noise in what is shown. The bar beside the FFT says which color is which level.
+- **The levels** are those of [the spectrum in Live](#what-the-numbers-mean).
+- **Gray** is a gap: the radio or the recorder has lost these samples. In a zoom, there can be something at all frequencies right beside it. That is the edge of
+  the gap in an FFT, and no signal.
+- **Right beside a gap, and at both ends of the file,** a packet of an eighth of an FFT or more is as bright as elsewhere. One of a sixteenth is 10 dB weaker, and
+  a shorter one can be missing. So can one between two gaps that are less than a quarter of an FFT apart. A shorter FFT shows them.
+- **`Looked at 38 % of the samples`**: the first picture comes from short pieces of each row, and then there are better ones until all samples were used. A
+  packet can be missing until then.
+
+### What an analysis costs
+
+It uses all processors but one, at most 4 (`--analysis-threads`), and Linux gives it only what no other program wants. That is not in `--share`. The live view
+can lose some spectra meanwhile. At most two pictures are made at a time, for all pages together. Another one waits for 5 s, and then the page says so. If 16 wait
+already, it says so at once. How fast somebody takes a picture does not matter to the others, but a browser that takes nothing for 10 s is thrown out.
+
+**While a recording runs, it comes last,** in the same line as [the downloads](#downloads): one thread, at most `--download-rate`, and a pause when the
+recording is behind. So a long analysis also holds up the downloads that have begun after it, and the other way round. With `--download-rate 0` there is none
+until the recording has ended.
+
+On a Raspberry Pi 4 with 3 threads, which is what it takes if nothing else is given, while the radio was running. The file was on a file server, 20 s with
+15.36 MSPS, and Linux had nothing of it in its memory. With 800 rows and 1200 columns:
+
+| What is shown | First picture | All samples |
 | --- | --- | --- |
-| Drag sideways, with the mouse or a finger | Selects the range to zoom to | Moves what is shown, as if one pulled the paper. The width stays the same |
-| Turn the wheel | Zooms in where the mouse is | In and out where the mouse is. A wheel that also turns sideways moves |
-| Two fingers | Zoom in between them | In and out, and move |
-| `Shift` and drag | Selects a range | Selects a range, to go further in |
-| `+` and `-` | Half of the width | Half and twice the width, around the marker if it is in the picture, or else around the middle |
-| `,` and `.` | | Move by a tenth of the width, to lower and to higher frequencies |
-| `Zoom out` | | One step back. To move is no step, and what is shown stays in the picture |
-| `Full`, a double click, a double tap, or `0` | | The whole channel |
+| All 20 s, 15.36 MHz | 0.5 s | 9.3 s |
+| All 20 s, 200 kHz | 0.9 s | 8.4 s |
+| 1 s, 15.36 MHz | 0.5 s | 1.5 s |
+| 0.1 s, 15.36 MHz | 0.4 s | 0.9 s |
+| 10 ms, 200 kHz | | 0.12 s |
 
-The keys need the focus on the plots: a click there, or `Tab`, and then the page also says which keys there are. `Escape` during a drag brings back what was
-there before. A finger that moves up or down still moves the page, and so does the wheel where it would zoom out of the whole channel, and as long as a turn
-goes on that has moved the page already. With `Ctrl` it is left to the browser.
-
-- **The line above the plots** says what is shown, such as `Subchannel 0, 15.0 kHz a bin` or `Zoom 1575.791 to 1576.409 MHz, 604 Hz a bin`, and `not measured
-  yet` if no samples come. The line below it has the buttons and all other notes. On a small phone the end of a long one is cut off, so that the plots stay
-  where they are.
-- **It is there at once.** What the page knows already is drawn at its new place while the mouse moves, and what it does not know stays empty. When the mouse
-  rests for 0.2 s or is let go, the view makes a real spectrum of the new range, which takes [some hundredths of a
-  second](#the-first-spectrum-of-a-new-range).
-- **At the end of the channel** it stops, with `Edge of the subchannel` or `Edge of the radio's range`. It does not tune the radio by itself, because that would
-  interrupt the samples of all other programs. For that there are the settings.
-- **The marker** was put on one bin, and a carrier can be anywhere in it. When a zoom shows finer bins, the marker moves to the strongest of those that were in
-  the old one. So `P` and then `+` again and again leads to a carrier. A mouse that rests keeps the marker below it instead. `not in view` says that the marker
-  is outside of what is shown.
-- **When updates come clearly less often than chosen,** the page says `3.7 updates a second to spare the processor`, or `1 update in 2.4 s`.
-- **The narrowest range** depends on the number of bins, and with fewer of them it is narrower. `Wider than selected: 1024 bins need 4.10 kHz` says that this
-  was reached. [Here is why](#how-the-zoom-works). The page learns the limit with the first zoom, so only that one can jump to a wider range when its spectrum
-  comes. What is below the mouse stays there.
-- **The waterfall keeps its lines,** each at its frequencies. Those from before a zoom are as coarse as they were. Noise has the same color in all of them, so a
-  carrier in an old line can have another color than now. The marker says its real level.
-- **Another center** does not end a zoom, as long as the range is still in the channel. Another subchannel or mode does, and so does loading the page again.
+- **The live samples lost nothing** meanwhile: three subchannels, 25.6 MSPS together, with the processors 87 % busy.
+- **During a recording** of all three subchannels to the same file server, the 20 s took 33 s, and the first picture 1.2 s. The recording had all of its samples.
+- **Between 0.05 and 1 s, the number of rows decides,** not the number of samples: Python needs about 1 ms for each row there.
+- **On a PC** with a Core i5-1135G7 and 4 threads, and the file in the memory of Linux, all of the 20 s take 0.8 s, and the first picture 0.07 s. That is with
+  247 rows and 1334 columns.
+- **262144 points for a long time are slow** on the Raspberry Pi: 40 % of the 20 s after 16 s.
+- **Memory:** 4 to 6 MB for the usual picture. The most that can be asked for took 41 MB with 2 threads and 58 MB with 4, measured on the PC. After 2400 usual
+  pictures that were given up, the view had 47 MB, as after the first 200.
+- **A recording with very many gaps:** `recording.json` is read once for all pictures of a file. With 600 000 gaps, 20 zooms one after the other took 200 MB at most
+  on the PC. The gaps of the last two files stay in the memory, 16 bytes for each.
+- **If other programs need all processors, the page waits too.** Linux gives an analysis no processor then, but it can have the lock of Python, which all others need.
+  With the whole view on one core beside a program that never rests, only 7 of 20 spectra came during one analysis, and 9 of 20 during two. Other answers took 2 s,
+  and 5 s at most. Two [downloads](#other-numbers) made no difference there. With free processors, or while a recording runs, there is no such effect.
+- **What is not known:** the time from an SD card.
 
 ## Who can use it
 
@@ -436,9 +537,9 @@ letting go of the mouse until the new spectrum was there, and 67 ms at most.
   second, and 3.2 % with ten.
 - **Memory:** 22 MB on the PC and 40 MB on the Raspberry Pi, and the rings, which are there anyway.
 - **The network:** a page gets 7 kB a second with 1024 bins and one update a second, and 120 kB with 4096 and ten.
-- **Recordings and downloads** come on top of `--share`: their time does not count for the spectra. On the PC, a download without a limit takes 18 % of a core
-  with 400 MB a second. With 110 MB a second, as over a network of 1 Gbit/s, it is 3 %, or 15 % for a file with 16 bits, which has to be converted. A file is never
-  in memory as a whole.
+- **Recordings, downloads and [analyses](#what-an-analysis-costs)** come on top of `--share`: their time does not count for the spectra. On the PC, a download
+  without a limit takes 18 % of a core with 400 MB a second. With 110 MB a second, as over a network of 1 Gbit/s, it is 3 %, or 15 % for a file with 16 bits,
+  which has to be converted. A file is never in memory as a whole.
 - **If the computer has nothing left for downloads, they can hold up the page.** They come last, and Python lets only one thread at a time go on, also if that one
   has to wait for the processor. This was measured on the PC with the whole view on one core, beside a program that never rests, and three downloads with 110 MB a
   second together. With files of 8 bits, 70 and 69 of 70 spectra came in two runs, but only 10 in a third one, when the PC had more to do (24 without a download). With
@@ -449,7 +550,7 @@ letting go of the mouse until the new spectrum was there, and 67 ms at most.
 
 For other programs that want the same. Errors are JSON with `error`, a text for a human.
 
-`GET /` is the page, with `/radio_view_1_0.css` and `.js`, and `/recordings_1_0.css` and `.js`.
+`GET /` is the page, with `/radio_view_1_0.css` and `.js`, and the same for `/recordings_1_0` and `/analysis_1_0`.
 
 `GET /events?channel=0&bins=1024&rate=1` are [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html): channel 0 to 2 (all the same
 for the wide stream), 256, 512, 1024, 2048 or 4096 bins, and 1, 2, 5 or 10 spectra a second. `spectra=0` leaves them out, and all other events still come. Anything
@@ -528,6 +629,41 @@ curl http://192.0.2.1:8080/recordings
 curl -OJ http://192.0.2.1:8080/recordings/NAS/2026-12-29_122807Z/samples-0.sc8
 ```
 
+**A waterfall of a recorded file,** also only with `--records`:
+
+```
+curl -o picture 'http://192.0.2.1:8080/analysis/NAS/2026-12-29_122807Z/samples-0.sc8?first=0&count=15360000&rows=500&columns=1000'
+```
+
+The address is the `url` of the file in the list, with `/analysis/` instead of `/recordings/`. All values are whole numbers:
+
+| | |
+| --- | --- |
+| `first`, `count` | The time, in samples of the file: where it begins, and how long it is. At least 64, or 1 if there is only one row |
+| `low`, `high` | The frequencies in Hz. Cut to the channel. All of it if they are left out |
+| `rows`, `columns` | Of the picture: 1 to 2048, and 16 to 4096 |
+| `points` | Samples of one FFT, a power of 2 from 64 to 262144. 0, or left out: the view chooses |
+
+The answer has one or more complete pictures, each better than the one before, and ends with the connection. If it ends without a picture that is `done`,
+something went wrong. A picture has 4 bytes with the length of a JSON text, the lowest one first, then this text, then `rows` x `columns` bytes for the mean, and
+as many for the peak. The first row is the earliest one, and the first column the lowest frequency. `low_level` + `step` x byte is the level in dB. In the JSON
+there are also
+
+| | |
+| --- | --- |
+| `first`, `count`, `rows`, `columns` | As asked for |
+| `frequency`, `column` | Hz: the middle of the first column, and from one to the next |
+| `points`, `transform` | Samples of one FFT, and its length with the zeros behind them |
+| `seen`, `done` | Which part of the samples was looked at, 0 to 1, and if this is the last picture |
+| `each` | FFTs in a row when it is done, about. 1: exactly one in each row |
+| `missing` | `[first row, count]` of rows that are in a gap from their beginning to their end. Their bytes mean nothing |
+| `slow` | Whether a recording that runs holds it back |
+
+If a row is not longer than half an FFT, there is one FFT for each row, around its middle. Otherwise a row has all FFTs that have their middle in it, and each
+overlaps half of the next one. Between two gaps they begin anew. At both ends of such a piece there is one more FFT of a quarter of the samples, and a piece that
+is shorter than an FFT has one of its own length. All of them have the same level for noise. One row that is as long as one FFT gets only this one. The errors
+are those of recordings, with 409 for one that still runs, and 503 also if two others are on their way.
+
 ## What has been tried
 
 `python -m unittest dsp_coproc_python.test_radio_view_1_0 dsp_coproc_python.test_zoom_1_0` takes about two minutes. It checks
@@ -555,6 +691,16 @@ checks
   Linux gives them the lowest priority
 - too many downloads, those that take nothing, other web sites, and `--view-only`
 
+`python -m unittest dsp_coproc_python.test_analysis_1_0` takes about a minute as well. It checks
+
+- all pictures against the same with numpy: all lengths of an FFT, 8 and 16 bits, narrow ranges, gaps, and the ends of the file
+- that no sample is left out but those between two gaps close to each other, that no FFT counts twice, and that a short burst is as bright between two rows, or
+  beside a gap, as elsewhere
+- carriers and packets: their place, up to both ends in time and frequency, and their level, which is that of the live view
+- wrong requests, three at once, and many, browsers that go or take nothing, deleting, a disk that fails, and a place that does not answer
+- a recording that begins in the middle of an analysis
+- the C code with checks of each access to memory, and the recording of the demonstration
+
 With the demonstration on a PC, all three subchannels with the full rate went onto a disk for 10 s each time, and no sample was lost, neither without downloads nor
 with one or three of them from the same disk. The files were at most 0.3 s behind in all three cases. With downloads that were not limited, but still had the lowest
 priority, they were up to 0.7 s behind.
@@ -570,6 +716,13 @@ the range moves, in the spectrum and in all lines of the waterfall, both ends, o
 sizes of the window, that the plots stay where they are whatever is said above them. Also
 recording, with the same stand-in for UHD: each file that Chrome has saved had the samples of the disk, and the carrier was where the center and the rate in its
 name say. Not in Firefox or Safari, and not on a real phone.
+
+The analysis was tried in Chrome too, with the demonstration and with a real recording of 20 s of Z-Wave: mouse, wheel, keys and fingers, four sizes of the
+window, light and dark, and phones held sideways. Three packets were compared with a separate calculation in numpy, at four depths of the zoom, from 20 s to 10 ms: all were at the right
+time and frequency, to a quarter of a row and of a column. The box, the marker and the marks of the axes are at the right pixel, also with 1.25, 1.5 and 2 pixels
+of the screen for each of the page. A script did 1700 random things one after the other, such as boxes, the wheel, keys and other files, and after the last changes 470
+more. Every few of them a new page with the same address had the same waterfall, pixel by pixel. With a made recording, the frequency that the page names for a
+carrier was right to a tenth of a bin or to its last digit, in all of 48 cases from 1 s to 20 µs and with 8 and 16 bits.
 
 With a real radio on a Raspberry Pi 4, for a few minutes each:
 
@@ -588,4 +741,5 @@ With a real radio on a Raspberry Pi 4, for a few minutes each:
 
 The filters of a zoom need 5 to 19 ns a sample there. So a spectrum of the full radio with 6 Hz a bin takes 54 ms of one core.
 
-Not tried: the memory of the KR260 (which is a device and not a file), and many days without a break.
+Not tried: the memory of the KR260 (which is a device and not a file), many days without a break, and an analysis on the Raspberry Pi while it records from a real
+radio.

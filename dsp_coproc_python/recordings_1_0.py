@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 from urllib.parse import quote, unquote
 
+import numpy as np
+
 RECORDER = Path(__file__).resolve().parents[1] / "build" / "software" / "record_samples"
 DESCRIPTION, NEW_DESCRIPTION, PROGRAM, VERSION = "recording.json", "recording.json.new", "record_samples", 1
 KEEP = 1e9                                 # bytes that stay free on each place: it can be the disk that the computer itself needs. record_samples sees to it
@@ -41,7 +43,7 @@ NO_SAMPLES = 3.0                           # seconds that record_samples may wai
 ANSWER, LIST, DELETE = 10.0, 3.0, 30.0     # seconds for a file, for a list, and to delete a recording
 LATE = 60.0                                # seconds that a list is good for which has taken longer than that
 HANGS, LOOK = 3.0, 5.0                     # seconds, after which a place counts as away, and from one look at it to the next
-THREADS = 8                                # for each place. If all of them hang, there are no more
+THREADS, READERS = 8, 8                    # for each place, and more that only read samples for an analysis. If all of them hang, there are no more
 FORCE = 10.0                               # seconds after a stop, from which on another one kills the program
 END = 20.0                                 # seconds that a recording has to end when the view ends
 FRESH = 30.0                               # seconds: a recording.json that was written since then belongs to a recording that goes on. They come every 2 s
@@ -52,6 +54,8 @@ BEHIND, PAUSE = 0.3, 10.0                  # seconds: if a recording is more tha
 ASK = 0.25                                 # seconds after which a download that waits looks again if it may go on, and if its browser is still there
 MISSING = 1.0                              # seconds after which nobody waits any more for a download that has not asked again
 STALL = 30.0                               # seconds that a browser may take nothing
+GIVEN_UP = 1.0                             # seconds that an analysis has to end before its recording is deleted
+KEPT = 2                                   # files of each place whose gaps stay in the memory, for the next picture
 
 BANDS = {61.44e6: "wide", 15.36e6: 0, 5.12e6: 1, 10.24e6: 2}   # by the rate, as recording.json does not know the channels
 AWAY = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)   # nothing there with this name, or a link, which nobody follows here
@@ -74,6 +78,21 @@ class Refused(Exception):
         self.code = code
 
 
+class Stopped(Exception):
+    """Nobody waits for it any more"""
+
+
+def wait_for(lock, seconds: float, gone: Callable) -> bool:
+    """Takes a lock or a semaphore. False if that was not possible for so long, and Stopped if gone() says that the browser is not there any more"""
+    end = time.monotonic() + seconds
+    while not gone():
+        if lock.acquire(timeout=0.05):
+            return True
+        if time.monotonic() > end:
+            return False
+    raise Stopped
+
+
 # ------------------------------------------------------------- what is on the disk -------------------------------------------------------------
 
 class File(NamedTuple):
@@ -90,6 +109,12 @@ def _number(value, least: float, most: float, kinds: tuple = (int, float)):
     if isinstance(value, bool) or not isinstance(value, kinds) or not least <= value <= most:
         raise ValueError("not a number that can be there")
     return value
+
+
+def _missing(first, count) -> int:
+    """The samples of a gap in a recording.json"""
+    _number(first, 0, 1 << 60, (int,))
+    return _number(count, 0, 1 << 60, (int,))
 
 
 def megahertz(hertz: float) -> str:
@@ -127,7 +152,7 @@ class Recording:
                     raise ValueError("another file")      # Nothing else is ever opened: not what a recording.json of somebody else names
                 rate, center = _number(entry["rate"], 1e-3, 1e12), _number(entry["center"], -1e15, 1e15)
                 samples = _number(entry["samples"], 0, 1 << 60, (int,))
-                radio, recorder = ([_number(count, 0, 1 << 60, (int,)) for _, count in entry[name]] for name in ("lost_by_radio", "lost_by_recorder"))
+                radio, recorder = ([_missing(*gap) for gap in entry[name]] for name in ("lost_by_radio", "lost_by_recorder"))
                 self.lost_by_radio, self.lost_by_recorder = max(self.lost_by_radio, sum(radio) / rate), max(self.lost_by_recorder, sum(recorder) / rate)
                 self.gaps = max(self.gaps, len(radio) + _number(entry["unlisted_gaps_of_radio"], 0, 1 << 60, (int,)))
                 name = f"{stamp}_{megahertz(center)}MHz_{f'{rate / 1e6:.6f}'.rstrip('0').rstrip('.')}MSPS"
@@ -161,6 +186,19 @@ class Known(NamedTuple):
     recording: Recording
     written: float                         # when that was, by the clock of the place
     since: float                           # when somebody has seen here that it has changed (time.monotonic()), or -inf
+
+
+def merged(gaps: list, samples: int) -> np.ndarray:
+    """[first, end] of what is missing, in order and without those that touch each other. gaps: [first, count]"""
+    found = np.array(gaps, np.int64).reshape(-1, 2)
+    found = np.clip(np.stack([found[:, 0], found[:, 0] + found[:, 1]], axis=1), 0, samples)
+    found = found[found[:, 1] > found[:, 0]]
+    found = found[np.argsort(found[:, 0], kind="stable")]
+    if not len(found):
+        return found
+    ends = np.maximum.accumulate(found[:, 1])
+    begins = np.concatenate([[True], found[1:, 0] > ends[:-1]])
+    return np.stack([found[begins, 0], ends[np.append(np.flatnonzero(begins)[1:] - 1, len(ends) - 1)]], axis=1)
 
 
 def proper(name: str) -> bool:
@@ -221,8 +259,9 @@ class Place:
         self.own: Optional[str] = None                      # the folder of the recording of this program that goes on there
         self.others = 0.0                                   # MB/s of recordings there that somebody has started by hand
         self.begun: Optional[float] = None                  # since when somebody looks at it, and it has not answered
-        self.wake, self.threads = threading.Event(), threading.BoundedSemaphore(THREADS)
+        self.wake, self.threads, self.readers = threading.Event(), threading.BoundedSemaphore(THREADS), threading.BoundedSemaphore(READERS)
         self.known: dict = {}                               # folder -> Known
+        self.opening, self.gaps = threading.Lock(), {}      # (folder, file) -> (identity of recording.json, Recording, what merged() makes), of the last files
         self.late = -math.inf, []                           # when the last list came that nobody had waited for, and what is in it
         self.ended: dict = {}                               # folder -> why, of the recordings of this program that have ended
 
@@ -250,9 +289,11 @@ class Place:
             return {"name": self.name, "there": False, "problem": "it does not answer", "room": None, "rate": self.rate, "others": 0.0}
         return {"name": self.name, "there": self.there, "problem": self.problem, "room": self.room, "rate": self.rate, "others": self.others}
 
-    def start(self, function: Callable, end: float) -> Answer:
-        """In a thread of its own. If nobody waits for it any more it goes on alone, and ends when the place answers"""
-        if self.hangs or not self.threads.acquire(timeout=max(0.0, end - time.monotonic())):
+    def start(self, function: Callable, end: float, threads: Optional[threading.Semaphore] = None) -> Answer:
+        """In a thread of its own. If nobody waits for it any more it goes on alone, and ends when the place answers. threads: how many there can be, if not
+        those for everything"""
+        threads = threads or self.threads
+        if self.hangs or not threads.acquire(timeout=max(0.0, end - time.monotonic())):
             raise Refused(503, f"{self.name} does not answer")
         answer = Answer(self.name)
 
@@ -262,7 +303,7 @@ class Place:
             except Exception as problem:
                 answer.problem = problem
             finally:
-                self.threads.release()
+                threads.release()
                 answer.done.set()
 
         threading.Thread(target=work, daemon=True).start()
@@ -401,22 +442,48 @@ class Place:
     def open(self, name: str, wanted: str) -> "Download":
         """A file of a recording. Only names that recording.json has, or its own"""
         with self.folder(name) as (_, folder):
-            known, text = self.read(name, folder)
-            if self.runs(name, known):
-                raise Refused(409, "this recording is not over yet")
+            known, text = self._over(name, folder)
             recording = known.recording
             if wanted == DESCRIPTION and not recording.large:
                 return Download(self, None, recording.for_download(text), False, recording.description, 0, "", "")
-            file = next((file for file in recording.files if file.name == wanted), None)
-            if file is None:
-                raise ValueError("no such file")
-            source = _open_file(folder, file.name)
+            file, source = self._samples(recording, folder, wanted)
             info = os.fstat(source.fileno())
-            if info.st_size < file.samples * file.size:
-                source.close()
-                raise Refused(409, f"{file.name} is shorter than {DESCRIPTION} says")
             return Download(self, source, b"", file.size == 4, file.download, 2 * file.samples, f'"{info.st_ino:x}-{info.st_mtime_ns:x}-{file.samples:x}"',
                             email.utils.formatdate(info.st_mtime, usegmt=True))
+
+    def open_samples(self, name: str, wanted: str) -> tuple:
+        """(File, the open file, its gaps as from merged()) of a file with samples, for an analysis. One after the other, with `opening`: a recording.json with
+        hundreds of thousands of gaps takes seconds and more than 100 MB while it is read. So that is done once, and not for each picture"""
+        with self.folder(name) as (_, folder):
+            identity, recording, gaps = self.gaps.pop((name, wanted), (None, None, None))
+            if identity != _identity(os.stat(DESCRIPTION, dir_fd=folder, follow_symlinks=False)):
+                known, text = self._over(name, folder)
+                identity, recording, gaps = known.identity, known.recording, None
+            file, source = self._samples(recording, folder, wanted)
+            if gaps is None:
+                entry = next(entry for entry in json.loads(text)["files"] if entry["name"] == wanted)
+                gaps = merged(entry["lost_by_radio"] + entry["lost_by_recorder"], file.samples)
+            self.gaps = dict([*self.gaps.items(), ((name, wanted), (identity, recording, gaps))][-KEPT:])
+            return file, source, gaps
+
+    def _over(self, name: str, folder: int) -> tuple:
+        """(Known, what is in recording.json), if nobody writes it any more"""
+        known, text = self.read(name, folder)
+        if self.runs(name, known):
+            raise Refused(409, "this recording is not over yet")
+        return known, text
+
+    @staticmethod
+    def _samples(recording: Recording, folder: int, wanted: str) -> tuple:
+        """(File, the open file)"""
+        file = next((file for file in recording.files if file.name == wanted), None)
+        if file is None:
+            raise ValueError("no such file")
+        source = _open_file(folder, file.name)
+        if os.fstat(source.fileno()).st_size < file.samples * file.size:
+            source.close()
+            raise Refused(409, f"{file.name} is shorter than {DESCRIPTION} says")
+        return file, source
 
     def remove(self, name: str) -> bool:
         """What record_samples has made, and the folder if nothing else is in it. Returns whether something else is"""
@@ -546,9 +613,16 @@ def give_way() -> None:
 
 
 @dataclasses.dataclass(eq=False)
-class Download:
-    """file: None for recording.json, which is in `text`. convert: from sc16. length: bytes for the browser"""
+class Reader:
+    """Somebody who reads a lot from a place, in a thread of its own that ends with it"""
     place: Place
+    asked: float = dataclasses.field(default=-math.inf, init=False)     # for its turn, the last time (time.monotonic())
+    used: float = dataclasses.field(default=0.0, init=False)            # seconds of the processor until then
+
+
+@dataclasses.dataclass(eq=False)
+class Download(Reader):
+    """file: None for recording.json, which is in `text`. convert: from sc16. length: bytes for the browser"""
     file: object
     text: bytes
     convert: bool
@@ -556,37 +630,40 @@ class Download:
     length: int
     tag: str
     modified: str
-    asked: float = -math.inf               # for its turn, the last time (time.monotonic())
-    used: float = 0.0                      # seconds of the processor until then
 
 
 class Traffic:
-    """Which download may send something, and how much. While somebody records they come after everything else: one after the other, slowly, and not at all
-    for some time after the recording had trouble"""
+    """Which download may send something, and how much, and which analysis may read. While somebody records they come after everything else: one after the
+    other, slowly, and not at all for some time after the recording had trouble"""
 
     def __init__(self, rate: float):
         self.rate = rate                                    # MB/s while somebody records. 0: none then
-        self.lock, self.line, self.next = threading.Lock(), [], 0.0       # line: the downloads, in the order in which they have begun
+        self.lock, self.line, self.next = threading.Lock(), [], 0.0       # line: of all of them, in the order in which they have begun
         self.used = 0.0                                     # seconds of the processor
 
-    def join(self, download: Download) -> None:
+    def join(self, reader: Reader) -> None:
         with self.lock:
             # Those whose place does not answer may stay for ever, and nobody else should have to wait for that
-            if sum(not each.place.hangs for each in self.line) >= MOST_DOWNLOADS:
+            if isinstance(reader, Download) and sum(isinstance(each, Download) and not each.place.hangs for each in self.line) >= MOST_DOWNLOADS:
                 raise Refused(503, f"{MOST_DOWNLOADS} downloads are on their way already")
-            self.line.append(download)
+            self.line.append(reader)
 
-    def leave(self, download: Download) -> None:
+    def leave(self, reader: Reader) -> None:
         with self.lock:
-            self.line.remove(download)
+            self.line.remove(reader)
 
-    def turn(self, download: Download, job: Optional[Job], others: bool) -> tuple:
-        """(bytes that it may send now, seconds until it may ask again if it may not send any). others: somebody records by hand. In the thread of the
-        download"""
-        now, used, place, rate = time.monotonic(), time.thread_time(), download.place, self.rate
+    def count(self, reader: Reader) -> None:
+        """What its thread has used of the processor. In this thread, again and again"""
+        used = time.thread_time()
         with self.lock:
-            self.used += used - download.used
-            download.asked, download.used = now, used
+            self.used += used - reader.used
+            reader.used = used
+
+    def turn(self, download: Reader, job: Optional[Job], others: bool) -> tuple:
+        """(bytes that it may send now, seconds until it may ask again if it may not send any). others: somebody records by hand"""
+        now, place, rate = time.monotonic(), download.place, self.rate
+        with self.lock:
+            download.asked = now
             if job is None and not others:
                 return PIECE, 0.0
             taken = place.others + (job.rate if job and job.place is place else 0)
@@ -619,6 +696,7 @@ class Recordings:
         self.jobs, self.last, self.number, self.ended = queue.SimpleQueue(), None, 0, False
         self.lock = threading.Lock()                        # for a new job, and for those below
         self.loading, self.deleting = collections.Counter(), set()      # (place, folder) of downloads, and of what gets deleted
+        self.analysing, self.analysed = collections.Counter(), threading.Condition(self.lock)      # the same of analyses, and that one has ended
         self.wake, self.told, self.told_at = threading.Event(), None, -math.inf
         self.publish = self.sources = None                  # both come with begin()
         self.viewers: Callable = list
@@ -711,7 +789,8 @@ class Recordings:
         while not self.ended:
             place.wake.clear()
             job = self.job
-            pause = 1.0 if job and job.place is place else LOOK if self.viewers() or self.traffic.line else None
+            # Also without a page as long as somebody records there by hand. Else nobody would see its end, and downloads would wait for ever
+            pause = 1.0 if job and job.place is place else LOOK if self.viewers() or self.traffic.line or place.others else None
             if pause or first:
                 first = False
                 before, begun = place.state(), time.monotonic()
@@ -855,35 +934,67 @@ class Recordings:
             if answer.value != before:
                 self._changed()
 
+    @property
+    def recorded(self) -> bool:
+        """Somebody records, here or by hand. Then all others wait for their turn"""
+        return self.job is not None or self.others
+
     @contextlib.contextmanager
-    def download(self, place: str, folder: str, file: str):
-        place, key = self._place(place, 404), (place, folder)
-        if (self.job or self.others) and not self.traffic.rate:
-            raise Refused(503, "downloads wait until the recording has ended")
+    def _uses(self, uses: collections.Counter, key: tuple, what: str):
+        """Nobody can delete this recording meanwhile. what: that has to wait for the end of a recording"""
+        if self.recorded and not self.traffic.rate:
+            raise Refused(503, f"{what} until the recording has ended")
         with self.lock:
             if key in self.deleting:
                 raise Refused(404, "there is no such recording")
-            self.loading[key] += 1
+            uses[key] += 1
         try:
-            found = place.ask(lambda: place.open(folder, file), ANSWER)
-            with found.file or contextlib.nullcontext():
-                self.traffic.join(found)
-                try:
-                    self._wake_all()        # Somebody may record by hand
-                    yield found
-                finally:
-                    self.traffic.leave(found)
+            yield
         finally:
             with self.lock:
-                self.loading[key] -= 1
-                if not self.loading[key]:
-                    del self.loading[key]
+                uses[key] -= 1
+                if not uses[key]:
+                    del uses[key]
+                self.analysed.notify_all()
+
+    @contextlib.contextmanager
+    def _in_line(self, reader: Reader):
+        self.traffic.join(reader)
+        try:
+            self._wake_all()                # Somebody may record by hand
+            yield reader
+        finally:
+            self.traffic.leave(reader)
+
+    @contextlib.contextmanager
+    def download(self, place: str, folder: str, file: str):
+        place, key = self._place(place, 404), (place, folder)
+        with self._uses(self.loading, key, "downloads wait"):
+            found = place.ask(lambda: place.open(folder, file), ANSWER)
+            with found.file or contextlib.nullcontext(), self._in_line(found):
+                yield found
+
+    @contextlib.contextmanager
+    def analysis(self, place: str, folder: str, file: str, gone: Callable):
+        """(Reader, File, the open file, its gaps). Whoever gets the file has to close it. Stopped if the browser goes while this waits for others"""
+        place, key = self._place(place, 404), (place, folder)
+        with self._uses(self.analysing, key, "an analysis has to wait"):
+            if not wait_for(place.opening, ANSWER, gone):
+                raise Refused(503, f"{place.name} does not answer")
+            try:
+                found = place.ask(lambda: place.open_samples(folder, file), ANSWER)
+            finally:
+                place.opening.release()
+            with self._in_line(Reader(place)) as reader:
+                yield reader, *found
 
     def delete(self, place: str, folder: str) -> dict:
         place, key = self._place(place, 404), (place, folder)
         with self.lock:
-            if key in self.loading:
-                raise Refused(409, "somebody downloads this recording at the moment")
+            # Who leaves an analysis and deletes the recording does not have to know that the analysis takes a moment to end
+            self.analysed.wait_for(lambda: key not in self.analysing, GIVEN_UP)
+            if key in self.loading or key in self.analysing:
+                raise Refused(409, f"somebody {'downloads' if key in self.loading else 'analyzes'} this recording at the moment")
             if key in self.deleting:
                 raise Refused(409, "this recording is being deleted already")
             self.deleting.add(key)
@@ -995,6 +1106,7 @@ class RecordingsHandler:
         ready.register(self.connection, select.POLLOUT)
         gone.register(self.connection, select.POLLRDHUP)
         while count:
+            recordings.traffic.count(download)
             most, pause = recordings.traffic.turn(download, recordings.job, recordings.others)
             if not most:
                 if gone.poll(1000 * pause):

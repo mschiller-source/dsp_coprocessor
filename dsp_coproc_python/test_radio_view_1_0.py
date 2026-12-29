@@ -1647,6 +1647,27 @@ class Program(Folder):
                 return int(found[1])
         raise AssertionError(program.stderr.read())
 
+    def test_areas_of_memory(self):
+        """Many threads, and only two areas that they get memory from"""
+        code = """if True:
+            import ctypes, sys, threading
+            from dsp_coproc_python.radio_view_1_0 import keep_memory_together
+            library, all_there = ctypes.CDLL(None), threading.Barrier(16)
+            library.malloc.restype = library.fopen.restype = ctypes.c_void_p
+            if not hasattr(library, "mallopt"):
+                sys.exit(7)
+            keep_memory_together()
+            threads = [threading.Thread(target=lambda: (all_there.wait(), library.malloc(100000), all_there.wait())) for _ in range(16)]
+            for thread in threads: thread.start()
+            for thread in threads: thread.join()
+            library.malloc_info(0, ctypes.c_void_p(library.fopen(b"/dev/stdout", b"w")))
+            library.fflush(None)"""
+        found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=LONG)
+        if found.returncode == 7:
+            self.skipTest("this is not glibc")
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertIn(found.stdout.count("<heap nr="), (1, 2))
+
     def test_it_ends(self):
         radio = Radio(self.folder)
         self.addCleanup(radio.stop)
