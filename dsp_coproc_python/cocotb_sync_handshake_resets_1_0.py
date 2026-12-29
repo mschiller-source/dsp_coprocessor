@@ -60,10 +60,17 @@ async def random_resets(dut, stops, periods=None):
             quiet = quiet and dut.o_reset_a.value == 0 and dut.o_reset_b.value == 0
         if quiet:
             break
-    for name, way in zip(("a to b", "b to a"), ways):
+    for way in ways:
         await way.drain()
-        dut._log.info(f"{name}: {way.taken} words taken, {way.lost} lost by resets")
-        assert way.arrived > 30
+    before = [way.arrived for way in ways]
+    for way in ways:
+        way.offer = 1.0
+    await Timer(20 * 7 * sum(periods), "ps")  # a word takes less than 7 clocks of each side
+    for name, way, resets in zip(("a to b", "b to a"), ways, before):
+        await way.drain()
+        dut._log.info(f"{name}: {way.taken} words taken, {way.lost} lost by resets, {resets} arrived between them, {way.arrived - resets} after them")
+        assert resets > 5  # how many it are depends on the resets, which can take most of the time
+        assert way.arrived >= resets + 18  # it goes on after them, as fast as always
 
 
 parameterize_test(random_resets, "resets", stops=False, limit_ms=20)
