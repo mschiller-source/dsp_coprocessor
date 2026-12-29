@@ -59,7 +59,7 @@ AWAY = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)   # nothin
 REASONS = {"stopped by a signal": "it was stopped, or the view of the radio has ended",    # Place.ended knows which of them, but only until the view ends
            "the program that writes the samples has ended": "the radio was tuned, or its program has ended",
            "the program that writes the samples has ended with an error": "the radio has failed"}
-SAID = re.compile(r"(\d+) s: up to ([\d.]+) s behind, and the rings hold ([\d.]+) s; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s")
+SAID = re.compile(r"(\d+) s: up to ([\d.]+) s behind, and the rings and the buffer hold ([\d.]+) s; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s")
 AT_THE_END = re.compile(r"([\d.]+) s in .*; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s")
 WHY = re.compile(r"(?:complete|record_samples: stopped early): (.*)")
 UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", re.ASCII)
@@ -606,8 +606,10 @@ class Traffic:
 class Recordings:
     """All that the view of the radio does with recordings. sources(): the rings that have samples now, see View.sources()"""
 
-    def __init__(self, places: list, recorder: str, memory: str, view_only: bool = False, download_rate: float = DOWNLOAD_RATE):
+    def __init__(self, places: list, recorder: str, memory: str, view_only: bool = False, download_rate: float = DOWNLOAD_RATE,
+                 buffer: Optional[float] = None):
         self.places, self.recorder, self.memory, self.view_only = {place.name: place for place in places}, str(recorder), memory, view_only
+        self.buffer = [] if buffer is None else ["--buffer", repr(buffer)]
         if len(self.places) != len(places):
             raise ValueError("two places of --records have the same name")
         if not os.access(self.recorder, os.X_OK):
@@ -629,13 +631,15 @@ class Recordings:
         """What the command of the view says. None without --records. ValueError if it cannot work"""
         if not arguments.records:
             return None
-        return cls(arguments.records, arguments.recorder, arguments.memory, arguments.view_only, arguments.download_rate)
+        return cls(arguments.records, arguments.recorder, arguments.memory, arguments.view_only, arguments.download_rate, arguments.recorder_buffer)
 
     @staticmethod
     def add_options(parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--records", action="append", default=[], type=Place.of, metavar="NAME=PATH[,MB/s]",
                             help="a folder for recordings, with its name on the page and how much it takes. More than once if needed. Else there are none")
         parser.add_argument("--recorder", default=RECORDER, metavar="PATH", help="the program record_samples. Default: build/software/record_samples")
+        parser.add_argument("--recorder-buffer", type=float, metavar="MB",
+                            help="memory of record_samples between the samples and the files, while it runs. If not given, it chooses that itself: 256 at most")
         parser.add_argument("--download-rate", type=float, default=DOWNLOAD_RATE, metavar="MB/s",
                             help="for downloads while a recording goes on, or 0 if there have to be none then. Default: %(default)g. Else there is no limit")
 
@@ -789,7 +793,7 @@ class Recordings:
     def _start(self, job: Job) -> None:
         # --parent: if this program is killed, the recording ends as with Ctrl+C, and does not go on without anybody until the disk is full
         command = [self.recorder, "--memory", self.memory, "--format", "sc8", "--report", str(REPORT), "--parent", str(os.getpid()),
-                   "--keep", repr(KEEP), *(["--seconds", repr(job.wanted)] if job.wanted else []), os.path.join(job.place.path, job.folder), *job.rings]
+                   "--keep", repr(KEEP), *self.buffer, *(["--seconds", repr(job.wanted)] if job.wanted else []), os.path.join(job.place.path, job.folder), *job.rings]
         try:
             with job.lock:
                 if job.why is None:         # In a session of its own, Ctrl+C in a terminal does not get there too: a second one would kill it

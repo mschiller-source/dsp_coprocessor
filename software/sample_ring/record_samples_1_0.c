@@ -3,10 +3,11 @@
  *
  * Records the samples of one or more rings into files, all from the same instant on. See usage(), sample_ring_1_0.h and docs/live_samples.md
  *
- * Three threads, so that a disk or a file server that is slow for a while holds up as little as possible:
+ * Four threads, so that a disk or a file server that is slow for a while holds up as little as possible:
  *
  *     main    looks after the rings: what the radio has lost, if new samples still come, and when it is over. It never waits for the files
- *     copy    takes the samples out of the rings into the files. When the files take no more it waits, and the rings are the buffer
+ *     take    takes the samples out of the rings into the buffer, in the format of the files. When that is full it waits, and the rings are a second one
+ *     store   writes the buffer into the files. It waits when they take no more
  *     keep    gets what is in the files onto the disk and its memory back, and then writes into recording.json how much that is
  *
  * All files go on by steps of the same time. It is counted in the units of ring_reader_1_0.h, from the beginning of the files on.
@@ -25,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/timex.h>
@@ -35,11 +37,15 @@
 
 enum {
     MOST_BYTES = 1 << 18, /* of a file in one step. It fits into the cache of a small processor */
+    MOST_STEPS = 16,      /* in one write, if there is much to catch up with */
+    MOST_PIECES = 1024,   /* of the buffer. More than one only if samples are missing between them, or at its end */
     PAGE = 4096,
     EARLY = 1 << 22,      /* bytes that a file gets until they are sent on their way to the disk */
 };
 _Static_assert(sizeof(off_t) == 8, "a recording has more than 2 GB");
 static const double SAVE = 2.0;   /* seconds from one recording.json to the next */
+static const double BUFFER = 256; /* MB, if nobody says how much. But no more than a third of the memory that is available */
+static const double SHARE = 0.75; /* of the memory that is available: more than that the buffer never gets */
 static const char DESCRIPTION[] = "recording.json", NEW_DESCRIPTION[] = "recording.json.new";
 
 typedef struct {
@@ -59,7 +65,13 @@ typedef struct {
     gap_reader gaps;                /* of the ring */
     int ended;                      /* all gaps in the file are in the list, and new ones are behind its end */
     gap_list radio, recorder;       /* what is missing, and who has lost it */
+    uint8_t *buffer;                /* its part of the buffer */
 } stream;
+
+/* Units that follow each other in the files and in the buffer */
+typedef struct {
+    uint64_t position, place, units; /* place: from the beginning of the buffer */
+} piece;
 
 typedef struct {
     ring_set rings;
@@ -72,12 +84,20 @@ typedef struct {
     double utc;                     /* of the first sample, by the clock of this computer */
     double utc_error;               /* seconds, or -1 if nobody knows */
     _Atomic uint64_t last;          /* units: where it ends */
+    _Atomic uint64_t taken;         /* units that are out of the rings: in the buffer, in the files, or lost */
     _Atomic uint64_t copied;        /* units that are in all files */
     uint64_t safe;                  /* units that are on the disk. Of the thread `keep`, and of main after its end */
-    _Atomic int failed, over;       /* the files do not work any more; the thread `copy` has ended */
+    _Atomic int failed, over;       /* the files do not work any more; the thread `store` has ended */
     double spare;                   /* bytes that stay free on the disk */
     _Atomic int full;               /* there is no more than that */
+    uint64_t room;                  /* units that fit into the buffer */
+    int locked;                     /* Linux never swaps the buffer out */
     pthread_mutex_t lock;           /* for the lists, and for all below */
+    pthread_cond_t changed;         /* there is more in the buffer, or more room in it, or it is over */
+    piece pieces[MOST_PIECES];      /* what is in the buffer, the oldest first: a ring too */
+    size_t first_piece, number_of_pieces;
+    uint64_t held, end;             /* units: in all pieces, and the place behind the last one */
+    int all_taken;                  /* the thread `take` has ended */
     int complete;
     char reason[256];               /* why it ends at `last`, or why the files do not work any more */
 } recording;
@@ -108,6 +128,9 @@ static _Noreturn void usage(int code) {
           "  --seconds S        how long. Without it, it goes on until SIGINT or SIGTERM\n"
           "  --format sc8       8 bits for I and for Q each, the upper ones of 16. Or sc16: all of them. If not given, sc8 for a ring of a radio\n"
           "                     that has no more than 8 bits, and sc16 for the others\n"
+          "  --buffer MB        memory between the rings and the files, for the time in which a file server takes nothing. It is taken at the start.\n"
+          "                     256 if not given, but at most a third of what is available. 0: as little as possible.\n"
+          "                     It never gets more than three quarters of what is available\n"
           "  --silence S        seconds without new samples, after which the program that writes them counts as dead: 3 if not given\n"
           "  --report S         seconds from one line on the screen to the next: 10 if not given\n"
           "  --keep BYTES       ends when no more than that is free on the disk, also if other programs have filled it\n"
@@ -122,8 +145,9 @@ static _Noreturn void usage(int code) {
 static double number(const char *text, const char *option) {
     char *end;
     const double value = strtod(text, &end);
-    if (end == text || *end || !isfinite(value) || !(value > 0)) {
-        fprintf(stderr, "record_samples: %s is no number above 0 for --%s\n", text, option);
+    const int zero = !strcmp(option, "buffer"); /* only this one may also be 0 */
+    if (end == text || *end || !isfinite(value) || value < 0 || (value == 0 && !zero)) {
+        fprintf(stderr, "record_samples: %s is no number %s for --%s\n", text, zero ? "from 0 on" : "above 0", option);
         exit(2);
     }
     return value;
@@ -186,6 +210,14 @@ static void wait_for_rings(recording *it, const char *memory) {
     }
 }
 
+/* Of all files together */
+static uint64_t unit_bytes(const recording *it) {
+    uint64_t bytes = 0;
+    for (int n = 0; n < it->number; n++)
+        bytes += it->streams[n].unit * it->streams[n].bytes;
+    return bytes;
+}
+
 /* What a file has, and how all of them go on together. format: bytes of a sample, or 0 to choose */
 static void plan(recording *it, uint32_t format) {
     char problem[1024];
@@ -210,6 +242,51 @@ static void plan(recording *it, uint32_t format) {
     const uint64_t pages = PAGE / (4 * 2);
     if (it->step > pages)
         it->step = it->step / pages * pages;
+}
+
+/* What /proc/meminfo says, in MB. name: of its line. unknown: kB, if there is no such line */
+static double memory_info(const char *name, double unknown) {
+    double kilobytes = unknown;
+    char line[256];
+    FILE *file = fopen("/proc/meminfo", "re");
+    while (file && fgets(line, sizeof line, file))
+        if (!strncmp(line, name, strlen(name)))
+            kilobytes = strtod(line + strlen(name), NULL);
+    if (file)
+        fclose(file);
+    return kilobytes * 1024 / 1e6;
+}
+
+/* MB that programs can still get. Linux before 3.14 does not say it, and then it is more than any computer has */
+static double available_memory(void) {
+    return memory_info("MemAvailable:", 1e15);
+}
+
+/* Linux needs some memory too, for what is on its way to the files. If that is missing it ends a program in the middle, maybe the one with the radio */
+static void check_memory(recording *it, double megabytes) {
+    const double available = available_memory();
+    if (megabytes > SHARE * available)
+        refuse(it, "a buffer of %.0f MB is too much: of the %.0f MB of memory that are available it can have %.0f. Give less with --buffer", megabytes,
+               available, floor(SHARE * available));
+}
+
+/* megabytes: or less than 0 to choose. It takes all of the memory now, so that none can be missing later */
+static void make_buffer(recording *it, double megabytes) {
+    const double unit = (double)unit_bytes(it) / 1e6, step = (double)it->step * unit;
+    const double steps = fmax(floor((megabytes < 0 ? fmin(BUFFER, available_memory() / 3) : megabytes) / step), 1);
+    check_memory(it, steps * step);
+    it->room = (uint64_t)steps * it->step;
+    const size_t bytes = it->room * unit_bytes(it);
+    uint8_t *data = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (data == MAP_FAILED)
+        refuse(it, "cannot get %.0f MB of memory for the buffer: %s", steps * step, strerror(errno));
+    for (size_t n = 0; n < bytes; n += PAGE)
+        data[n] = 0;
+    it->locked = mlock(data, bytes) == 0; /* most of it is not used for a long time, and that is what Linux swaps out first. Not every user may do this */
+    for (int n = 0; n < it->number; n++) {
+        it->streams[n].buffer = data;
+        data += it->room * it->streams[n].unit * it->streams[n].bytes;
+    }
 }
 
 /* The first sample of each file: all of the same instant, all with a number that is a multiple of 4, and all still to come */
@@ -240,9 +317,12 @@ static void check_room(recording *it, double seconds) {
         refuse(it, "%.0f s need %.1f GB, and %s has only room for %.1f GB", seconds, seconds * rate / 1e9, it->folder, room / 1e9);
     printf("%.1f MB a second into %s, which has room for ", rate / 1e6, it->folder);
     if (known)
-        printf("%.1f minutes\n", room / rate / 60);
+        printf("%.1f minutes", room / rate / 60);
     else
-        printf("nobody knows how many\n");
+        printf("nobody knows how many");
+    printf(". The buffer has %.1f MB, for %.2f s\n", (double)(it->room * unit_bytes(it)) / 1e6, (double)it->room * it->unit);
+    if (!it->locked && memory_info("SwapTotal:", 0) > 0)
+        printf("Linux can swap the buffer out, and then it is slow when it is needed. This user may not lock so much memory: see ulimit -l\n");
 }
 
 static void make_files(recording *it) {
@@ -328,11 +408,121 @@ static void cannot_write(recording *it, const char *name) {
         it->complete = 0;
         snprintf(it->reason, sizeof it->reason, "cannot write %s: %s", name, strerror(problem));
         atomic_store(&it->failed, 1);
+        pthread_cond_broadcast(&it->changed);
     }
     pthread_mutex_unlock(&it->lock);
 }
 
-/* ------------------------------------------------------------ the thread `copy` ------------------------------------------------------------ */
+/* ------------------------------------------------------------ the thread `take` ------------------------------------------------------------ */
+
+/* Waits until so many units fit into the buffer, and returns how many of them fit in one piece, and its place. 0 if the files do not work any more */
+static uint64_t find_room(recording *it, uint64_t units, uint64_t *place) {
+    pthread_mutex_lock(&it->lock);
+    while (!atomic_load(&it->failed) && (it->room - it->held < units || it->number_of_pieces == MOST_PIECES))
+        pthread_cond_wait(&it->changed, &it->lock);
+    if (!it->held)
+        it->end = 0; /* its beginning is still in the cache of the processor, and the rest is not. So nearly all goes through a small part of it */
+    *place = it->end;
+    units = atomic_load(&it->failed) ? 0 : smaller(units, it->room - it->end);
+    pthread_mutex_unlock(&it->lock);
+    return units;
+}
+
+/* These are in the buffer now */
+static void hand_over(recording *it, piece added) {
+    pthread_mutex_lock(&it->lock);
+    piece *last = &it->pieces[(it->first_piece + it->number_of_pieces + MOST_PIECES - 1) % MOST_PIECES];
+    if (it->number_of_pieces && last->position + last->units == added.position && last->place + last->units == added.place)
+        last->units += added.units;
+    else
+        it->pieces[(it->first_piece + it->number_of_pieces++) % MOST_PIECES] = added;
+    it->held += added.units;
+    it->end = (added.place + added.units) % it->room;
+    pthread_mutex_unlock(&it->lock);
+    pthread_cond_broadcast(&it->changed); /* not before: the other thread would run into the lock */
+}
+
+/* So much of a ring into its part of the buffer. 0 if it cannot go on */
+static int take_part(recording *it, int ring, piece part) {
+    stream *from = &it->streams[ring];
+    const uint64_t start = part.position * from->unit, samples = part.units * from->unit;
+    uint8_t *to = from->buffer + part.place * from->unit * from->bytes;
+    const uint64_t late = ring_copy(from->ring, from->first + start, samples, from->bytes, to);
+    if (late) {
+        memset(to, 0, late * from->bytes);
+        add_late(it, from, start, start + late);
+    }
+    if (ring_set_over(&it->rings, ring)) {
+        end_at(it, part.position, 0, "another program has begun to write samples into this memory");
+        return 0;
+    }
+    return 1;
+}
+
+/* Goes on with samples that will be there for a while. The files get a hole, which reads as zeros: writing them would take time that is missing already.
+ * Returns the new position, or the old one if there is nothing to leave out */
+static uint64_t skip(recording *it, uint64_t position) {
+    uint64_t next = ring_set_landing(&it->rings);
+    next = smaller((next + it->step - 1) / it->step, ring_set_available(&it->rings) / it->step) * it->step;
+    next = smaller(next, atomic_load(&it->last));
+    if (next <= position)
+        return position;
+    for (int n = 0; n < it->number; n++)
+        add_late(it, &it->streams[n], position * it->streams[n].unit, next * it->streams[n].unit);
+    return next;
+}
+
+static void *take(void *argument) {
+    recording *it = argument;
+    for (uint64_t position = 0; !atomic_load(&it->failed); atomic_store(&it->taken, position)) {
+        const uint64_t last = atomic_load(&it->last);
+        if (position >= last)
+            break;
+        /* A whole step, or what is left of one. But what is there does not wait longer than this for the rest: if the program that writes the samples
+         * is dead, the next one may write over them */
+        uint64_t units = smaller(it->step - position % it->step, last - position);
+        int found = SAMPLE_RING_READY;
+        for (int n = 0; n < it->number && found == SAMPLE_RING_READY; n++)
+            found = sample_ring_wait(it->streams[n].ring, it->streams[n].first + (position + units) * it->streams[n].unit, 0.1);
+        const uint64_t there = ring_set_available(&it->rings);
+        units = there > position ? smaller(units, there - position) : 0;
+        if (!units) {
+            if (found == SAMPLE_RING_NO_MORE)
+                pause_for(0.01); /* main finds the end */
+            continue;
+        }
+        piece part = {.position = position};
+        part.units = find_room(it, units, &part.place); /* this can take long, so only then: are the samples still there? */
+        if (!part.units)
+            break;
+        int ready = 1, late = 0;
+        for (int n = 0; n < it->number; n++)
+            late |= !sample_ring_intact(it->streams[n].ring, it->streams[n].first + position * it->streams[n].unit);
+        const uint64_t next = late ? skip(it, position) : position;
+        if (next != position) {
+            position = next;
+            continue;
+        }
+        for (int n = 0; n < it->number && ready; n++)
+            ready = take_part(it, n, part);
+        if (ready) {
+            hand_over(it, part);
+            position += part.units;
+        }
+    }
+    /* At once: until all is on the disk, the radio may lose more than the ring can remember */
+    pthread_mutex_lock(&it->lock);
+    for (int n = 0; n < it->number; n++) {
+        take_gaps(&it->streams[n]);
+        it->streams[n].ended = 1;
+    }
+    it->all_taken = 1;
+    pthread_cond_broadcast(&it->changed);
+    pthread_mutex_unlock(&it->lock);
+    return NULL;
+}
+
+/* ------------------------------------------------------------ the thread `store` ------------------------------------------------------------ */
 
 static int put(recording *it, stream *to, const uint8_t *data, uint64_t bytes, uint64_t offset) {
     while (bytes) {
@@ -351,81 +541,58 @@ static int put(recording *it, stream *to, const uint8_t *data, uint64_t bytes, u
     return 1;
 }
 
-/* So many units of a ring into its file. 0 if it cannot go on */
-static int copy_part(recording *it, int ring, uint64_t position, uint64_t units, uint8_t *buffer) {
-    stream *from = &it->streams[ring];
-    const uint64_t start = position * from->unit, samples = units * from->unit;
-    const uint64_t late = ring_copy(from->ring, from->first + start, samples, from->bytes, buffer);
-    if (late) {
-        memset(buffer, 0, late * from->bytes);
-        add_late(it, from, start, start + late);
-    }
-    if (ring_set_over(&it->rings, ring)) {
-        end_at(it, position, 0, "another program has begun to write samples into this memory");
-        return 0;
-    }
-    return put(it, from, buffer, samples * from->bytes, start * from->bytes);
-}
-
-/* Goes on with samples that will be there for a while. The files get a hole, which reads as zeros: writing them would take time that is missing already.
- * Returns the new position, or the old one if there is nothing to leave out */
-static uint64_t skip(recording *it, uint64_t position) {
-    uint64_t next = ring_set_landing(&it->rings);
-    next = smaller((next + it->step - 1) / it->step, ring_set_available(&it->rings) / it->step) * it->step;
-    next = smaller(next, atomic_load(&it->last));
-    if (next <= position)
-        return position;
-    for (int n = 0; n < it->number; n++) {
-        stream *to = &it->streams[n];
-        const uint8_t zeros[SAMPLE_BYTES] = {0};
-        add_late(it, to, position * to->unit, next * to->unit);
-        if (!put(it, to, zeros, to->bytes, (next * to->unit - 1) * to->bytes)) /* the last one, so that the file is as long as it should be */
-            return position;
-    }
-    return next;
-}
-
-static void *copy(void *argument) {
-    static _Alignas(64) uint8_t buffer[MOST_BYTES];
-    recording *it = argument;
-    for (uint64_t position = 0; !atomic_load(&it->failed);) {
-        const uint64_t last = atomic_load(&it->last);
-        if (position >= last)
-            break;
-        /* A whole step, or what is left of one. But what is there does not wait longer than this for the rest: if the program that writes the samples
-         * is dead, the next one may write over them */
-        uint64_t units = smaller(it->step - position % it->step, last - position);
-        int found = SAMPLE_RING_READY;
-        for (int n = 0; n < it->number && found == SAMPLE_RING_READY; n++)
-            found = sample_ring_wait(it->streams[n].ring, it->streams[n].first + (position + units) * it->streams[n].unit, 0.1);
-        const uint64_t there = ring_set_available(&it->rings);
-        units = there > position ? smaller(units, there - position) : 0;
-        if (!units) {
-            if (found == SAMPLE_RING_NO_MORE)
-                pause_for(0.01); /* main finds the end */
-            continue;
-        }
-        int ready = 1, late = 0;
-        for (int n = 0; n < it->number; n++)
-            late |= !sample_ring_intact(it->streams[n].ring, it->streams[n].first + position * it->streams[n].unit);
-        const uint64_t next = late ? skip(it, position) : position;
-        if (next == position) {
-            for (int n = 0; n < it->number && ready; n++)
-                ready = copy_part(it, n, position, units, buffer);
-            position += units;
-        } else {
-            position = next;
-        }
-        if (ready && !atomic_load(&it->failed))
-            atomic_store(&it->copied, position);
-    }
-    /* At once: until all is on the disk, the radio may lose more than the ring can remember */
+/* Waits for the oldest units in the buffer, and returns how many of them to write at once: up to `most`. They stay there until they are in the files.
+ * 0 if there will be no more */
+static uint64_t find_oldest(recording *it, uint64_t most, piece *part) {
     pthread_mutex_lock(&it->lock);
-    for (int n = 0; n < it->number; n++) {
-        take_gaps(&it->streams[n]);
-        it->streams[n].ended = 1;
-    }
+    while (!it->number_of_pieces && !it->all_taken && !atomic_load(&it->failed))
+        pthread_cond_wait(&it->changed, &it->lock);
+    *part = it->pieces[it->first_piece];
+    part->units = it->number_of_pieces && !atomic_load(&it->failed) ? smaller(part->units, most - part->position % most) : 0;
     pthread_mutex_unlock(&it->lock);
+    return part->units;
+}
+
+static void give_back(recording *it, uint64_t units) {
+    pthread_mutex_lock(&it->lock);
+    piece *oldest = &it->pieces[it->first_piece];
+    oldest->position += units;
+    oldest->place += units;
+    oldest->units -= units;
+    if (!oldest->units) {
+        it->first_piece = (it->first_piece + 1) % MOST_PIECES;
+        it->number_of_pieces--;
+    }
+    it->held -= units;
+    pthread_mutex_unlock(&it->lock);
+    pthread_cond_broadcast(&it->changed);
+}
+
+static void *store(void *argument) {
+    recording *it = argument;
+    /* Not too much of the buffer: its room only comes back when all of a write is done */
+    const uint64_t steps = smaller(MOST_STEPS, it->room / it->step / 4), most = (steps ? steps : 1) * it->step;
+    int ready = 1;
+    for (piece part; ready && find_oldest(it, most, &part);) {
+        for (int n = 0; n < it->number && ready; n++) {
+            stream *to = &it->streams[n];
+            const uint64_t bytes = to->unit * to->bytes; /* of a unit */
+            ready = put(it, to, to->buffer + part.place * bytes, part.units * bytes, part.position * bytes);
+        }
+        if (ready) {
+            atomic_store(&it->copied, part.position + part.units);
+            give_back(it, part.units);
+        }
+    }
+    /* If the last samples are missing there was nothing to write for them, and the files are too short */
+    const uint64_t taken = atomic_load(&it->taken);
+    if (taken > atomic_load(&it->copied)) {
+        for (int n = 0; n < it->number && !atomic_load(&it->failed); n++)
+            if (ftruncate(it->streams[n].file, (off_t)(taken * it->streams[n].unit * it->streams[n].bytes)) < 0)
+                cannot_write(it, it->streams[n].name);
+        if (!atomic_load(&it->failed))
+            atomic_store(&it->copied, taken);
+    }
     atomic_store(&it->over, 1);
     return NULL;
 }
@@ -567,10 +734,10 @@ static size_t count_gaps(const gap_list *list, uint64_t end, uint64_t *samples) 
     return number;
 }
 
-/* Samples that nobody can copy any more, although the thread `copy` cannot say so as long as the files hold it up. What it has in its hands is no more
- * than a step behind `copied`. there: units that were in the ring before that */
-static uint64_t count_gone(const recording *it, const stream *from, uint64_t copied, uint64_t there) {
-    const uint64_t first = (copied + it->step) * from->unit, written = there * from->unit;
+/* Samples that nobody can copy any more, although the thread `take` cannot say so as long as the buffer is full. What it has in its hands is no more
+ * than a step behind `taken`. there: units that were in the ring before that */
+static uint64_t count_gone(const recording *it, const stream *from, uint64_t taken, uint64_t there) {
+    const uint64_t first = (taken + it->step) * from->unit, written = there * from->unit;
     const uint64_t end = written > from->capacity ? smaller(written - from->capacity, smaller(there, atomic_load(&it->last)) * from->unit) : 0;
     uint64_t before, all;
     if (end <= first)
@@ -580,7 +747,7 @@ static uint64_t count_gone(const recording *it, const stream *from, uint64_t cop
     return end - first - (all - before);
 }
 
-/* In so many units of the files, and in what comes behind them if there are so many units in the rings */
+/* In so many units of the files, or of what will be there, and in what comes behind them if there are so many units in the rings */
 static losses count_losses(recording *it, uint64_t units, uint64_t there) {
     losses result = {0, 0, 0, 0};
     pthread_mutex_lock(&it->lock);
@@ -600,20 +767,21 @@ static losses count_losses(recording *it, uint64_t units, uint64_t there) {
     return result;
 }
 
-/* Until the thread `copy` has ended */
+/* Until the thread `store` has ended */
 static void watch(recording *it, int limited, double silence, double report) {
     const double begin = now();
     double reach = INFINITY, changed = begin, next = begin + report, told = 0, told_at = -INFINITY, behind = 0;
     uint64_t newest = 0;
     for (int n = 0; n < it->number; n++)
         reach = fmin(reach, (double)it->streams[n].capacity / it->streams[n].config.rate);
+    reach += (double)it->room * it->unit;
     for (; !atomic_load(&it->over); pause_for(0.05)) {
         sample_ring_state state = SAMPLE_RING_RUNS;
         for (int n = 0; n < it->number; n++) { /* first the state: what was written before the end is there then */
             const sample_ring_state found = sample_ring_ended(it->streams[n].ring);
             state = found > state ? found : state;
         }
-        const uint64_t there = ring_set_available(&it->rings), copied = atomic_load(&it->copied);
+        const uint64_t there = ring_set_available(&it->rings), taken = atomic_load(&it->taken), copied = atomic_load(&it->copied);
         const double time = now();
         if (there != newest) {
             newest = there;
@@ -629,7 +797,7 @@ static void watch(recording *it, int limited, double silence, double report) {
         else if (atomic_load(&it->full))
             end_at(it, there, !limited, "there is no more room: the last %g GB always stays free", it->spare / 1e9);
         behind = fmax(behind, there > copied ? (double)(there - copied) * it->unit : 0);
-        const losses lost = count_losses(it, copied, there);
+        const losses lost = count_losses(it, taken, there);
         if (lost.recorder > told && time - told_at >= 1) {
             fprintf(stderr, "record_samples: LOST %.3f s OF SAMPLES, now %.3f s in all: %s does not take them as fast as they come\n", lost.recorder - told,
                     lost.recorder, it->folder);
@@ -639,7 +807,7 @@ static void watch(recording *it, int limited, double silence, double report) {
         if (time < next)
             continue;
         next += report * ceil((time - next) / report + 1e-9);
-        printf("%.0f s: up to %.2f s behind, and the rings hold %.1f s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s\n",
+        printf("%.0f s: up to %.2f s behind, and the rings and the buffer hold %.1f s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s\n",
                (double)copied * it->unit, behind, reach, lost.radio, lost.gaps, lost.recorder);
         behind = 0; /* the most since the line before */
     }
@@ -675,17 +843,30 @@ static int finish(recording *it) {
     return 1;
 }
 
+/* Signals go to main */
+static int start(pthread_t *thread, void *(*work)(void *), recording *it) {
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    const int problem = pthread_create(thread, NULL, work, it);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return problem;
+}
+
 int main(int argc, char **argv) {
-    static const struct option options[] = {{"memory", 1, 0, 'm'}, {"seconds", 1, 0, 's'}, {"format", 1, 0, 'f'}, {"silence", 1, 0, 'S'},
+    static const struct option options[] = {{"buffer", 1, 0, 'b'},
+                                            {"memory", 1, 0, 'm'}, {"seconds", 1, 0, 's'}, {"format", 1, 0, 'f'}, {"silence", 1, 0, 'S'},
                                             {"report", 1, 0, 'r'}, {"parent", 1, 0, 'p'},  {"keep", 1, 0, 'k'},
                                             {"help", 0, 0, 'h'},    {0, 0, 0, 0}};
-    static recording it = {.directory = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .complete = 1};
+    static recording it = {.directory = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .complete = 1};
     const char *memory_path = NULL;
     double seconds = 0, silence = 3, report = 10;
+    double buffer = -1; /* choose */
     uint32_t format = 0;
     open_standard_files();
     for (int option; (option = getopt_long(argc, argv, "", options, NULL)) != -1;) {
         switch (option) {
+        case 'b': buffer = number(optarg, "buffer"); break;
         case 'm': memory_path = optarg; break;
         case 's': seconds = number(optarg, "seconds"); break;
         case 'f':
@@ -722,9 +903,11 @@ int main(int argc, char **argv) {
     sigaction(SIGPIPE, &ignore, NULL); /* nobody reads the lines any more */
     sigaction(SIGXFSZ, &ignore, NULL); /* a file that is too large is an error like others */
 
+    check_memory(&it, buffer); /* before it waits for the rings, as nobody may be there any more when they come */
     take_folder(&it);
     wait_for_rings(&it, memory_path);
     plan(&it, format);
+    make_buffer(&it, buffer);
     check_room(&it, seconds);
     make_files(&it);
     choose_start(&it);
@@ -734,21 +917,18 @@ int main(int argc, char **argv) {
     atomic_store(&it.last, UINT64_MAX);
     if (seconds > 0)
         end_at(&it, (uint64_t)llround(fmax(seconds / it.unit, 1)), 1, "the time is over");
+    pthread_t taker, storer, keeper;
+    if (start(&taker, take, &it)) /* before recording.json: a file server may be slow with that too, and then the buffer is there already */
+        refuse(&it, "cannot make a thread");
     if (describe(&it, "running", "") < 0)
         refuse(&it, "cannot write %s/%s: %s", it.folder, DESCRIPTION, strerror(errno));
-
-    pthread_t copier, keeper;
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &old); /* signals go to main */
-    const int problem = pthread_create(&copier, NULL, copy, &it) || pthread_create(&keeper, NULL, keep, &it);
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
-    if (problem) {
+    if (start(&storer, store, &it) || start(&keeper, keep, &it)) {
         fputs("record_samples: cannot make a thread\n", stderr);
         return 1; /* recording.json says that nothing was recorded */
     }
     watch(&it, seconds > 0, silence, report);
-    pthread_join(copier, NULL);
+    pthread_join(taker, NULL);
+    pthread_join(storer, NULL);
     pthread_join(keeper, NULL);
     const int written = finish(&it);
 

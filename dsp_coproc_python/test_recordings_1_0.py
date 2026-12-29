@@ -104,7 +104,7 @@ class Words(unittest.TestCase):
         traffic.join(second)
         self.assertEqual([traffic.turn(each, None, False) for each in (first, second)], [(recordings.PIECE, 0)] * 2)
         self.assertEqual(traffic.turn(first, job, False)[0], 0)                 # The recording has not said yet how it goes
-        line = "1 s: up to {} s behind, and the rings hold 4.4 s; lost by the radio {:.4f} s in {} gaps, by the recorder {:.4f} s"
+        line = "1 s: up to {} s behind, and the rings and the buffer hold 4.4 s; lost by the radio {:.4f} s in {} gaps, by the recorder {:.4f} s"
 
         def sent(each: Download, place: Place, seconds: float = 0.4, job: Optional[Job] = job, others: bool = False) -> float:
             """MB a second"""
@@ -147,7 +147,7 @@ class Words(unittest.TestCase):
                 (["record_samples: cannot make /mnt/nas/x/F/samples-0.sc8: No space left on device"], 1,
                  ("failed", "cannot make NAS/F/samples-0.sc8: No space left on device")),
                 (["setpriv: failed to execute /home/somebody/record_samples: No such file"], 127, ("failed", "failed to execute a file: No such file")),
-                (["1 s: up to 0.01 s behind, and the rings hold 0.5 s; lost by the radio 0.0100 s in 2 gaps, by the recorder 0.0000 s",
+                (["1 s: up to 0.01 s behind, and the rings and the buffer hold 0.5 s; lost by the radio 0.0100 s in 2 gaps, by the recorder 0.0000 s",
                   "complete: the time is over", "1.200 s in /mnt/nas/x/F; lost by the radio 0.0100 s in 2 gaps, by the recorder 0.5000 s",
                   "record_samples: 0.500 s OF SAMPLES ARE MISSING, because /mnt/nas/x/F did not take them as fast as they came"], 3,
                  ("complete", "the time is over")),
@@ -189,7 +189,7 @@ class Program(Served):
     def words(self, *options, rate: str = "") -> list:
         """Of the command"""
         return ["--listen", "127.0.0.1:0", "--memory", self.memory, "--rings", f"{self.folder}/ring", "--wide", f"{self.folder}/wide",
-                "--recorder", self.recorder, *(word for name, path in self.places.items() for word in ("--records", f"{name}={path}{rate}")), *options]
+                "--recorder", self.recorder, "--recorder-buffer", "8", *(word for name, path in self.places.items() for word in ("--records", f"{name}={path}{rate}")), *options]
 
     def serve(self, *options, rate: str = "") -> View:
         arguments = read_arguments(self.words(*options, rate=rate))
@@ -695,7 +695,8 @@ class Files(Program):
         nas = "--records", f"NAS={self.nas}"
         for words, text in ((["--records", "NAS"], "is not NAME=PATH"), ([*nas, "--records", f"NAS={self.disk}"], "have the same name"),
                             ([*nas, "--recorder", "/none"], "there is no /none for --records"), (["--download-rate", "-1"], "from 0 on"),
-                            (["--download-rate", "nan"], "from 0 on"), (["--download-rate", "inf"], "from 0 on")):
+                            (["--download-rate", "nan"], "from 0 on"), (["--download-rate", "inf"], "from 0 on"),
+                            (["--recorder-buffer", "-1"], "MB from 0 on"), (["--recorder-buffer", "nan"], "MB from 0 on")):
             result = subprocess.run([sys.executable, "-m", "dsp_coproc_python.radio_view_1_0", "--listen", "127.0.0.1:0", "--memory", self.memory,
                                      "--recorder", self.recorder, *words], capture_output=True, text=True, cwd=SOFTWARE.parent, timeout=LONG)
             self.assertIn(text, result.stderr)
@@ -744,6 +745,20 @@ class Recorded(Program):
             stamp = content["utc"][:19].replace("T", "_").replace(":", "")
             self.assertTrue(file["name"].startswith(f"{stamp}Z_{megahertz(about['center'])}MHz_"), file["name"])
         until(lambda: not self.view.recordings.loading)     # The last byte is here a little before the download is over there
+
+    def test_buffer(self):
+        """The rings and the buffer of the recorder together"""
+        self.radio()
+        holds = []
+        for megabytes in ("0", "20"):
+            view = self.serve("--recorder-buffer", megabytes)
+            page = self.page()
+            self.record({"place": "NAS", "channels": [0, 1, 2], "seconds": 1.5})
+            holds.append(page.next("recording", true=lambda event: event["phase"] == "runs")["holds"])
+            self.assertEqual(page.next("recording", true=lambda event: event["last"])["last"]["state"], "complete")
+            page.close()
+            view.end()
+        self.assertAlmostEqual(holds[1] - holds[0], 20 / 6.144, delta=0.4)
 
     def test_record(self):
         self.radio()

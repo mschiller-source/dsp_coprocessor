@@ -1200,6 +1200,8 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
         parser.error(f"{arguments.listen} is no ADDRESS:PORT, such as 192.0.2.1:8080")
     if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1 or not 0 <= arguments.download_rate <= 1e6:
         parser.error("the port is from 0 to 65535, the share from 0 to 1, and --download-rate a number from 0 on")
+    if arguments.recorder_buffer is not None and not 0 <= arguments.recorder_buffer <= 1e6:
+        parser.error("--recorder-buffer is a number of MB from 0 on")
     return arguments
 
 

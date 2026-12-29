@@ -65,6 +65,7 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 | `--share X` | How much of [one core](#how-much-it-costs) it may take: 0.12 if not given |
 | `--records "NAME=PATH,MB/s"` | [A place for recordings](#recordings). More than once if needed. Without it, there are none |
 | `--recorder PATH` | The program `record_samples`: `build/software/record_samples` if not given |
+| `--recorder-buffer MB` | Memory of `record_samples` between the samples and the files, for [the time in which a file server takes nothing](live_samples.md#recording). It is only taken while a recording runs. If not given, `record_samples` chooses it: 256 MB at most |
 | `--download-rate MB/s` | For [downloads while a recording runs](#downloads): 10 if not given. 0 lets them wait until it has ended |
 | `--benchmark` | Nothing but a table of what [a zoom costs](#what-a-zoom-costs) on this computer. It takes some seconds, and needs no radio and no other option |
 
