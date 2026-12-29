@@ -120,7 +120,7 @@ main > section { min-width: 0; background: var(--surface); border: 1px solid var
 #options { display: flex; align-items: center; gap: 14px; }
 #options label, #range, #range label { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 #range { gap: 6px; }
-#range input:not([type]) { width: 48px; text-align: right; }
+#range input:not([type]) { width: 52px; text-align: right; }
 
 input:not([type]), select, button {
   font: inherit;
@@ -143,12 +143,23 @@ button[type="submit"]:enabled { background: var(--accent); border-color: var(--a
 #readout { display: flex; flex-wrap: wrap; gap: 0 14px; color: var(--ink-2); white-space: nowrap; }
 #readout b, #read-frequency { color: var(--ink); font-weight: 600; }
 #read-what { min-width: 8.5ch; }
-#read-frequency { min-width: 14ch; }
+#read-frequency { min-width: 17ch; }
 #readout .level b { display: inline-block; min-width: 8.5ch; }
+#read-time { min-width: 13ch; min-height: 1.4em; }
 .line { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--mean); vertical-align: middle; margin-right: 2px; }
 .line.peak { border-color: var(--peak); }
 
+/* Two lines that always have the same height, so that the plots do not move when somebody zooms, whatever is said here */
+#zoom { color: var(--ink-2); line-height: 18px; }
+#zoom p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#zoom p:empty { display: none; }
+#zoom #zoom-text { display: block; height: 18px; color: var(--ink); font-weight: 600; }
+#zoom div { display: flex; align-items: center; gap: 10px; height: 28px; }
+#zoom-buttons { flex: none; display: flex; gap: 6px; }
+
 #plot { display: flex; flex-direction: column; cursor: crosshair; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+#plot.pans { cursor: grab; }
+#plot.held { cursor: grabbing; }
 #spectrum-box, #waterfall-box { position: relative; min-height: 0; }
 #spectrum-box { height: 200px; }
 #waterfall-box { height: 250px; }
@@ -222,7 +233,9 @@ thead th { border-bottom: 1px solid var(--border); }
   .field .value input { width: 126px; }
   .tick { min-height: 38px; }
   input[type="checkbox"] { width: 20px; height: 20px; }
-  #range input:not([type]) { width: 56px; }
+  #range input:not([type]) { width: 60px; }
+  #zoom div { height: 40px; }
+  #zoom div p { max-height: 36px; white-space: normal; }
 }
 
 @media (max-width: 480px) {
@@ -238,8 +251,10 @@ thead th { border-bottom: 1px solid var(--border); }
   #options { flex-wrap: wrap; justify-content: space-between; gap: 8px; }
   #range { order: 1; }
   #readout { display: grid; grid-template-columns: 6fr 4fr 6fr 8fr; gap: 0; font-size: 12px; }
+  #zoom { font-size: 12px; }
+  #zoom div p { line-height: 13px; max-height: 39px; }
   #read-frequency { grid-column: 2 / 4; }
-  #read-time { grid-row: 1; grid-column: 4; text-align: right; }
+  #read-time { grid-row: 1; grid-column: 4; min-width: 0; text-align: right; }
   #readout .level { grid-column: span 2; }
 }
 

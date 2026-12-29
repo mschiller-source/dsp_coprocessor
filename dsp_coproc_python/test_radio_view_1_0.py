@@ -23,9 +23,11 @@ import numpy as np
 
 from dsp_coproc_python import radio_view_1_0 as radio_view
 from dsp_coproc_python.gnss.nmea_1_0 import sentence
-from dsp_coproc_python.radio_view_1_0 import BINS, LOW, MOST_VIEWERS, Choice, Control, Refused, Ring, Server, Spectrum, State, View, read_arguments
-from dsp_coproc_python.radio_view_demo_1_0 import USUAL_BANDS, USUAL_CENTER, FakeRadio
+from dsp_coproc_python.radio_view_1_0 import (BAND_RATES, BINS, LOW, MOST_VIEWERS, WIDE_RATE, Choice, Control, Refused, Ring, Server, Spectrum, State, View,
+                                              Zoom, read_arguments)
+from dsp_coproc_python.radio_view_demo_1_0 import PAIR, USUAL_BANDS, USUAL_CENTER, FakeRadio
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing
+from dsp_coproc_python.zoom_1_0 import Filter, Layout, plan
 
 LONG = 40                                    # seconds that anything may take before it counts as broken
 RATES = (1.536e6, 512e3, 1.024e6)            # a tenth of those of the radio, so that a busy computer can write them in real time
@@ -43,6 +45,12 @@ def until(true: Callable, seconds: float = LONG) -> None:
 def tone(rate: float, offset: float, level: float, count: int, first: int = 0) -> np.ndarray:
     """level: dB of full scale. offset: Hz from the center"""
     return 32768 * 10 ** (level / 20) * np.exp(2j * np.pi * (offset / rate * np.arange(first, first + count) % 1))
+
+
+def long_tone(turns: float, level: float, count: int, first: int = 0) -> np.ndarray:
+    """The same for many samples, much faster. turns: in one sample"""
+    slow = np.exp(2j * np.pi * (turns * (first + 1024 * np.arange(count // 1024 + 1)) % 1))
+    return 32768 * 10 ** (level / 20) * np.outer(slow, np.exp(2j * np.pi * (turns * np.arange(1024) % 1))).reshape(-1)[:count]
 
 
 def words(samples: np.ndarray) -> np.ndarray:
@@ -246,12 +254,473 @@ class Spectra(Folder):
         self.assertLess(spectrum.cost, 1e-3)
         self.assertGreater(used, 0)
 
+    def test_the_first_picture(self):
+        """Is out of samples that are there already, if the processor may work in advance. Else it takes some time"""
+        writer, ring = self.make()
+        writer.write(words(tone(self.RATE, 100e3, -10, 400000)))
+        ring.look()
+        for spare, now in ((0.2, True), (0.19, False)):
+            with self.subTest(spare=spare):
+                spectrum = Spectrum(Choice(0, 1024, 1))
+                used = spectrum.take(ring, 1.0, 1.0, spare)
+                self.assertEqual(spectrum.borrowed, used)
+                data = spectrum.event(time.monotonic())
+                self.assertEqual(data is not None, now)
+                if now:
+                    event = json.loads(data.partition(b"data: ")[2])
+                    self.assertAlmostEqual(levels(event)[612], -10, delta=0.3)
+                    self.assertGreater(event["seconds"], 0)
+                    self.assertLessEqual(event["seconds"], 0.2)
+                    self.assertIsNone(spectrum.event(time.monotonic() + 0.8))
+                else:
+                    self.assertAlmostEqual(spectrum.begun + 1, time.monotonic() + 0.2, delta=0.1)
+                    writer.write(words(tone(self.RATE, 100e3, -10, 4096, 400000)))
+                    ring.look()
+                    spectrum.take(ring, 1.0, 1.0, spare)
+                    self.assertAlmostEqual(levels(json.loads(spectrum.event(time.monotonic() + 0.3).partition(b"data: ")[2]))[612], -10, delta=0.3)
+                spectrum.take(ring, 1.0, 1.0, spare)
+                self.assertEqual(spectrum.borrowed, 0.0)
+
     def test_only_for_reading(self):
         """The view cannot change a sample, not even by mistake"""
         _, ring = self.make()
         self.assertFalse(ring.bytes.flags.writeable)
         lines = Path("/proc/self/maps").read_text().splitlines()
         self.assertEqual(sorted(line.split()[1] for line in lines if line.endswith(self.memory)), ["r--s", "rw-s"])   # ours, and that of the writer
+
+
+class Zooms(Folder):
+    """Without a browser and a clock, as Spectra. How good the filters are is in test_zoom_1_0.py"""
+    CENTER = 1575.42e6
+
+    def make(self, rate: float, capacity: int, center: float = CENTER, name: str = "ring") -> tuple:
+        path = str(self.folder / name)
+        writer = SampleRing.create(path, self.memory + name, rate, center, 1 << 16, 16, size=4 * (capacity + (1 << 16)))
+        self.addCleanup(writer.close)
+        ring = Ring(path, self.memory + name)
+        self.addCleanup(ring.close)
+        return writer, ring
+
+    def begin(self, rate: float, bins: int, low: float, high: float, capacity: int = 1 << 22) -> tuple:
+        """low and high: Hz from the center"""
+        writer, ring = self.make(rate, capacity)
+        spectrum = Zoom(Choice(0, bins, 10, round(self.CENTER + low), round(self.CENTER + high)))
+        self.assertIsNone(self.look(spectrum, ring))
+        return writer, ring, spectrum
+
+    def look(self, spectrum: Zoom, ring: Ring) -> dict:
+        ring.look()
+        spectrum.take(ring, 1.0)
+        data = spectrum.event(spectrum.begun + 1)
+        return data and json.loads(data.partition(b"data: ")[2])
+
+    def feed(self, writer: SampleRing, ring: Ring, spectrum: Zoom, tones: dict, seconds: float = 0.02) -> dict:
+        """Until there is an event. tones: turns in one sample, and level"""
+        for _ in range(100):
+            count = int(min(seconds * ring.rate, ring.capacity // 4))
+            writer.write(words(sum(long_tone(turns, level, count, writer.written) for turns, level in tones.items())))
+            if event := self.look(spectrum, ring):
+                return event
+        raise AssertionError("no event")
+
+    def test_carriers(self):
+        """In all channels, from hardly a zoom to the most that is possible: the right place and level, and nothing else, with strong carriers beside it"""
+        kinds = set()
+        for rate in (WIDE_RATE, *BAND_RATES):
+            for bins, factor, middle in ((256, 1.5, 0.0), (1024, 3, 0.2), (1024, 40, -0.31), (256, 1000, 0.4), (4096, 200, 0.05), (1024, 1e6, -0.123)):
+                with self.subTest(rate=rate, bins=bins, factor=factor):
+                    low, high = (middle - 0.5 / factor) * rate, (middle + 0.5 / factor) * rate
+                    writer, ring, spectrum = self.begin(rate, bins, low, high)
+                    layout, half = spectrum.layout, bins // 2
+                    kinds.add((len(layout.stages), spectrum.follows))
+                    inside = {-half: -30.0, 5 - half: -50.0, 0: -20.0, bins // 5: -60.0, half - 1: -41.0}
+                    # Close to the range, and at some multiples of the low rates
+                    outside = [half + 7, -half - 9] + [place for place in (layout.points + 37, layout.points * layout.stages[-1].decimation - 60)
+                                                       if place < layout.span - 60] if layout.stages else [half + 20]
+                    tones = {(layout.shift + place) / layout.span: level for place, level in (*inside.items(), *((place, -14.0) for place in outside))}
+                    event = self.feed(writer, ring, spectrum, tones)
+                    self.assertEqual((event["bins"], event["zoom"], event["period"]), (bins, True, 0.1))
+                    self.assertGreater(event["rate"], 0.9999 * min(high - low, event["rate"]))
+                    if factor < 1e6:    # Else it is as narrow as it can be
+                        self.assertLessEqual(event["center"] - event["rate"] / 2, self.CENTER + low + 1)
+                        self.assertGreaterEqual(event["center"] + event["rate"] / 2, self.CENTER + high - 1)
+                        self.assertLess(event["rate"], 1.1 * (high - low))
+                    else:
+                        self.assertLess(event["narrowest"] / 1.01, event["rate"])
+                        self.assertLess(event["rate"], 1.1 * event["narrowest"])
+                        self.assertAlmostEqual(event["center"], self.CENTER + middle * rate, delta=event["rate"] / bins)
+                    for name in ("mean", "peak"):
+                        found = levels(event, name)
+                        for place, level in inside.items():
+                            # Where a page draws it is where it is
+                            wanted = self.CENTER + (layout.shift + place) / layout.span * rate
+                            shown = event["center"] + (place + half) * event["rate"] / bins - event["rate"] / 2
+                            self.assertAlmostEqual(shown, wanted, delta=0.01 * event["rate"] / bins)
+                            self.assertAlmostEqual(found[place + half], level, delta=0.3)
+                        places = np.arange(bins) - half
+                        away = np.min([np.abs(places - place) for place in (*inside, *outside)], axis=0) >= 5
+                        self.assertLess(found[away].max(), -14 - 80)
+        self.assertGreaterEqual(kinds, {(0, False), (1, False), (2, False), (3, False), (3, True)})
+
+    def test_two_carriers_that_only_the_zoom_separates(self):
+        rate = BAND_RATES[0]
+        tones = {(1e6 + offset) / rate: -30.0 for offset in (0, 300)}
+        writer, ring = self.make(rate, 1 << 22)
+        whole, zoomed = Spectrum(Choice(0, 4096, 10)), Zoom(Choice(0, 256, 10, round(self.CENTER + 995e3), round(self.CENTER + 1005e3)))
+        self.assertEqual((self.look(whole, ring), self.look(zoomed, ring)), (None, None))
+        found = levels(self.feed(writer, ring, whole, tones), "mean")
+        event = self.feed(writer, ring, zoomed, tones)
+        self.assertEqual(np.sum((found[1:-1] > -60) & (found[1:-1] >= found[:-2]) & (found[1:-1] > found[2:])), 1)
+        found = levels(event)
+        peaks = np.flatnonzero((found[1:-1] > -60) & (found[1:-1] >= found[:-2]) & (found[1:-1] > found[2:])) + 1
+        places = event["center"] + (peaks / 256 - 0.5) * event["rate"] - self.CENTER
+        self.assertEqual(len(places), 2)
+        for place, right in zip(places, (1e6, 1e6 + 300)):
+            self.assertAlmostEqual(place, right, delta=event["rate"] / 256 * 0.51)
+        self.assertLess(found[peaks[0]:peaks[1]].min(), -75)
+
+    def test_noise(self):
+        """So much lower as there are more bins in the channel. And below LOW there is still something to see"""
+        random, rate = np.random.default_rng(6), 1.024e6
+        for size, factor in ((3000.0, 1.5), (3000.0, 30), (1.0, 30)):
+            with self.subTest(size=size, factor=factor):
+                writer, ring, spectrum = self.begin(rate, 256, 0, rate / 2 / factor)
+                writer.write(words(size * (random.standard_normal(500000) + 1j * random.standard_normal(500000))))
+                event = self.look(spectrum, ring)
+                expected = 10 * np.log10(2 * size ** 2 / 32768 ** 2 * NOISE_WIDTH / spectrum.layout.span)
+                self.assertAlmostEqual(10 * np.log10(np.mean(10 ** (levels(event) / 10))), expected, delta=0.5)
+                self.assertEqual((event["low"] < LOW, event["step"]), (expected < LOW + 5, 0.5))
+        # With a strong carrier in it the steps are a little larger instead
+        spectrum.peak[:], spectrum.count = 1.0, 1
+        self.assertEqual(spectrum._scale(np.array([-160.0, 0.0])), (-150.0, 0.6))
+
+    def test_it_follows_the_samples(self):
+        """If one transform is longer than the time from one event to the next, there is still an event each time, over what is new and some that is not"""
+        rate = 1.024e6
+        writer, ring, spectrum = self.begin(rate, 1024, 100e3, 101e3)
+        self.assertTrue(spectrum.follows)
+        self.assertGreater(spectrum.samples, 0.4 * rate)
+        self.feed(writer, ring, spectrum, {0.1: -20.0}, 0.1)
+        for n in range(12):
+            count = round(0.3 * rate)
+            writer.write(words(long_tone(100.3e3 / rate, -20.0, count, writer.written)))
+            event = self.look(spectrum, ring)
+            self.assertIsNotNone(event)
+            self.assertLessEqual(event["seconds"], 0.51)
+            self.assertLess(ring.written - spectrum.place, 0.05 * rate)
+        found = levels(event)
+        self.assertAlmostEqual(event["center"] + (found.argmax() / 1024 - 0.5) * event["rate"], self.CENTER + 100.3e3, delta=event["rate"] / 1024)
+        self.assertAlmostEqual(found.max(), -20.4, delta=0.7)
+
+    def test_lost_samples(self):
+        """No transform has a gap in it. Short ones are between the gaps, and a long one begins again behind each"""
+        rate = 1.024e6
+        for high, follows, holes in ((200e3, False, ((9000, 1), (30001, 5000), (4000, 7), (100000, 333), (50000, 0))),
+                                     (101e3, True, ((99999, 7), (90000, 1), (50000, 60000), (700001, 1), (700000, 0)))):
+            with self.subTest(follows=follows):
+                writer, ring, spectrum = self.begin(rate, 256 if follows else 1024, 100e3, high)
+                self.assertEqual(spectrum.follows, follows)
+                events, some = [], []
+                for size, gap in holes:
+                    for part in (size // 2, size - size // 2):
+                        writer.write(words(long_tone(100.5e3 / rate, -10, part, writer.written)))
+                        some.append(self.look(spectrum, ring))
+                    writer.lost(gap)
+                    some.append(self.look(spectrum, ring))
+                events = [event for event in some if event]
+                self.assertGreater(len(events), 2)
+                for event in events:
+                    for name in ("mean", "peak"):
+                        found = levels(event, name)
+                        self.assertAlmostEqual(found.max(), -10.4, delta=0.7)
+                        self.assertLess(np.delete(found, range(max(0, found.argmax() - 6), found.argmax() + 7)).max(), -90)
+
+    def test_too_late(self):
+        """The ring was written over while the filters worked on it"""
+        rate = 1.024e6
+        for high in (200e3, 101e3):
+            with self.subTest(high=high):
+                writer, ring, spectrum = self.begin(rate, 256, 100e3, high, 1 << 21)
+                writer.write(words(long_tone(0.09, -10, 1 << 17)))
+                spectrum.next = 0
+                self.look(spectrum, ring)
+                writer.write(words(long_tone(0.09, -10, 200000)))
+                ring.look()
+                count = spectrum.count
+                for _ in range(3):      # after look(), as if this program had to wait
+                    writer.write(words(long_tone(0.09, -10, 1 << 20)))
+                spectrum.take(ring, 1.0)
+                self.assertEqual(spectrum.count, count)
+                spectrum._begin()
+                event = self.feed(writer, ring, spectrum, {100.5e3 / rate: -10.0}, 0.1)
+                event = self.feed(writer, ring, spectrum, {100.5e3 / rate: -10.0}, 0.1)
+                self.assertAlmostEqual(levels(event).max(), -10.4, delta=0.7)
+                writer.end()
+                ring.look()
+                spectrum._begin()
+                spectrum.take(ring, 1.0)
+                self.assertEqual(spectrum.count, 0)
+
+    def test_what_a_transform_may_need(self):
+        """Half a second, a quarter of the ring, and what the processor can do in some seconds"""
+        rate = 1.024e6
+        for capacity, share, speed, samples in ((1 << 22, 1.0, 1e-9, 512000), (1 << 20, 1.0, 1e-9, 1 << 18), (1 << 22, 0.01, 1e-7, 250000)):
+            with self.subTest(share=share), mock.patch.object(Zoom, "speed", speed), mock.patch.object(Zoom, "_measure"):
+                writer, ring = self.make(rate, capacity)
+                spectrum = Zoom(Choice(0, 256, 10, round(self.CENTER), round(self.CENTER) + 1))
+                ring.look()
+                spectrum.take(ring, share)
+                self.assertLessEqual(spectrum.samples, samples)
+                self.assertGreater(spectrum.samples, 0.85 * samples)
+                narrowest = spectrum._describe()["narrowest"]
+                self.assertAlmostEqual(narrowest, 1.05 * 256 * rate / samples, delta=0.01 * narrowest + 1)
+                # Who asks for just that gets it
+                spectrum = Zoom(Choice(0, 256, 10, round(self.CENTER), round(self.CENTER) + narrowest))
+                spectrum.take(ring, share)
+                self.assertFalse(spectrum.limited)
+                self.assertLessEqual(spectrum._describe()["narrowest"], narrowest)
+
+    def test_less_and_more_time(self):
+        """Others come and go: the range gets wider when an update would take too long, and finer again. Small changes do nothing"""
+        with mock.patch.object(Zoom, "speed", 2e-7), mock.patch.object(Zoom, "_measure"):
+            writer, ring = self.make(1.024e6, 1 << 22)
+            spectrum = Zoom(Choice(0, 256, 10, round(self.CENTER), round(self.CENTER) + 10))
+            ring.look()
+            sizes = []
+            for share in (0.012, 0.012, 0.010, 0.014, 0.006, 0.007, 0.012, 0.1):
+                spectrum.take(ring, share)
+                sizes.append(spectrum.samples)
+                self.assertLess(spectrum.samples * 2e-7 / share, 5)
+            self.assertEqual(len(set(sizes[:4])), 1)
+            self.assertLess(sizes[4], 0.6 * sizes[0])
+            self.assertEqual(sizes[4], sizes[5])
+            self.assertEqual(sizes[6], sizes[0])
+            self.assertGreater(sizes[7], sizes[0])
+
+    def slow(self, seconds: Callable) -> mock.Mock:
+        """As on a computer whose filters need `seconds()` for each sample, a plan 20 ms, and nothing else any time. Returns what counts the plans"""
+        real, clock = Filter.take, [0.0]
+
+        def take(stages: Filter, samples: np.ndarray, first: int, count: int, out: np.ndarray) -> int:
+            clock[0] += count * seconds()
+            return real(stages, samples, first, count, out)
+
+        def slow_plan(*arguments) -> Layout:
+            clock[0] += 0.02
+            return plan(*arguments)
+        plans = mock.Mock(side_effect=slow_plan)
+        for patch in (mock.patch.object(Filter, "take", take), mock.patch.object(radio_view.time, "thread_time", lambda: clock[0]),
+                      mock.patch.object(Zoom, "speed", seconds()), mock.patch.object(radio_view, "plan", plans)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return plans
+
+    def follow(self, writer: SampleRing, ring: Ring, spectrum: Zoom, share: float, seconds: float) -> list:
+        """When there was an event, in seconds from now"""
+        count, times = round(0.1 * ring.rate), []
+        for n in range(round(10 * seconds)):
+            writer.write(np.ones(2 * count, np.int16))
+            ring.look()
+            spectrum.take(ring, share)
+            if spectrum.event(spectrum.begun + 1):
+                times.append((n + 1) / 10)
+        return times
+
+    def test_others_come_in_the_middle_of_a_transform(self):
+        """What was begun comes to its end, unless a new one would be ready sooner"""
+        self.slow(lambda: 2e-7)
+        for share, goes_on in ((0.025, True), (0.005, False)):
+            with self.subTest(share=share):
+                writer, ring = self.make(1.024e6, 1 << 22, name=f"ring{share}")
+                ring.look()
+                spectrum = Zoom(Choice(0, 256, 1, round(self.CENTER), round(self.CENTER) + 10))
+                self.assertGreater(len(self.follow(writer, ring, spectrum, 0.1, 5)), 2)
+                self.assertGreater(spectrum.samples, 0.4 * ring.rate)
+                while spectrum.place is None or not 0.4 < spectrum.got / spectrum.layout.points < 0.7:
+                    self.follow(writer, ring, spectrum, 0.1, 0.1)
+                samples = spectrum.samples
+                self.follow(writer, ring, spectrum, share, 0.1)
+                self.assertEqual(spectrum.samples == samples, goes_on)
+                times = self.follow(writer, ring, spectrum, share, 12)
+                self.assertLess(max(np.diff([0, *times])), 5)
+                self.assertLess(spectrum.samples, 0.8 * samples)
+
+    def test_a_restless_computer(self):
+        """The filters are three times slower now and then, because of other programs. That is no reason for another range each time, and no update is late"""
+        writer, ring = self.make(1.024e6, 1 << 20)
+        plans = self.slow(lambda: 3e-8 if writer.written / ring.rate % 1 < 0.5 else 1e-8)
+        ring.look()
+        spectrum = Zoom(Choice(0, 256, 1, round(self.CENTER), round(self.CENTER) + 10))
+        times = self.follow(writer, ring, spectrum, 0.002, 60)
+        self.assertLess(plans.call_count, 4)
+        self.assertLess(max(np.diff([0, *times])), 5)
+
+    def test_very_slow_filters(self):
+        """Fewer samples in one call than are worth it otherwise"""
+        self.slow(lambda: 2e-6)
+        writer, ring = self.make(1.024e6, 1 << 22)
+        ring.look()
+        spectrum = Zoom(Choice(0, 256, 1, round(self.CENTER), round(self.CENTER) + 10))
+        self.assertGreater(len(self.follow(writer, ring, spectrum, 0.9, 10)), 3)
+        self.assertLess(spectrum.part, 1 << 12)
+
+    def test_longer_than_the_repeated_part(self):
+        """Of the ring: then a transform without a filter has to be put together at its end"""
+        rate = 1.024e6
+        path = str(self.folder / "short")
+        writer = SampleRing.create(path, self.memory, rate, self.CENTER, 1 << 12, 16, size=4 * (50000 + (1 << 12)))
+        self.addCleanup(writer.close)
+        ring = Ring(path, self.memory)
+        self.addCleanup(ring.close)
+        spectrum = Zoom(Choice(0, 4096, 10, round(self.CENTER - 0.2 * rate), round(self.CENTER + 0.2 * rate)))
+        for _ in range(60):
+            event = self.feed(writer, ring, spectrum, {0.1: -10.0}, 0.01)
+            found = levels(event, "peak")
+            self.assertAlmostEqual(found.max(), -10.4, delta=0.7)
+            self.assertLess(np.delete(found, range(found.argmax() - 6, found.argmax() + 7)).max(), -90)
+        self.assertGreater(spectrum.samples, 2 << 12)
+        self.assertIsNone(spectrum.filter)
+
+    def test_a_wrong_first_guess(self):
+        """The filters seemed to be a million times too slow, or too fast. After the first look at the samples the range is as fine as it can be"""
+        writer, ring = self.make(1.024e6, 1 << 22)
+        writer.write(np.ones(2 << 20, np.int16))
+        ring.look()
+        for guess in (1e-3, 1e-15):
+            with self.subTest(guess=guess), mock.patch.object(Zoom, "speed", guess):
+                spectrum = Zoom(Choice(0, 4096, 10, round(self.CENTER), round(self.CENTER) + 10))
+                for _ in range(3):
+                    spectrum.take(ring, 0.5)
+                self.assertGreater(spectrum.samples, 0.4 * ring.rate)
+                self.assertLess(spectrum.speed, 1e-6)
+
+    def test_each_zoom_has_its_own_speed(self):
+        """A small zoom needs more time for a sample than a large one, which does not make the range of the large one wider"""
+        writer, ring = self.make(1.024e6, 1 << 22)
+        writer.write(np.ones(2 << 20, np.int16))
+        ring.look()
+        large, small = (Zoom(Choice(0, 256, 10, round(self.CENTER), round(self.CENTER) + width)) for width in (10, 30000))
+        large.take(ring, 0.1)
+        samples, speed = large.samples, large.speed
+        with (mock.patch.object(Zoom, "speed", speed), mock.patch.object(Filter, "take", lambda *_: None),
+              mock.patch.object(radio_view.time, "thread_time", side_effect=range(99))):
+            small.take(ring, 0.1)
+        self.assertGreater(small.speed, 1000 * speed)
+        writer.write(np.ones(2000, np.int16))
+        ring.look()
+        large.take(ring, 0.1)
+        self.assertEqual(large.samples, samples)
+        self.assertLess(large.speed, 100 * speed)       # It measures its own again and again, so it is not just the same
+
+    def test_the_first_picture(self):
+        """As without a zoom, also if it needs the samples of half a second. Behind a gap it waits for new ones"""
+        rate = 1.024e6
+        writer, ring = self.make(rate, 1 << 22)
+        writer.write(words(long_tone(100.5e3 / rate, -10, round(0.7 * rate))))
+        ring.look()
+        for high, follows in ((200e3, False), (101e3, True)):
+            with self.subTest(follows=follows), mock.patch.object(Zoom, "speed", 5e-9):
+                spectrum = Zoom(Choice(0, 1024, 1, round(self.CENTER + 100e3), round(self.CENTER + high)))
+                begin = time.thread_time()
+                used = spectrum.take(ring, 1.0, 1.0, 1.0)
+                self.assertGreater(used, 0.9 * (time.thread_time() - begin))
+                self.assertAlmostEqual(spectrum.borrowed, used, places=9)
+                self.assertEqual((spectrum.follows, spectrum.count > 0, spectrum.ahead, spectrum.hurries), (follows, True, 0.0, False))
+                self.assertGreaterEqual(spectrum.saved, 0)
+                event = json.loads(spectrum.event(time.monotonic()).partition(b"data: ")[2])
+                self.assertAlmostEqual(levels(event).max(), -10.4, delta=0.7)
+                place = event["center"] + (levels(event).argmax() / 1024 - 0.5) * event["rate"]
+                self.assertAlmostEqual(place, self.CENTER + 100.5e3, delta=event["rate"] / 1024)
+                # Nothing in advance but the plan: it waits until it can pay for the rest
+                spectrum = Zoom(Choice(0, 1024, 1, round(self.CENTER + 100e3), round(self.CENTER + high)))
+                used = spectrum.take(ring, 1.0, 1.0, 0.0)
+                self.assertEqual((spectrum.count, spectrum.ahead), (0, 0.0))
+                self.assertTrue(0 < spectrum.borrowed <= used)
+                # Not even that
+                spectrum = Zoom(spectrum.choice)
+                self.assertEqual((spectrum.take(ring, 1.0, 1.0, -1e-9), spectrum.borrowed, spectrum.ring), (0.0, 0.0, None))
+        writer.lost(1000)
+        ring.look()
+        spectrum = Zoom(Choice(0, 1024, 1, round(self.CENTER + 100e3), round(self.CENTER + 101e3)))
+        spectrum.take(ring, 1.0, 1.0, 1.0)
+        self.assertEqual((spectrum.count, spectrum.hurries), (0, False))
+        self.assertGreater(spectrum.ahead, 0)
+
+    def test_in_turns(self):
+        """A first picture that needs much of the processor does not keep the others waiting: it works on it for a moment each time"""
+        real, rate = Filter.take, 1.024e6
+
+        def slow(stages: Filter, samples: np.ndarray, first: int, count: int, out: np.ndarray) -> int:
+            begin = time.thread_time()
+            result = real(stages, samples, first, count, out)
+            while time.thread_time() - begin < 4e-7 * count:
+                pass
+            return result
+        writer, ring = self.make(rate, 1 << 22)
+        writer.write(words(long_tone(100.5e3 / rate, -10, round(0.7 * rate))))
+        ring.look()
+        with mock.patch.object(Filter, "take", slow), mock.patch.object(Zoom, "speed", 4e-7):
+            spectrum = Zoom(Choice(0, 1024, 1, round(self.CENTER + 100e3), round(self.CENTER + 101e3)))
+            spectrum.take(ring, 0.5, 1.0, 1.0)
+            looks, borrowed = 1, spectrum.borrowed
+            while spectrum.hurries:
+                self.assertEqual(spectrum.count, 0)
+                self.assertLess(spectrum.take(ring, 0.5, 1.0, 1.0), 0.1)
+                looks, borrowed = looks + 1, borrowed + spectrum.borrowed
+        self.assertEqual(spectrum.count, 1)
+        self.assertGreater(looks, 5)
+        self.assertGreater(borrowed, 3.9e-7 * spectrum.samples)
+
+    def test_moved(self):
+        """From one end of the channel to the other: always the same width, and each carrier at its place, also right at the ends"""
+        rate, bins, width = 1.024e6, 256, 30000
+        writer, ring = self.make(rate, 1 << 22)
+        places = [(n + 0.5) * 20e3 - rate / 2 for n in range(51)]
+        writer.write(words(sum(long_tone(place / rate, -40, 1 << 19) for place in places)))
+        ring.look()
+        sizes, lowest = set(), round(self.CENTER - rate / 2)
+        for low in (*range(lowest, round(lowest + rate - width), 97123), round(lowest + rate - width)):
+            with self.subTest(low=low - lowest):
+                spectrum = Zoom(Choice(0, bins, 10, low, low + width))
+                spectrum.take(ring, 1.0, 1.0, 1.0)
+                event = json.loads(spectrum.event(time.monotonic()).partition(b"data: ")[2])
+                sizes.add(event["rate"])
+                bin_width = event["rate"] / bins
+                self.assertLessEqual(event["center"] - event["rate"] / 2, low + 0.5 * bin_width)
+                self.assertGreaterEqual(event["center"] + event["rate"] / 2, low + width - 0.5 * bin_width)
+                self.assertGreaterEqual(event["center"] - event["rate"] / 2, lowest - 0.01)
+                self.assertLessEqual(event["center"] + event["rate"] / 2, lowest + rate + 0.01)
+                found = levels(event)
+                strong = (found[1:-1] > -50) & (found[1:-1] >= found[:-2]) & (found[1:-1] > found[2:])
+                shown = event["center"] - self.CENTER + ((np.flatnonzero(strong) + 1) / bins - 0.5) * event["rate"]
+                inside = [place for place in places if low + 2 * bin_width < self.CENTER + place < low + width - 2 * bin_width]
+                self.assertGreaterEqual(len(inside), 1)
+                for place in inside:
+                    self.assertLess(np.abs(shown - place).min(), 0.51 * bin_width)
+        self.assertEqual(len(sizes), 1)
+
+    def test_what_is_in_the_channel(self):
+        """If the range is not in it, all of the channel is shown. Half a bin beyond its end can come from a picture"""
+        rate, bins = 1.024e6, 256
+        bin_width = rate / bins
+        rings = [self.make(rate, 1 << 18, self.CENTER + moved, f"ring{n}")[1] for n, moved in enumerate((0, 300e3, -700e3))]
+        for low, high, inside in ((0, 100e3, (True, True, False)), (-rate / 2 - 0.4 * bin_width, -400e3, (True, False, True)),
+                                  (-rate / 2 - 0.6 * bin_width, 0, (False,) * 3), (450e3, rate / 2 + 0.4 * bin_width, (True, True, False)),
+                                  (rate / 2, rate / 2 + 0.4 * bin_width, (False, True, False)),
+                                  (-1e6, 1e6, (False,) * 3), (-2e9 + rate, 5e9, (False,) * 3)):
+            with self.subTest(low=low, high=high):
+                spectrum = Zoom(Choice(0, bins, 10, max(0, round(self.CENTER + low)), round(self.CENTER + high)))
+                for ring, right in zip(rings, inside):
+                    spectrum.take(ring, 1.0)
+                    about = spectrum._describe()
+                    self.assertEqual(about["zoom"], right)
+                    self.assertGreaterEqual(about["center"] - about["rate"] / 2, ring.center - rate / 2 - 0.01)
+                    self.assertLessEqual(about["center"] + about["rate"] / 2, ring.center + rate / 2 + 0.01)
+                    if right:
+                        self.assertAlmostEqual(about["center"], self.CENTER + (max(low, ring.center - self.CENTER - rate / 2)
+                                                                              + min(high, ring.center - self.CENTER + rate / 2)) / 2, delta=bin_width)
+                    else:
+                        self.assertEqual((about["center"], about["rate"], spectrum.samples), (ring.center, rate, bins))
 
 
 class Radio:
@@ -401,7 +870,9 @@ class Requests(Served):
                 if method != "HEAD":
                     self.assertTrue(json.loads(body)["error"])
         for query in ("channel=3", "channel=-1", "channel=", "channel=x", "channel=0&channel=1", "bins=1000", "bins=8192", "bins=1024.0", "rate=0", "rate=3",
-                      "rate=1e1", "rate=%31%30%30", "bins=" + "9" * 5000):
+                      "rate=1e1", "rate=%31%30%30", "bins=" + "9" * 5000, "low=5", "high=5", "low=&high=", "low=5&high=", "low=5&high=5", "low=6&high=5",
+                      "low=-5&high=5", "low=1.5&high=5", "low=1&high=1e9", "low=1&low=2&high=5", "low=1&high=5&high=6", "low=1&high=" + "9" * 13,
+                      "low=+1&high=5", "low=%D9%A3&high=5", "low=1&high=5%0A", "low=nan&high=inf"):
             with self.subTest(query=query[:50]):
                 self.assertEqual(self.ask("GET", "/events?" + query)[0], 400)
         self.assertEqual(self.server.view.viewers, [])
@@ -699,6 +1170,179 @@ class Events(Served):
             page.next("spectrum", true=lambda event: event["time"] > time.time() - 0.5)
 
 
+class ZoomedPages(Served):
+    def query(self, channel: int, low: float, high: float, more: str = "bins=256&rate=10") -> str:
+        """low and high: as a part of the rate, from the center of the subchannel of Radio"""
+        return f"channel={channel}&{more}&low={USUAL_BANDS[channel] + low * RATES[channel]:.0f}&high={USUAL_BANDS[channel] + high * RATES[channel]:.0f}"
+
+    def carrier(self, event: dict) -> tuple:
+        """Hz and dB of the strongest one"""
+        found = levels(event)
+        return event["center"] + (found.argmax() / event["bins"] - 0.5) * event["rate"], found.max()
+
+    def check(self, event: dict, channel: int) -> None:
+        """The carrier of Radio. In a zoom it is hardly ever in the middle of a bin"""
+        place, level = self.carrier(event)
+        self.assertAlmostEqual(place, USUAL_BANDS[channel] + (channel + 1) / 16 * RATES[channel], delta=0.51 * event["rate"] / event["bins"])
+        self.assertAlmostEqual(level, -10 * (channel + 1) - 0.4, delta=0.7)
+
+    def test_many_zooms_at_once(self):
+        """Each page gets its own range, the same range is only worked out once, and who has no zoom gets what he got before"""
+        self.radio(size=1 << 24)
+        view = self.serve("--share", "0.4")
+        ranges = [(0, 0.05, 0.08), (0, 0.0624, 0.0626), (1, 0.0, 0.3), (2, 0.18, 0.19), (0, -0.45, 0.45), (0, 0.05, 0.08)]
+        pages = [self.page(self.query(*each)) for each in ranges]
+        plain, names = self.page(), ["channel", "center", "rate", "bins", "time", "seconds", "low", "step", "mean", "peak"]
+        for page, (channel, low, high) in zip(pages, ranges):
+            for _ in range(2):
+                event = page.next("spectrum")
+                self.assertEqual(list(event), names + ["zoom", "period", "narrowest"])
+                self.assertEqual((event["channel"], event["bins"], event["zoom"]), (channel, 256, True))
+                self.assertLess(event["rate"], max(1.1 * (high - low) * RATES[channel], 1.1 * event["narrowest"]))
+                self.check(event, channel)
+        self.assertEqual(len(view.spectra), 6)
+        event = plain.next("spectrum")
+        self.assertEqual(list(event), names)
+        self.check(event, 0)
+        self.assertEqual((event["center"], event["rate"]), (USUAL_BANDS[0], RATES[0]))
+
+    def test_little_time(self):
+        """On a computer that needs much longer for the filters: updates are as far from each other as the events say, and not more of the processor is used"""
+        real, used = Filter.take, []
+
+        def slow(stages: Filter, samples: np.ndarray, first: int, count: int, out: np.ndarray) -> int:
+            begin = time.thread_time()
+            result = real(stages, samples, first, count, out)
+            while time.thread_time() - begin < 5e-7 * count:
+                pass
+            used.append(time.thread_time() - begin)
+            return result
+        self.radio(size=1 << 25)
+        with mock.patch.object(Filter, "take", slow), mock.patch.object(Zoom, "speed", Zoom.speed):
+            self.serve("--share", "0.1")
+            page, plain = self.page(self.query(0, 0.0622, 0.0628)), self.page("channel=1&bins=256&rate=5")
+            page.next("spectrum")
+            times, events = [], []
+            begin, before = time.monotonic(), sum(used)
+            counting = threading.Thread(target=lambda: [times.append(plain.next("spectrum")["time"]) for _ in range(35)])
+            counting.start()
+            last = begin
+            for _ in range(5):
+                events.append(page.next("spectrum"))
+                self.assertLess(time.monotonic() - last, 6)
+                last = time.monotonic()
+            passed = last - begin
+            counting.join()
+        for event in events:
+            self.check(event, 0)
+            self.assertGreater(event["period"], 0.4)
+        self.assertAlmostEqual(events[-1]["period"], passed / 5, delta=0.5 * passed / 5)
+        self.assertLess((sum(used) - before) / passed, 0.11)
+        # The other page does not wait for it
+        self.assertLess(np.median(np.diff(times)), 0.35)
+
+    def test_moving(self):
+        """Somebody pans: one range after the other, each in a new connection. The answers come at once, and nothing of the old ones is left behind. All
+        together they may take no more than their share, and what they get in advance"""
+        used, real = [], (Spectrum.take, Zoom.take)
+
+        def counted(kind: Callable) -> Callable:
+            def take(*arguments) -> float:
+                used.append(kind(*arguments))
+                return used[-1]
+            return take
+        self.radio(size=1 << 24)
+        view = self.serve("--share", "0.1")
+        plain = self.page("channel=1&bins=256&rate=5")
+        plain.next("spectrum")
+        time.sleep(1.5)     # until it knows its share
+        with mock.patch.object(Spectrum, "take", counted(real[0])), mock.patch.object(Zoom, "take", counted(real[1])):
+            begin, waits = time.monotonic(), []
+            for n in range(60):
+                asked, low = time.monotonic(), 0.0621 + 0.0001 * (n % 4)
+                page = Page(self.port, self.query(0, low, low + 0.0006, "bins=256&rate=1"))
+                event = page.next("spectrum")
+                waits.append(time.monotonic() - asked)
+                self.check(event, 0)
+                time.sleep(0.05)
+                page.close()
+            passed = time.monotonic() - begin
+        # With one update a second, each of them would have waited for longer without the samples from before
+        self.assertLess(np.median(waits), 0.15)
+        self.assertLess(sum(used), 0.1 * (passed + 5))
+        until(lambda: len(view.viewers) == 1 and len(view.spectra) == 1)
+        until(lambda: self.server.free._value == radio_view.MOST_CONNECTIONS - 1)
+        self.assertLess(view.owed, 0.1 * radio_view.AHEAD * 1.5)
+        self.assertEqual(plain.next("spectrum")["channel"], 1)
+
+    def test_ranges_that_nobody_waits_for(self):
+        """Each is another one, and is left before there is a picture. Also that is paid back, and does not take more of the processor than the pictures"""
+        self.radio(size=1 << 24)
+        view = self.serve("--share", "0.05")
+        plain = self.page("channel=1&bins=256&rate=5")
+        plain.next("spectrum")
+        used, real = [], Zoom.take
+
+        def take(*arguments) -> float:
+            used.append(real(*arguments))
+            return used[-1]
+        with mock.patch.object(Zoom, "take", take):
+            begin = time.monotonic()
+            for n in range(200):
+                page = Page(self.port, self.query(0, -0.4, 0.1 + 0.001 * n, "bins=4096&rate=1") if n % 2 else
+                            self.query(0, 0.02, 0.0201 + 0.00001 * n, "bins=4096&rate=1"))
+                time.sleep(0.02)
+                page.close()
+            passed = time.monotonic() - begin
+        self.assertGreater(len(used), 20)
+        self.assertLess(sum(used), 0.05 * (passed + 2))
+        until(lambda: len(view.viewers) == 1 and len(view.spectra) == 1)
+        # And then the next one gets its turn
+        page = self.page(self.query(0, 0.05, 0.08))
+        self.check(page.next("spectrum"), 0)
+
+    def test_all_places_taken(self):
+        """Who has a place and wants another range leaves it a moment before he comes again, or a moment after"""
+        self.radio()
+        view = self.serve()
+        pages = [self.page() for _ in range(MOST_VIEWERS)]
+        begin = time.monotonic()
+        self.assertEqual(self.ask("GET", "/events")[0], 503)
+        self.assertGreater(time.monotonic() - begin, 0.29)
+        timer = threading.Timer(0.1, pages[0].close)
+        timer.start()
+        self.page(self.query(0, 0.05, 0.08)).next("spectrum")
+        timer.join()
+        self.assertEqual(len(view.viewers), MOST_VIEWERS)
+
+    def test_another_program_with_the_radio(self):
+        """Tuned elsewhere, the range is still there, or not. In the wide stream it is"""
+        self.serve()
+        page = self.page(self.query(0, 0.05, 0.08))
+        middle = USUAL_BANDS[0] + 0.065 * RATES[0]
+        for mode, center, zoom in (("bands", 0.0, True), ("bands", 500e3, True), ("bands", 900e3, False), ("bands", -600e3, True), ("wide", 7.1e6 - 3e6, False),
+                                   ("wide", -6e6, True), ("bands", 0.0, True)):
+            with self.subTest(mode=mode, center=center):
+                radio = self.radio(mode, center=center)
+                own, rate = (USUAL_CENTER, 6.144e6) if mode == "wide" else (USUAL_BANDS[0], RATES[0])
+                event = page.next("spectrum", true=lambda event, zoom=zoom, whole=own + center: (
+                    event["rate"] < 100e3 if zoom else (event["rate"], event["center"]) == (rate, whole)))
+                self.assertEqual((event["zoom"], event["channel"]), (zoom, 0))
+                self.assertAlmostEqual(event["center"], middle if zoom else own + center, delta=event["rate"] / 100)
+                if not zoom:
+                    self.assertEqual(event["rate"], rate)
+                radio.stop()
+
+    def test_small_rings(self):
+        """What the ring holds limits the zoom"""
+        self.radio(size=5 << 19)
+        self.serve()
+        event = self.page(self.query(0, 0.0624, 0.0626)).next("spectrum")
+        self.check(event, 0)
+        self.assertGreater(event["rate"], 0.003 * RATES[0])
+        self.assertLessEqual(event["narrowest"], event["rate"])
+
+
 class Gps(Served):
     PLACE = "GPRMC,{0},A,4807.03800,N,01131.00200,E,9.719,,291226,,,A", "GPGGA,{0},4807.03800,N,01131.00200,E,1,07,0.91,519.4,M,46.9,M,,"
     SKY = "GPGSV,1,1,03,05,41,090,44,07,03,200,,36,30,150,39,1", "GAGSV,1,1,01,11,80,010,48,7", "GNGSA,A,3,05,,,,,,,,,,,,1.2,0.9,0.8,1"
@@ -816,6 +1460,28 @@ class Settings(Served):
         event = page.next("radio", true=lambda event: event["running"] and event["mode"] == "wide")
         self.assertEqual((event["bands"], len(event["channels"])), ([2430000000, 2440000000, 2450000000], 1))
         self.assertEqual(page.next("spectrum", true=lambda event: event["rate"] == 61.44e6)["center"], 2440e6)
+
+    def test_tuned_while_zoomed(self):
+        """The range stays where it is as long as the subchannel has it. Else the page gets all of the subchannel"""
+        self.serve("--share", "0.4")
+        low, high = 1577000000, 1577200000
+        page = self.page(f"channel=0&bins=1024&rate=10&low={low}&high={high}")
+        for center, zoom in ((None, True), (USUAL_CENTER + 5e6, True), (USUAL_CENTER + 60e6, False), (USUAL_CENTER, True)):
+            with self.subTest(center=center):
+                if center:
+                    self.assertEqual(self.post({"center": center})[0], 200)
+                begin = time.time()
+                event = page.next("spectrum", true=lambda event, begin=begin: event["time"] > begin)
+                self.assertEqual(event["zoom"], zoom)
+                if zoom:
+                    self.assertAlmostEqual(event["center"], (low + high) / 2, delta=300)
+                    self.assertLess(event["rate"], 1.1 * (high - low))
+                else:
+                    self.assertEqual((event["center"], event["rate"]), (USUAL_BANDS[0] + 60e6, 15.36e6))
+        self.assertEqual(self.post({"mode": "wide"})[0], 200)
+        event = page.next("spectrum", true=lambda event, begin=time.time(): event["time"] > begin)
+        self.assertEqual((event["zoom"], event["channel"]), (True, 0))
+        self.assertAlmostEqual(event["center"], (low + high) / 2, delta=300)
 
     def test_refused(self):
         self.serve()
@@ -1003,6 +1669,14 @@ class Program(Folder):
             self.assertEqual((view.returncode, output), (1, ""))
             self.assertRegex(problems, "^radio_view: cannot compile the code that reads the samples: .*\n$")
 
+    def test_benchmark(self):
+        """It needs nothing else, and says something about each channel"""
+        program = self.start("dsp_coproc_python.radio_view_1_0", "--benchmark")
+        output, problems = program.communicate(timeout=LONG)
+        self.assertEqual((program.returncode, problems), (0, ""))
+        for rate in (WIDE_RATE, *BAND_RATES):
+            self.assertGreaterEqual(len(re.findall(rf"^ +{rate / 1e6:.2f} ", output, re.MULTILINE)), 5)
+
     def test_wrong_options(self):
         for listen in ("8080", "localhost:8080", "127.0.0.1", "127.0.0.1:x", "127.0.0.1:70000", "::1", ":8080"):
             with self.subTest(listen=listen), mock.patch("sys.stderr"), self.assertRaises(SystemExit) as caught:
@@ -1013,7 +1687,8 @@ class Program(Folder):
     def test_demonstration(self):
         """It starts with one command, has something of everything, and leaves nothing behind"""
         demo = self.start("dsp_coproc_python.radio_view_demo_1_0", "--listen", "127.0.0.1:0", "--bytes", 1 << 25)
-        page = Page(self.port(demo), "channel=0&bins=1024&rate=5")
+        port = self.port(demo)
+        page = Page(port, "channel=0&bins=1024&rate=5")
         self.addCleanup(page.close)
         view, = Path(f"/proc/{demo.pid}/task/{demo.pid}/children").read_text().split()
         options = Path(f"/proc/{view}/cmdline").read_text().split("\0")
@@ -1023,6 +1698,21 @@ class Program(Folder):
         spectrum = page.next("spectrum")
         self.assertGreater(levels(spectrum).max(), levels(spectrum)[512 - 400:512 + 400].min() + 8)
         self.assertLess(levels(spectrum)[[0, -1]].max(), levels(spectrum)[512] - 8)      # the shape of the filter
+        # What the zoom is for: one carrier in the spectrum of the subchannel, and two in a part of it
+        middle, distance = USUAL_BANDS[0] + PAIR[0] * 15.36e6, PAIR[1]
+
+        def carriers(event: dict) -> list:
+            found = levels(event)
+            strong = (found[1:-1] > np.median(found) + 15) & (found[1:-1] >= found[:-2]) & (found[1:-1] > found[2:])
+            places = event["center"] + ((np.flatnonzero(strong) + 1) / 1024 - 0.5) * event["rate"] - middle
+            return places[np.abs(places) < max(2 * distance, event["rate"] / 1024)].tolist()
+        self.assertEqual(len(carriers(spectrum)), 1)
+        zoomed = Page(port, f"channel=0&bins=1024&rate=5&low={middle - 20e3:.0f}&high={middle + 20e3:.0f}")
+        self.addCleanup(zoomed.close)
+        for _ in range(2):
+            low, high = carriers(zoomed.next("spectrum"))
+            self.assertAlmostEqual(low, -distance / 2, delta=30)
+            self.assertAlmostEqual(high, distance / 2, delta=30)
         event = page.next("gps", true=lambda event: event["position"] and event["satellites"] and event["oscillator"])
         self.assertAlmostEqual(event["position"]["latitude"], 48.1173, delta=1e-3)
         self.assertEqual({satellite["system"] for satellite in event["satellites"]}, {"GPS", "GLONASS", "Galileo", "BeiDou", "QZSS", "SBAS"})

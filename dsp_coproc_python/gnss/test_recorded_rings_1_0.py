@@ -140,7 +140,7 @@ class WholeWay(Folder):
                  for n, sky in enumerate(skies)]
         for ring in rings:
             self.addCleanup(ring.close)
-        recorder = subprocess.Popen([f"{build.name}/record_samples", "--memory", f"{shared.name}/memory", str(self.folder),
+        recorder = subprocess.Popen([f"{build.name}/record_samples", "--memory", f"{shared.name}/memory", "--buffer", "8", str(self.folder),
                                      *(f"{shared.name}/ring-{n}" for n in range(3))], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(recorder.communicate)
         self.addCleanup(recorder.kill)

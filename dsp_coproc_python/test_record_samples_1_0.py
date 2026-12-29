@@ -1,6 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 """The program that records rings of samples: every sample at its place, and all that is missing in the list"""
+import contextlib
 import datetime
 import json
 import os
@@ -82,15 +83,21 @@ class Radio:
             thread.join()
 
 
+def build(folder: str) -> tuple:
+    """(record_samples, the disk with problems for LD_PRELOAD)"""
+    program, disk = str(Path(folder) / "record_samples"), str(Path(folder) / "disk.so")
+    subprocess.run(["make", "-s", "-C", str(SOFTWARE / "sample_ring"), f"BUILD={folder}"], check=True)
+    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", "-o", disk,
+                    str(SOFTWARE / "sample_ring" / "stand_in" / "disk_1_0.c")], check=True)
+    return program, disk
+
+
 class Case(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        subprocess.run(["make", "-s", "-C", str(SOFTWARE / "sample_ring"), f"BUILD={folder.name}"], check=True)
-        cls.program, cls.disk = str(Path(folder.name) / "record_samples"), str(Path(folder.name) / "disk.so")
-        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", "-o", cls.disk,
-                        str(SOFTWARE / "sample_ring" / "stand_in" / "disk_1_0.c")], check=True)
+        cls.program, cls.disk = build(folder.name)
 
     def setUp(self):
         memory, disk = tempfile.TemporaryDirectory(dir="/dev/shm"), tempfile.TemporaryDirectory()
@@ -103,7 +110,10 @@ class Case(unittest.TestCase):
         self.addCleanup(radio.close)
         return radio
 
-    def start(self, *options, rings: int = 3, memory: str = "memory", **environment) -> subprocess.Popen:
+    def start(self, *options, rings: int = 3, memory: str = "memory", buffer: Optional[float] = 8, **environment) -> subprocess.Popen:
+        """buffer: MB, 1.3 s of the three files if not given. None: without the option"""
+        if buffer is not None:
+            options += "--buffer", buffer
         command = [self.program, "--memory", f"{self.shared}/{memory}", *map(str, options), str(self.folder),
                    *(f"{self.shared}/ring-{n}" for n in range(rings))]
         if environment:
@@ -186,8 +196,9 @@ class Files(Case):
             self.assertGreaterEqual(round(entry["begin"] * entry["rate"]), count)
         self.assertLess(abs((datetime.datetime.fromisoformat(found["utc"].replace("Z", "+00:00")) - now).total_seconds()), 5)
         self.assertRegex(found["utc_remark"], "^The clock of the computer. (No time server had set it|A time server had set it)")
-        self.assertRegex(output, r"^6.1 MB a second into .*recording, which has room for \d+\.\d minutes\n")
-        self.assertRegex(output, r"\n0 s: up to 0.\d\d s behind, and the rings hold 0.7 s; lost by the radio 0.0000 s in 0 gaps, by the recorder 0.0000 s\n")
+        self.assertRegex(output, r"^6.1 MB a second into .*recording, which has room for \d+\.\d minutes. The buffer has [78]\.\d MB, for 1.\d\d s\n")
+        self.assertRegex(output, r"\n0 s: up to 0.\d\d s behind, and the rings and the buffer hold 1.9 s; "
+                                 r"lost by the radio 0.0000 s in 0 gaps, by the recorder 0.0000 s\n")
         self.assertRegex(output, r"\n0.500 s in .*recording; lost by the radio 0.0000 s in 0 gaps, by the recorder 0.0000 s\n$")
         self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["recording.json", "samples-0.sc8", "samples-1.sc8", "samples-2.sc8"])
 
@@ -344,11 +355,36 @@ class Losses(Case):
         self.assertGreater(len(self.check_messages(problems)), 1)
         self.assertRegex(problems, r"\d s OF SAMPLES ARE MISSING, because .*recording did not take them as fast as they came\n$")
 
+    def test_last_samples_are_missing(self):
+        """All from somewhere on up to the end were written over before the program could copy them. The files are as long as they should be all the same"""
+        radio = self.radio()
+        with radio.running():
+            program = self.start("--seconds", 3)
+            self.begun(program, 0.1)
+        program.send_signal(signal.SIGSTOP)
+        for _ in range(20):
+            radio.write(100)  # 5 s in all
+        program.send_signal(signal.SIGCONT)
+        self.ended(program, 3)
+        found = self.check(radio)
+        self.assertEqual((found["state"], found["seconds"]), ("complete", 3))
+        for entry in found["files"]:
+            (first, count), = entry["lost_by_recorder"]
+            self.assertEqual(first + count, entry["samples"])
+
     def test_slow_disk(self):
+        """Too slow for the samples all the time, and without a buffer. So it has to leave some out again and again"""
+        radio = self.radio(size=1 << 22)
+        with radio.running():
+            self.ended(self.start("--seconds", 3, buffer=0, DISK_SLOW="0.037"), 3)
+        for entry in self.check(radio)["files"]:
+            self.assertGreater(len(entry["lost_by_recorder"]), 3)
+
+    def test_slow_between_the_rings(self):
         """A little too slow for the samples all the time. So some are written over while the program copies them, in one ring and not in another"""
         radio = self.radio(size=1 << 22)
         with radio.running():
-            self.ended(self.start("--seconds", 3, DISK_SLOW="0.037"), 3)
+            self.ended(self.start("--seconds", 3, DISK_LOOK="0.037"), 3)
         lost = [[(first // unit, count // unit) for first, count in entry["lost_by_recorder"]] for entry, unit in zip(self.check(radio)["files"], UNIT)]
         self.assertGreater(len(lost[0]), 3)
         self.assertTrue(lost[0] != lost[1] or lost[0] != lost[2], lost)
@@ -436,7 +472,7 @@ class Losses(Case):
         """The files take nothing for a while. What is lost in that time is on the screen before they go on"""
         radio = self.radio(size=1 << 22)  # 0.34 s
         with radio.running():
-            program = self.start("--report", 0.1, DISK_STALL="1000000 2.5")
+            program = self.start("--report", 0.1, buffer=0, DISK_STALL="1000000 2.5")
             self.begun(program)
             begin = time.monotonic()
             first = program.stderr.readline()
@@ -454,7 +490,7 @@ class Losses(Case):
         """It is longer than the ring, so nothing of it is in the ring any more. But the program does not say that this was its fault"""
         radio = self.radio()
         with radio.running():
-            program = self.start(DISK_STALL="600000 1.2")
+            program = self.start(buffer=0, DISK_STALL="600000 1.2")
             self.begun(program)
             time.sleep(0.4)
         radio.lost(1000)
@@ -474,14 +510,191 @@ class Losses(Case):
         self.assertGreater(float(line.split()[4]), 0.4)
 
     def test_file_server_stalls(self):
-        """The rings are the buffer, and it has all of it"""
-        radio = self.radio(size=1 << 24)
+        """Without a buffer of its own the rings are one, and it has all of it"""
+        radio = self.radio(size=1 << 25)  # 2.7 s
         with radio.running():
-            output, _ = self.ended(self.start("--seconds", 1.5, "--report", 0.1, DISK_STALL="2000000 0.7"))
+            output, _ = self.ended(self.start("--seconds", 3, "--report", 0.1, buffer=0, DISK_STALL="2000000 0.7"))
         self.assertEqual([entry["lost_by_recorder"] for entry in self.check(radio)["files"]], [[]] * 3)
         behind = [float(line.split()[4]) for line in output.splitlines() if " behind" in line]
         self.assertGreater(max(behind), 0.5)
-        self.assertLess(behind[-1], 0.1)
+        self.assertLess(behind[-1], 0.4)
+
+
+class Buffer(Case):
+    """Between the rings, which hold 0.7 s here if not said otherwise, and the files"""
+
+    def lost(self, found: dict) -> float:
+        """Seconds, of the ring that has lost most"""
+        return max(sum(count for _, count in entry["lost_by_recorder"]) / entry["rate"] for entry in found["files"])
+
+    def behind(self, program: subprocess.Popen, seconds: float) -> None:
+        """Waits until the program says that the files are so far behind. It needs a short --report"""
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            line = program.stdout.readline()
+            self.assertTrue(line, "it has ended")
+            if " behind" in line and float(line.split()[4]) >= seconds:
+                return
+        self.fail("it is never behind")
+
+    def test_stall(self):
+        """The files take nothing for longer than the rings hold, and not as long as both together. With the buffer all samples are there, and without it not"""
+        for buffer, code in ((24, 0), (0, 3)):  # 3.9 s
+            with self.subTest(buffer=buffer):
+                self.folder = self.folder.with_name(f"buffer-{buffer}")
+                radio = self.radio()
+                with radio.running():
+                    output, _ = self.ended(self.start("--seconds", 3, "--report", 0.1, buffer=buffer, DISK_STALL="2000000 2"), code)
+                found = self.check(radio)
+                self.assertEqual((found["state"], found["seconds"]), ("complete", 3))
+                self.assertEqual(self.lost(found) > 0, code == 3)
+                self.assertGreater(max(float(line.split()[4]) for line in output.splitlines() if " behind" in line), 1)
+
+    def test_stall_at_the_start(self):
+        """The first recording.json takes longer than the rings hold. The samples of that time are in the buffer"""
+        with (radio := self.radio()).running():
+            self.ended(self.start("--seconds", 2.5, buffer=24, DISK_STALL="1 1.5"))
+        self.assertEqual(self.lost(self.check(radio)), 0)
+
+    def test_longer_than_both(self):
+        """What is lost is in the list and on the screen before the files go on, and all that was in the buffer gets into them"""
+        radio = self.radio()
+        with radio.running():
+            program = self.start(buffer=6, DISK_STALL="1000000 4")  # 1 s
+            self.begun(program)
+            begin = time.monotonic()
+            first = program.stderr.readline()
+            self.assertLess(time.monotonic() - begin, 3.5)
+            time.sleep(4)
+            program.send_signal(signal.SIGINT)
+            _, problems = self.ended(program, 3)
+        self.assertIn("LOST", first)
+        found = self.check(radio)
+        self.assertGreater(len(self.check_messages(first + problems)), 1)
+        self.assertGreater(self.lost(found), 1.5)
+        for entry in found["files"]:
+            self.assertEqual(len(entry["lost_by_recorder"]), 1)
+            start, _ = entry["lost_by_recorder"][0]
+            self.assertGreater(start / entry["rate"], 1)  # what the buffer had, and before that what was in the files
+
+    def test_too_slow_all_the_time(self):
+        """Half as fast as the samples come. So one piece after the other goes through the buffer, and between them samples are missing"""
+        radio = self.radio(size=1 << 21)  # 0.17 s
+        with radio.running():
+            _, problems = self.ended(self.start("--seconds", 4, buffer=2, DISK_RATE="3000000"), 3)
+        found = self.check(radio)
+        self.assertEqual((found["state"], found["seconds"]), ("complete", 4))
+        self.check_messages(problems)
+        for entry in found["files"]:
+            self.assertGreater(len(entry["lost_by_recorder"]), 3)
+        self.assertGreater(self.lost(found), 0.5)
+
+    def test_large_writes(self):
+        """Each write takes the same time here, however large it is. One for each step would take too long, as in test_slow_disk"""
+        radio = self.radio()
+        with radio.running():
+            self.ended(self.start("--seconds", 3, buffer=24, DISK_SLOW="0.037"))
+        self.assertEqual(self.lost(self.check(radio)), 0)
+
+    def test_ends_while_it_is_full(self):
+        """And some samples are in the rings only. All of them get into the files: after a signal, and if the program with the radio has ended"""
+        for how, reason in (("signal", "stopped by a signal"), ("end", "the program that writes the samples has ended")):
+            with self.subTest(how=how):
+                self.folder = self.folder.with_name(how)
+                radio = self.radio(size=1 << 24)  # 1.4 s
+                with radio.running():
+                    program = self.start("--report", 0.1, buffer=6, DISK_STALL="1000000 5")
+                    self.behind(program, 1.3)
+                    with radio.lock:  # between two batches: all rings have the same time
+                        before = radio.rings[0].written
+                    if how == "signal":
+                        program.send_signal(signal.SIGTERM)
+                if how == "end":
+                    radio.end()
+                self.ended(program)
+                found = self.check(radio)
+                self.assertEqual((found["state"], found["reason"], self.lost(found)), ("complete", reason, 0))
+                entry = found["files"][0]
+                end = round(entry["begin"] * entry["rate"]) + entry["samples"]
+                if how == "signal":
+                    self.assertGreaterEqual(end, before)
+                else:
+                    self.assertEqual(end, radio.rings[0].written)
+
+    def test_second_signal(self):
+        """The files take nothing any more. The first signal waits for them, and the second one does not. recording.json was right before, and still is"""
+        radio = self.radio()
+        with radio.running():
+            program = self.start("--report", 0.1, DISK_STALL="20000000 1000")
+            self.begun(program)
+            self.behind(program, 1)
+            program.send_signal(signal.SIGTERM)
+            time.sleep(0.5)
+            self.assertIsNone(program.poll())
+            program.send_signal(signal.SIGTERM)
+            program.communicate(timeout=30)
+        self.assertEqual(program.returncode, -signal.SIGTERM)
+        found = self.check(radio, exact=False)
+        self.assertEqual(found["state"], "running")
+        self.assertGreater(found["seconds"], 1)
+
+    def test_error_while_it_is_full(self):
+        """What is in the buffer then is not in the files, and recording.json does not say that it is"""
+        radio = self.radio()
+        with radio.running():
+            _, problems = self.ended(self.start(buffer=6, DISK_STALL="12000000 1.5", DISK_ROOM="15000000"), 1)
+        found = self.check(radio)
+        self.assertEqual(found["state"], "stopped")
+        self.assertRegex(found["reason"], r"^cannot write samples-\d.sc8: No space left on device$")
+        self.assertIn(found["reason"], problems)
+
+    def test_as_small_as_possible(self):
+        for buffer in ("0", "0.0"):
+            with self.subTest(buffer=buffer):
+                self.folder = self.folder.with_name(buffer)
+                radio = self.radio()
+                with radio.running():
+                    output, _ = self.ended(self.start("--seconds", 0.5, buffer=buffer))
+                self.assertRegex(output, r"\. The buffer has 0\.\d MB, for 0\.0\d s\n")
+                self.assertEqual(self.lost(self.check(radio)), 0)
+
+    def test_how_much(self):
+        """If nobody says it: 256 MB, but no more than a third of the memory that is available"""
+        with self.radio().running():
+            for kilobytes, megabytes in ((60000, 20.48), (30000, 10.24)):
+                self.folder = self.folder.with_name(str(kilobytes))
+                output, _ = self.ended(self.start("--seconds", 0.1, buffer=None, DISK_MEMORY=str(kilobytes)))
+                found, = re.findall(r"The buffer has (\d+\.\d) MB, for (\d+\.\d\d) s\n", output)
+                self.assertTrue(megabytes - 0.6 < float(found[0]) < megabytes + 0.1, output)  # whole steps
+                self.assertAlmostEqual(float(found[1]), float(found[0]) / 6.144, delta=0.02)
+        self.assertIn("256 if not given", self.ended(subprocess.Popen([self.program, "--help"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))[0])
+
+    def test_no_memory(self):
+        """It says so at the start, and leaves nothing behind"""
+        with self.radio().running():
+            for buffer, available, message in ((1e9, 14000000, "too much: of the 14336 MB of memory that are available it can have 10752. Give less"),
+                                               (24, 30000, "a buffer of 24 MB is too much: of the 31 MB of memory that are available it can have 23."),
+                                               (1e9, 10 ** 15, "cannot get 1000000000 MB of memory for the buffer: Cannot allocate memory")):
+                with self.subTest(buffer=buffer, available=available):
+                    output, problems = self.ended(self.start(buffer=buffer, DISK_MEMORY=str(available)), 1)
+                    self.assertIn(message, problems)
+                    self.assertEqual(output, "")
+                    self.assertFalse(self.folder.exists())
+
+    def test_no_memory_before_the_radio_runs(self):
+        """It does not wait for the rings first: nobody may be there any more when they come"""
+        output, problems = self.ended(self.start(buffer=24, DISK_MEMORY="30000"), 1)
+        self.assertIn("a buffer of 24 MB is too much", problems)
+        self.assertEqual(output, "")
+        self.assertFalse(self.folder.exists())
+
+    def test_swap(self):
+        """The program says if Linux can swap the buffer out: then it may be slow when it is needed"""
+        with self.radio().running():
+            for swap in (1000, 0):
+                self.folder = self.folder.with_name(str(swap))
+                output, _ = self.ended(self.start("--seconds", 0.1, DISK_MEMORY="60000", DISK_SWAP=str(swap)))
+                self.assertEqual("\nLinux can swap the buffer out" in output, swap > 0, output)
 
 
 class Ends(Case):
@@ -499,6 +712,29 @@ class Ends(Case):
                 found = self.check(radio)
                 self.assertEqual((found["state"], found["reason"]), (state, "stopped by a signal"))
                 self.assertGreater(found["seconds"], 0.1)
+
+    def test_parent(self):
+        """With --parent it ends when the program that has started it is killed, also while it waits. Without it, it goes on"""
+        radio = self.radio()
+        names = [f"{self.shared}/ring-{n}" for n in range(3)]
+        for waits in (False, True):
+            with self.subTest(waits=waits), contextlib.nullcontext() if waits else radio.running():
+                script = f'"$@" --parent $$ {self.folder} {" ".join(names)} & wait'
+                shell = subprocess.Popen(["sh", "-c", script, "sh", self.program, "--memory", f"{self.shared}/memory", "--buffer", "8"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.addCleanup(shell.communicate)
+                self.addCleanup(shell.kill)
+                if waits:
+                    self.assertIn("waiting for samples", shell.stdout.readline())
+                else:
+                    self.begun(shell, 0.1)
+                shell.kill()
+                said = shell.stdout.read()      # until the recorder has ended too
+                self.assertIn("stopped before there were samples" if waits else " s in ", said)
+            if not waits:
+                self.assertEqual(self.check(radio)["reason"], "stopped by a signal")
+                self.folder = self.folder.with_name("another")
+        self.assertFalse(self.folder.exists())
 
     def test_writer_ends(self):
         """The last samples of it are there too, as far as all rings have them"""
@@ -579,6 +815,26 @@ class Ends(Case):
         for entry, ring in zip(found["files"], radio.rings):
             self.assertEqual(round(entry["begin"] * ring.rate) + entry["samples"], ring.written)
 
+    def test_room_for_others(self):
+        """--keep: it ends as with SIGINT when another program has filled the disk so far, and does not begin with less"""
+        free, radio = self.folder.with_name("free"), self.radio()
+        for options, code, state in (((), 0, "complete"), (("--seconds", 100), 1, "stopped")):
+            with self.subTest(options=options), radio.running():
+                self.folder = self.folder.with_name(state)
+                free.write_text("2e9")
+                program = self.start("--keep", 1e9, *options, DISK_FREE=str(free))
+                self.begun(program, 2.5)        # It has looked at least once
+                free.write_text("1e9")
+                output, problems = self.ended(program, code)
+                found, reason = self.description(), "there is no more room: the last 1 GB always stays free"
+                self.assertEqual((found["state"], found["reason"]), (state, reason))
+                self.assertIn(reason, problems if code else output)
+        self.check(radio)
+        self.folder = self.folder.with_name("another")
+        with radio.running():
+            self.assertIn("has only room for 0.0 GB", self.ended(self.start("--keep", 1e9, DISK_FREE=str(free)), 1)[1])
+        self.assertFalse(self.folder.exists())
+
     def test_full_disk(self):
         """What recording.json says is there, although there was no room for it either. Or the error comes later, as from a file server, and the
         samples of the last seconds are not there, although the disk has taken them"""
@@ -587,7 +843,7 @@ class Ends(Case):
                 self.folder = self.folder.with_name(disk)
                 radio = self.radio()
                 with radio.running():
-                    _, problems = self.ended(self.start("--seconds", 100, **{disk: "15000000"}), 1)
+                    _, problems = self.ended(self.start("--seconds", 100, **{disk: "30000000"}), 1)  # 5 s, so that a slow disk of this computer does no harm
                 found = self.check(radio)
                 self.assertEqual(found["state"], "stopped")
                 self.assertRegex(found["reason"], rf"^cannot write samples-\d.sc8: {error}$")
@@ -668,6 +924,8 @@ class Begins(Case):
             _, problems = self.ended(self.start("--seconds", 1e9), 1)
             self.assertRegex(problems, r"^record_samples: 1000000000 s need 6144000.0 GB, and .*recording has only room for \d+\.\d GB\n$")
             self.assertFalse(self.folder.exists())
+            self.assertRegex(self.ended(self.start(DISK_ROOM="10"), 1)[1], "^record_samples: cannot write .*/recording.json: No space left on device\n$")
+            self.assertFalse(self.folder.exists())
             self.folder = self.folder / "no" / "folder"
             self.assertIn("No such file or directory", self.ended(self.start(), 1)[1])
 
@@ -722,10 +980,12 @@ class Begins(Case):
         self.assertFalse((self.shared / "memory").exists())  # that is for the program with the radio
 
     def test_options(self):
-        for options, message in ((("--seconds", "x"), "x is no number"), (("--seconds", "0"), "0 is no number"), (("--format", "sc12"), "record_samples --memory"),
-                                 (("--more",), "record_samples --memory")):
+        for options, message in ((("--seconds", "x"), "x is no number"), (("--seconds", "0"), "0 is no number above 0"),
+                                 (("--format", "sc12"), "record_samples --memory"),
+                                 (("--more",), "record_samples --memory"), (("--buffer", "-1"), "-1 is no number from 0 on"),
+                                 (("--buffer", "x"), "x is no number")):
             with self.subTest(options=options):
-                self.assertIn(message, self.ended(self.start(*options), 2)[1])
+                self.assertIn(message, self.ended(self.start(*options, buffer=None), 2)[1])
         self.assertIn("record_samples --memory", self.ended(self.start(rings=0), 2)[1])
         self.assertFalse(self.folder.exists())
 

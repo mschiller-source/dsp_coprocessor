@@ -19,6 +19,7 @@ import json
 import math
 import mmap
 import os
+import re
 import select
 import signal
 import socket
@@ -32,17 +33,20 @@ import traceback
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 
 from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
+from dsp_coproc_python.recordings_1_0 import Recordings, RecordingsHandler, Refused
 from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing
+from dsp_coproc_python.zoom_1_0 import Filter, Layout, benchmark, narrowest_span, plan, prepare
 
 PAGE = Path(__file__).resolve().parent / "radio_view"
 FILES = {"/": ("radio_view_1_0.html", "text/html"), "/radio_view_1_0.css": ("radio_view_1_0.css", "text/css"),
-         "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript")}
+         "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript"),
+         "/recordings_1_0.css": ("recordings_1_0.css", "text/css"), "/recordings_1_0.js": ("recordings_1_0.js", "text/javascript")}
 # Nothing on the page may come from another computer, and no other page may show this one inside itself
 HEADERS = {"Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff",
            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Frame-Options": "DENY"}
@@ -56,11 +60,22 @@ WINDOW = (0.35875, -0.48829, 0.14128, -0.01168)  # Blackman-Harris: what is besi
 SHARE = 0.12                               # of one core, for all of this program. The transforms get what the rest does not need
 BATCH = 32768                              # samples that are transformed in one go. More would not fit into the cache of a small processor
 TICK = 0.1                                 # seconds: the samples of so much time are looked at together
+# Of a zoom, seconds: the longest time of samples in one transform, how old the samples may be that are filtered, the time of one call of the filter while
+# others wait, and what is planned from one update to the next at most. That can get 1.5 times longer, if others come, before the shown part is made wider, and
+# 1 / PAID times longer for a while. And STEADY: the speed of the filters is a mean over so many, because it changes with what else the computer does
+LONGEST_TRANSFORM, LATE, CALL, SLOWEST, STEADY = 0.5, 0.25, 4e-3, 2.5, 10.0
+# Who has just chosen a range should see it at once. So its first picture is out of samples that are in the ring already, of so many seconds at least. The
+# processor does that in advance, and also chooses the filters: for all together what they get in so many seconds, and for one of them so many seconds before
+# the others have a turn. Until that is paid back, all get only this part of their share
+FIRST, AHEAD, TURN, PAID = 0.2, 4.0, 0.02, 0.75
+STAY = 1.0                                 # seconds that all is kept after the last page has gone. Often it only comes again with another range
+FLOOR = -150.0                             # dB: the lowest value of a zoom, where noise is spread over more bins. Without a zoom it is LOW
 STANDSTILL = 2.0                           # seconds without a sample, after which the program with the radio does not run
 SILENT = 10.0                              # seconds without a sentence, after which the last position is none any more
 OLD = 30.0                                 # seconds, also for the satellites and the oscillator, which come less often
 
 MOST_VIEWERS, MOST_CONNECTIONS = 8, 64
+PLACE_TIME = 0.3                           # seconds that a new viewer waits for a place. Who wants another range comes again just when he has left his own
 PATIENCE = 10.0                            # seconds that a browser has to send its request, or to take an event
 WAITING = 1 << 16                          # bytes of events that wait for a viewer, in Linux. The rest is only ever the newest event of each kind
 LONGEST = 10000                            # bytes in a request with settings
@@ -85,7 +100,8 @@ class Ring:
             with open(memory, "rb") as file:
                 self.bytes = np.frombuffer(mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ), np.uint8)
             self.ring = SampleRing.open(path, RingMemory(self.bytes.ctypes.data, len(self.bytes), 0, None, None))
-        count = 2 * (self.ring.capacity + self.ring.repeat)
+        # Without those that are there twice
+        count = 2 * self.ring.capacity
         self.samples = np.frombuffer((ctypes.c_int16 * count).from_address(self.ring.library.sample_ring_samples(self.ring.ring, 0)), np.int16)
         self.rate, self.center, self.bits, self.capacity = self.ring.rate, self.ring.center, self.ring.bits, self.ring.capacity
         self.written = self.ring.written
@@ -134,9 +150,20 @@ class Ring:
         """Pieces of the size of the buffer's rows. False if they were not there any more. buffer: of any type of numbers, I and Q in turns"""
         size = buffer.shape[1]
         for row, place in zip(buffer, (2 * (places % self.capacity)).tolist()):
-            row[:] = self.samples[place:place + size]
+            part = self.samples[place:place + size]
+            row[:len(part)], row[len(part):] = part, self.samples[:size - len(part)]     # The end of the ring can be in it
+        return self.still(int(places[0]))
+
+    def still(self, place: int) -> bool:
+        """This sample and those behind it were there until now. To ask after they were read"""
         # Another program may write into the same memory after this one has ended
-        return self.ring.intact(int(places[0])) and self.ring.state == RUNS
+        return self.ring.intact(place) and self.ring.state == RUNS
+
+    def gap_from(self, place: int) -> tuple:
+        """The first gap from here on, or that this sample is in: where it begins and ends"""
+        if place < self.unsure:
+            return place, self.unsure
+        return next(((gap.first, gap.first + gap.count) for gap in self.gaps if gap.first + gap.count > place), (math.inf, math.inf))
 
     def measure(self, random: np.random.Generator) -> None:
         """The level as usrp_source says it: of I and Q alone. A carrier of full scale has -3 dB"""
@@ -226,54 +253,84 @@ class Choice(NamedTuple):
     channel: int
     bins: int
     rate: int
+    low: Optional[int] = None              # Hz: the range for a zoom
+    high: Optional[int] = None
 
 
 class Spectrum:
     """What all viewers with the same choice see. mean and peak are of single transforms that are spread over the time from one event to the next"""
+    borrowed, hurries = 0.0, False           # by take(): seconds of the processor in advance, and whether it only stopped to let the others go on
 
     def __init__(self, choice: Choice):
         self.choice = choice
-        n = 2 * np.pi * np.arange(choice.bins) / choice.bins
+        self.random = np.random.default_rng()
+        self.ring: Optional[Ring] = None
+        self.begun, self.next = 0.0, 0
+        self.sum, self.peak, self.count, self.looked = np.zeros(choice.bins), np.zeros(choice.bins, np.float32), 0, 0     # looked: samples
+        self._transform_of(choice.bins, choice.bins, max(1, BATCH // choice.bins))
+
+    def _transform_of(self, points: int, samples: int, rows: int) -> None:
+        """samples: that one transform needs. rows: transforms in one go"""
+        n = 2 * np.pi * np.arange(points) / points
         window = sum(factor * np.cos(k * n) for k, factor in enumerate(WINDOW))
         self.window = (window / (window.sum() * FULL_SCALE)).astype(np.float32)
-        self.buffer = np.empty((max(1, BATCH // choice.bins), 2 * choice.bins), np.float32)
-        self.random = np.random.default_rng()
-        self.cost = 5e-8 * choice.bins           # seconds of the processor for one transform. It is measured all the time
-        self.ring: Optional[Ring] = None
-        self.begun = 0.0
-        self.sum, self.peak, self.count, self.next = np.zeros(choice.bins), np.zeros(choice.bins, np.float32), 0, 0
+        self.buffer, self.samples = np.empty((rows, points), np.complex64), samples
+        self.cost = 5e-8 * points                # seconds of the processor for one transform. It is measured all the time
 
     def _begin(self) -> None:
-        self.sum[:], self.peak[:], self.count = 0, 0, 0
+        self.sum[:], self.peak[:], self.count, self.looked = 0, 0, 0, 0
 
-    def take(self, ring: Ring, share: float) -> float:
-        """The samples since the last time, as many as this share of a core can do. Returns the seconds that this took of the processor"""
-        if ring is not self.ring:
-            self.ring, self.next, self.begun = ring, ring.written, time.monotonic()
-            self._begin()
-            return 0.0
+    def _join(self, ring: Ring, now: bool) -> None:
+        """now: begin with the newest samples that are there. If these are enough, it is time for the first event at once"""
+        past = min(FIRST, ring.written / ring.rate) if now else 0.0
+        self.ring, self.next, self.begun = ring, ring.written - int(past * ring.rate), time.monotonic() - 1 / self.choice.rate + FIRST - past
+        self._begin()
+
+    def take(self, ring: Ring, share: float, part: float = 1.0, spare: float = 0.0) -> float:
+        """The samples since the last time, as many as this share of a core can do. Returns the seconds that this took of the processor. part: of the share
+        that it gets now. spare: seconds of the processor that it may use in advance"""
+        begin, new = time.thread_time(), ring is not self.ring
+        if new:
+            self._join(ring, FIRST * share <= spare)
         first, self.next = max(self.next, ring.written - ring.capacity * 3 // 4), ring.written
-        size, begin, done = self.choice.bins, time.thread_time(), 0
-        places = ring.pieces(first, max(1, int(share * (ring.written - first) / ring.rate / self.cost)), size, self.random)
-        for start in range(0, len(places), len(self.buffer)):
-            part = places[start:start + len(self.buffer)]
-            buffer = self.buffer[:len(part)]
-            if not ring.copy(part, buffer):
-                break
-            result = np.fft.fft(buffer.view(np.complex64) * self.window, axis=1)
-            power = np.square(result.real) + np.square(result.imag)
-            self.sum += power.sum(axis=0)
-            np.maximum(self.peak, power.max(axis=0), out=self.peak)
-            done += len(part)
-        self.count += done
+        done = self._pieces(ring, first, max(1, int(share * part * (ring.written - first) / ring.rate / self.cost)))
         used = time.thread_time() - begin
         if done:
             self.cost += 0.2 * (used / done - self.cost)
+        self.borrowed = used if new else 0.0
         return used
 
-    def _bytes(self, power: np.ndarray) -> str:
-        values = np.rint((10 * np.log10(np.fft.fftshift(power) + 1e-20) - LOW) / STEP)
-        return base64.b64encode(np.clip(values, 0, 255).astype(np.uint8).tobytes()).decode()
+    def _pieces(self, ring: Ring, first: int, count: int) -> int:
+        """Up to so many transforms, of samples from `first` on. Returns how many"""
+        before, places = self.count, ring.pieces(first, count, self.samples, self.random)
+        for start in range(0, len(places), len(self.buffer)):
+            part = places[start:start + len(self.buffer)]
+            buffer = self.buffer[:len(part)]
+            if not self._read(ring, part, buffer):
+                break
+            self._add(buffer)
+            self.looked += len(part) * self.samples
+        return self.count - before
+
+    def _read(self, ring: Ring, places: np.ndarray, buffer: np.ndarray) -> bool:
+        return ring.copy(places, buffer.view(np.float32))
+
+    def _shown(self, result: np.ndarray) -> np.ndarray:
+        """The power of the bins, out of the results of transforms"""
+        return np.square(result.real) + np.square(result.imag)
+
+    def _add(self, points: np.ndarray) -> None:
+        power = self._shown(np.fft.fft(points * self.window, axis=1))
+        self.sum += power.sum(axis=0)
+        np.maximum(self.peak, power.max(axis=0), out=self.peak)
+        self.count += len(points)
+
+    def _describe(self) -> dict:
+        """What an event has besides the values"""
+        return {"channel": self.choice.channel, "center": self.ring.center, "rate": self.ring.rate}
+
+    def _scale(self, mean: np.ndarray) -> tuple:
+        return LOW, STEP
 
     def event(self, now: float) -> Optional[bytes]:
         """If it is time for one, and there were samples"""
@@ -281,24 +338,204 @@ class Spectrum:
         if self.ring is None or now - self.begun < period - TICK / 4:
             return None
         if self.count:
+            mean, peak = (10 * np.log10(np.fft.fftshift(power) + 1e-20) for power in (self.sum / self.count, self.peak))
+            low, step = self._scale(mean)
+            about = self._describe()
             result = event("spectrum", {
-                "channel": self.choice.channel, "center": self.ring.center, "rate": self.ring.rate, "bins": self.choice.bins, "time": round(time.time(), 3),
-                "seconds": round(self.count * self.choice.bins / self.ring.rate, 6), "low": LOW, "step": STEP,
-                "mean": self._bytes(self.sum / self.count), "peak": self._bytes(self.peak)})
+                **{name: about.pop(name) for name in ("channel", "center", "rate")}, "bins": self.choice.bins, "time": round(time.time(), 3),
+                "seconds": round(self.looked / self.ring.rate, 6), "low": low, "step": step,
+                **{name: base64.b64encode(np.clip(np.rint((level - low) / step), 0, 255).astype(np.uint8).tobytes()).decode()
+                   for name, level in (("mean", mean), ("peak", peak))}, **about})
         self.begun = max(self.begun + period, now - period / 2)
         self._begin()
         return result
 
 
+class Zoom(Spectrum):
+    """A part of a channel, with a finer resolution. If one transform needs few samples, they are in pieces as without a zoom. If it needs many, a filter runs
+    over the samples as they come, a part at each look, and what it leaves is transformed again and again. When it cannot keep up, it leaves out the samples in
+    between two transforms, never some inside of one"""
+    # Seconds of the processor for one sample in the filters. Each zoom measures its own, and this one is the last of any, for the plan of the next one
+    speed = 5e-9
+
+    def take(self, ring: Ring, share: float, part: float = 1.0, spare: float = 0.0) -> float:
+        begin, self.hurries, self.borrowed = time.thread_time(), False, 0.0
+        if ring is not self.ring:
+            self._begin()
+            if spare < 0:        # Somebody asks for one range after the other. All of them together have to wait, or their plans would take the processor
+                return 0.0
+            self.ring, self.last, self.distance = ring, None, None       # when the last event was, and the usual time from one to the next
+            self.seen, self.saved = ring.written, 0.0                    # saved: seconds of the processor that it may use. Less than 0 after it had to use more
+            self._plan(share, True)
+            # What it may use in advance, for all of the first picture or not at all. 0 as soon as there is one
+            needed = max(self.cost, FIRST * share)
+            self.ahead = 1.5 * needed if needed <= spare else 0.0
+            self._join(ring, self.ahead > 0)
+        elif spare >= 0 and self._needs_another_plan(share):
+            self._plan(share)
+        planned, begin = time.thread_time() - begin, time.thread_time()
+        self.share, ahead = share * part, self.ahead
+        self.saved += self.share * (ring.written - self.seen) / ring.rate
+        self.saved = min(self.saved, max(2 * TICK * share, 0 if self.follows else 1.5 * self.cost))     # Nothing piles up while there is nothing to do
+        self.seen = ring.written
+        if self.follows:
+            self._follow(ring, self.share, begin)
+        else:
+            count, first = int((self.saved + self.ahead) / self.cost), max(self.next, ring.written - ring.capacity * 3 // 4)
+            if count > 0 and ring.written - first >= self.samples:
+                self.next, start = ring.written, time.thread_time()
+                if done := self._pieces(ring, first, count):
+                    self.ahead = 0.0
+                    self.cost += 0.2 * ((time.thread_time() - start) / done - self.cost)
+        used = time.thread_time() - begin
+        more = min(ahead, max(0.0, used - self.saved))
+        self.saved, self.ahead = self.saved + more - used, max(0.0, self.ahead - more)
+        self.borrowed = planned + more             # A plan is always in advance, so that it is paid back also if nobody waits for the picture
+        return planned + used
+
+    def _longest(self, share: float, ring: Ring) -> float:
+        """How many samples one transform may take"""
+        # With 65536 there always is a filter. So a first guess of its speed that was far too low cannot stay, because it is measured
+        return min(LONGEST_TRANSFORM * ring.rate, ring.capacity / 4, max(1 << 16, SLOWEST * share / self.speed))
+
+    def _needs_another_plan(self, share: float) -> bool:
+        """If one transform may take many more or less samples than before, because pages have come or gone, or other programs"""
+        longest, rest = self._longest(share, self.ring), 0
+        if self.longest / 1.5 < longest < self.longest * 1.5:
+            return False
+        if not self.limited and self.samples <= longest:
+            self.longest = longest
+            return False
+        # What has begun comes to its end first, if all of a new transform would not be ready before the rest of it
+        if self.place is not None:
+            rest = max(0, self.layout.points - self.got) * self.layout.decimation
+        return rest > longest or not rest and not self.count
+
+    def _plan(self, share: float, measures: bool = False) -> None:
+        bins, ring, self.share = self.choice.bins, self.ring, share
+        end, low, high = ring.rate / 2, self.choice.low - ring.center, self.choice.high - ring.center
+        # In a picture of the channel the first and the last bin go beyond its ends by half a bin
+        beyond, low, high = max(-end - low, high - end), max(low, -end), min(high, end)
+        inside = beyond <= ring.rate / bins / 2 and low < high
+        for _ in range(2):      # The first time may only show how fast the filters are
+            self.longest = self._longest(share, ring)
+            self.layout = plan(bins, ring.rate, low, high, self.longest) if inside else Layout(bins, bins, (), 0)
+            self.limited = inside and bins * ring.rate / (high - low) > narrowest_span(self.longest)
+            self.filter = Filter(self.layout) if self.layout.stages else None
+            if measures and self.filter:
+                self._measure()
+            if self.longest <= 1.2 * self._longest(share, ring):
+                break
+        samples, points = self.layout.samples, self.layout.points
+        self.order, self.correction = self.layout.order(), self.layout.correction().astype(np.float32)
+        self.follows = self.filter is not None and (samples * self.speed > CALL or samples > ring.rate * TICK / 2)
+        self._transform_of(points, samples, 1 if self.follows else max(1, min(BATCH // points, int(CALL / (samples * self.speed)))))
+        self.cost += samples * self.speed if self.filter else 0
+        self._begin()
+        self.place = None                        # of the next sample for the filter, while there is one that follows the samples
+        # What goes through the filter in one go: half of a transform at most, because there is one after each half
+        self.part = int(min(CALL / self.speed, points // 2 * self.layout.decimation))
+        self.points = np.empty(points + self.part // self.layout.decimation + 1, np.complex64)
+
+    def _measure(self) -> None:
+        """How fast the filters are, with samples of this ring: they can be in memory without a cache"""
+        # So many samples that it takes about 1 ms, if the last guess was right
+        count = min(self.layout.samples, self.ring.written, self.ring.capacity // 2, max(1 << 14, min(1 << 18, int(CALL / 4 / self.speed))))
+        if count >= 1 << 12:
+            room, begin = np.empty(count // self.layout.decimation + 1, np.complex64), time.thread_time()
+            self.filter.take(self.ring.samples, self.ring.written - count, count, room)
+            self.speed = Zoom.speed = (time.thread_time() - begin) / count
+
+    def _read(self, ring: Ring, places: np.ndarray, buffer: np.ndarray) -> bool:
+        if self.filter is None:
+            return super()._read(ring, places, buffer)
+        self.filter.pieces(ring.samples, places, buffer)
+        return ring.still(int(places[0]))
+
+    def _shown(self, result: np.ndarray) -> np.ndarray:
+        return super()._shown(result[:, self.order]) * self.correction
+
+    def _follow(self, ring: Ring, share: float, begin: float) -> None:
+        """As many of the next samples as there is time for. begin: when this look began, in time of the processor"""
+        points, decimation = self.layout.points, self.layout.decimation
+        least = min(self.part, max(4 * decimation, 1 << 12))     # less than that is not worth a call
+        while True:
+            used = time.thread_time() - begin
+            left = self.saved + self.ahead - used
+            if self.ahead and used > TURN:
+                self.hurries = True
+                return
+            if self.place is None:
+                if left <= 0:
+                    return
+                # So that the last sample of the first transform has just come when it is its turn. Which is now, if it may work in advance
+                early = self.samples + least if self.ahead else self.samples * max(0.0, 1 - self.speed * ring.rate / share)
+                self._start(max(0, ring.written - int(min(early, ring.capacity / 2))))
+                while (gap := ring.gap_from(self.place))[1] <= ring.written:
+                    self.place = gap[1]
+            gap, end = ring.gap_from(self.place)
+            if gap - self.place < least:
+                self._start(end)
+                continue
+            behind = ring.written - self.place
+            # What is half a ring behind has to go on, also if there is no time for it. Else it would be written over, and all was for nothing
+            count = int(min(behind, gap - self.place, self.part, max(left / self.speed, behind - ring.capacity / 2)))
+            if count < least:
+                return
+            now = time.thread_time()
+            new = self.filter.take(ring.samples, self.place, count, self.points[points:])
+            now = time.thread_time() - now
+            self.speed += min(1.0, now / (STEADY * share)) * (now / count - self.speed)
+            if not ring.still(self.place):
+                self.place = None
+                return
+            self.place += count
+            self.got, self.fresh = self.got + new, self.fresh + new
+            self.points[:points] = self.points[new:new + points]
+            due = not self.count and self.fresh >= points // 16 and time.monotonic() - self.begun >= 1 / self.choice.rate - TICK / 4
+            if self.got >= points and (self.fresh >= points // 2 or due):
+                self._add(self.points[None, :points])
+                self.looked += min(self.fresh * decimation, self.samples)
+                self.fresh = 0
+                # If it cannot keep up, there is nothing to do after a picture in advance until it is time to begin the next one
+                waits, self.ahead = self.ahead and self.speed * ring.rate > share, 0.0
+                if waits or ring.written - self.place > min(LATE * ring.rate, ring.capacity / 4):
+                    self.place = None
+
+    def _start(self, place: int) -> None:
+        self.place, self.got, self.fresh = place, 0, 0      # got: points that follow each other. fresh: those that were in no transform yet
+        self.filter.begin()
+
+    def event(self, now: float) -> Optional[bytes]:
+        """As soon as there is a transform, if there was none when it was time"""
+        result = super().event(now) if self.count else None
+        if result:
+            if self.last is not None:
+                self.distance = now - self.last if self.distance is None else self.distance + 0.3 * (now - self.last - self.distance)
+            self.last = now
+        return result
+
+    def _scale(self, mean: np.ndarray) -> tuple:
+        """Without a strong carrier the steps are as fine as without a zoom"""
+        low = max(FLOOR, min(LOW, 10.0 * math.floor(mean.min() / 10)))
+        return low, max(STEP, math.ceil((10 * math.log10(self.peak.max() + 1e-20) - low) / 25.5) / 10)
+
+    def _describe(self) -> dict:
+        width, period = self.ring.rate / self.layout.span, 1 / self.choice.rate
+        # Seconds for one more update, with this share of the processor. If the filters can keep up with the samples, any number of updates is possible
+        needed, load = self.cost / self.share, self.speed * self.ring.rate / self.share
+        if self.follows:
+            needed = self.samples * self.speed / self.share if load > 1 else 0.0
+        if self.distance is not None and (needed > period or self.follows and load > 0.6):    # So that nothing jumps when it only just keeps up
+            needed = self.distance if self.distance > 1.2 * period else 0.0
+        period = max(period, needed)
+        narrowest = self.choice.bins * self.ring.rate / narrowest_span(self.longest)
+        digits = 10 ** max(0, math.floor(math.log10(narrowest)) - 2)
+        return {"channel": self.choice.channel, "center": round(self.ring.center + self.layout.shift * width, 3), "rate": round(self.choice.bins * width, 3),
+                "zoom": self.layout.span > self.choice.bins, "period": round(period, 2), "narrowest": math.ceil(narrowest / digits) * digits}
+
+
 # ------------------------------------------------------------- settings and GPS -------------------------------------------------------------
-
-class Refused(Exception):
-    """These settings are not possible, or not now"""
-
-    def __init__(self, code: int, text: str):
-        super().__init__(text)
-        self.code = code
-
 
 class State(NamedTuple):
     """What the program with the radio says about itself"""
@@ -503,8 +740,8 @@ class Gps:
 class Viewer:
     """One page. It has room for the newest event of each kind, so one that reads slowly misses some, and one that does not read costs nothing"""
 
-    def __init__(self, choice: Choice):
-        self.choice, self.new = choice, True
+    def __init__(self, choice: Choice, spectra: bool = True):
+        self.choice, self.spectra, self.new = choice, spectra, True
         self.lock, self.events = threading.Lock(), {}
         self.signal = os.eventfd(0, os.EFD_NONBLOCK | os.EFD_CLOEXEC)   # so that one poll() can wait for this and for the browser
 
@@ -530,17 +767,18 @@ class Viewer:
 class View:
     """All that the pages show. It does nothing while there are none"""
 
-    def __init__(self, arguments: argparse.Namespace):
+    def __init__(self, arguments: argparse.Namespace, recordings: Optional[Recordings] = None):
         self.view_only, self.share = arguments.view_only, arguments.share
         self.sets = [RingSet("bands", [f"{arguments.rings}-{n}" for n in range(len(BAND_RATES))], arguments.memory),
                      RingSet("wide", [arguments.wide], arguments.memory)]
         self.waits_for = f"waiting for the program with the radio: there are no samples at {arguments.rings}-0 and {arguments.wide}"
         self.gps = Gps(arguments.gps) if arguments.gps else None
         self.lock, self.viewers = threading.Lock(), []
-        self.ended = False
+        self.ended, self.recordings = False, recordings
         self.wake = {name: threading.Event() for name in ("samples", "control", "gps")}
         self.control = Control(arguments.control, self.wake["samples"].set)
         self.random = np.random.default_rng()
+        self.looked, self.owed = -math.inf, 0.0     # when it looked at the samples the last time, and what zooms have used in advance until now
         self._close()
         self.threads = [threading.Thread(target=self._samples, daemon=True)]
         if arguments.control:
@@ -549,8 +787,24 @@ class View:
             self.threads.append(threading.Thread(target=self._every_second, args=("gps", lambda: self.publish("gps", self.gps.event())), daemon=True))
         for thread in self.threads:
             thread.start()
+        if recordings:
+            recordings.begin(lambda content: self.publish("recording", event("recording", content)), lambda: self.viewers, self.sources)
+
+    def sources(self) -> tuple:
+        """For a recording: the mode, and (file, rate) of each ring that gets samples now. (None, []) if none does. Not with the rings of the thread with the
+        spectra, which rests while no page is open"""
+        for each in [RingSet(own.mode, own.paths, own.memory) for own in self.sets]:
+            try:
+                each.look()
+                if each.runs:
+                    return each.mode, [(path, ring.rate) for path, ring in zip(each.paths, each.rings)]
+            finally:
+                each.close()
+        return None, []
 
     def end(self) -> None:
+        if self.recordings:
+            self.recordings.end()
         self.ended = True
         self._wake_all()
         for thread in self.threads:
@@ -560,14 +814,16 @@ class View:
         for each in self.wake.values():
             each.set()
 
-    def join(self, choice: Choice) -> Optional[Viewer]:
-        """None if there are too many"""
+    def join(self, choice: Choice, spectra: bool = True) -> Optional[Viewer]:
+        """None if there are too many. spectra: False if this page needs none, because something else is in front of them"""
         with self.lock:
             if len(self.viewers) >= MOST_VIEWERS:
                 return None
-            viewer = Viewer(choice)
+            viewer = Viewer(choice, spectra)
             self.viewers.append(viewer)
         self._wake_all()
+        if self.recordings:
+            self.recordings.greet(lambda content: viewer.put("recording", event("recording", content)))
         return viewer
 
     def leave(self, viewer: Viewer) -> None:
@@ -604,7 +860,7 @@ class View:
             try:
                 if viewers:
                     pause = self._look(viewers)
-                else:
+                elif time.monotonic() - self.looked > STAY:
                     self._close()
                     pause = None
             except Exception:   # as in _every_second()
@@ -618,13 +874,17 @@ class View:
             each.close()
         self.spectra, self.told, self.told_at, self.measured_at = {}, None, -math.inf, -math.inf
         # Of the processor, since one second or less: when that began, what all threads had used then, and what the transforms have used since then
-        self.room, self.counted, self.transforms = self.share / 2, (time.monotonic(), time.process_time()), 0.0
+        self.room, self.counted, self.transforms = self.share / 2, (time.monotonic(), self._used()), 0.0
+
+    def _used(self) -> float:
+        """Seconds of the processor. Without those of downloads, which only get what is left over: they come on top of `share`"""
+        return time.process_time() - (self.recordings.traffic.used if self.recordings else 0.0)
 
     def _share_out(self, now: float) -> None:
         """How much of a core the transforms may take, so that all together take `share`"""
         begin, used = self.counted
         if now - begin >= 1:
-            total = time.process_time()
+            total = self._used()
             others = (total - used - self.transforms) / (now - begin)
             self.room += 0.5 * (max(self.share / 4, self.share - others) - self.room)
             self.counted, self.transforms = (now, total), 0.0
@@ -634,14 +894,20 @@ class View:
         for each in self.sets:
             each.look()
         rings, now = max(self.sets, key=lambda each: each.age), time.monotonic()
-        wanted = {viewer: viewer.choice if rings.mode == "bands" else viewer.choice._replace(channel=0) for viewer in viewers}
-        self.spectra = {choice: self.spectra.get(choice) or Spectrum(choice) for choice in wanted.values()}
+        passed, self.looked = now - self.looked, now
+        wanted = {viewer: viewer.choice if rings.mode == "bands" else viewer.choice._replace(channel=0) for viewer in viewers if viewer.spectra}
+        # All together pay it back, because those that have used it may be gone: who pans leaves many ranges behind
+        self.owed = max(0.0, self.owed - passed * self.room * (1 - PAID))
+        self.spectra = {choice: self.spectra.get(choice) or (Spectrum if choice.low is None else Zoom)(choice) for choice in wanted.values()}
         self._share_out(now)
+        part = PAID if self.owed else 1.0
         if rings.runs:
-            for choice, spectrum in self.spectra.items():
-                self.transforms += spectrum.take(rings.rings[choice.channel], self.room / len(self.spectra))
-                if (data := spectrum.event(now)) is not None:
-                    self.publish("spectrum", data, [viewer for viewer in viewers if wanted[viewer] == choice])
+            # What may take longest comes last, so nobody waits for it
+            for choice, spectrum in sorted(self.spectra.items(), key=lambda each: each[1].samples):
+                self.transforms += spectrum.take(rings.rings[choice.channel], self.room / len(self.spectra), part, AHEAD * self.share - self.owed)
+                self.owed += spectrum.borrowed
+                if (data := spectrum.event(time.monotonic())) is not None:
+                    self.publish("spectrum", data, [viewer for viewer in viewers if wanted.get(viewer) == choice])
             if now - self.measured_at >= 1 or any(ring.level is None for ring in rings.rings):
                 self.measured_at = now
                 for ring in rings.rings:
@@ -656,6 +922,8 @@ class View:
             self.publish("radio", event("radio", settled | moving), who)
         for viewer in viewers:
             viewer.new = False
+        if any(spectrum.hurries for spectrum in self.spectra.values()):
+            return 0.0
         # Several times before a ring is written over. All ticks are parts of the same second, so that events come at regular times
         holds = min((ring.capacity / ring.rate for ring in rings.rings), default=math.inf)
         tick = TICK / max(1, math.ceil(4 * TICK / holds))
@@ -700,9 +968,9 @@ class Request(io.RawIOBase):
             self.connection.settimeout(self.seconds)
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(RecordingsHandler, BaseHTTPRequestHandler):
     """One request, in a thread of its own. Then the connection ends"""
-    protocol_version, timeout = "HTTP/1.1", PATIENCE
+    protocol_version, timeout, disable_nagle_algorithm = "HTTP/1.1", PATIENCE, True     # An event should not wait for the answer to the one before
 
     def setup(self) -> None:
         super().setup()
@@ -740,7 +1008,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.request_version == "HTTP/0.9":  # That is also what the base class believes until it has understood the first line
             self.request_version = "HTTP/1.0"
         text = message or self.responses.get(code, ("wrong request",))[0]
-        self.answer(code, "application/json", json.dumps({"error": text}).encode(), **({"Retry_After": "5"} if code == 503 else {}))
+        headers = ({"Retry_After": "5"} if code == 503 else {}) | ({"Problem": quote(text)} if self.command == "HEAD" else {})
+        self.answer(code, "application/json", json.dumps({"error": text}).encode(), **headers)
         # If a connection ends while something in it was not read, the answer can get lost
         self.connection.shutdown(socket.SHUT_WR)
         self.connection.settimeout(0.5)
@@ -778,8 +1047,10 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self.send_error(404, f"the file {name} of the page is missing")
             self.answer(200, f"{kind}; charset=utf-8", body)
+        elif path.startswith("/recordings"):
+            self.send_recordings(path)
         else:
-            self.send_error(405 if path in ("/set", "/events") else 404)
+            self.send_error(405 if path in ("/set", "/events", "/record") else 404)
 
     do_HEAD = do_GET
 
@@ -790,13 +1061,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(411)
         if not 0 <= length <= LONGEST:
             return self.send_error(413 if length > 0 else 400)
-        body = self.rfile.read(length)
-        if self.parts.path != "/set":
+        body, answer = self.rfile.read(length), {"ok": True}
+        if self.parts.path != "/set" and not (self.parts.path == "/record" and self.server.view.recordings):
             return self.send_error(404)
         if self.headers.get_content_type() != "application/json" or "Content-Type" not in self.headers:
             return self.send_error(415, "the settings have to come as application/json")
         if self.server.view.view_only:
-            return self.send_error(403, "the settings cannot be changed: the view was started with --view-only")
+            return self.send_error(403, "nothing can be changed or recorded: the view was started with --view-only")
         try:
             wanted = json.loads(body)
         except (ValueError, RecursionError):
@@ -804,20 +1075,34 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(wanted, dict):
             return self.send_error(400, "the settings are not JSON")
         try:
-            self.server.view.control.change(wanted)
+            if self.parts.path == "/record":
+                answer = self.server.view.recordings.record(wanted)
+            else:
+                self.server.view.control.change(wanted)
         except Refused as problem:
             return self.send_error(problem.code, str(problem))
-        self.answer(200, "application/json", b'{"ok":true}')
+        self.answer(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
 
     def _events(self, query: str) -> None:
         wanted = parse_qs(query, keep_blank_values=True)
-        values = []
+        spectra, values = wanted.get("spectra", ["1"]), []
+        if spectra not in (["0"], ["1"]):
+            return self.send_error(400, "spectra is one of 0, 1")
         for name, possible in (("channel", range(len(BAND_RATES))), ("bins", BINS), ("rate", RATES)):
             given = wanted.get(name, [str(1024 if name == "bins" else possible[0])])
             if len(given) != 1 or given[0] not in map(str, possible):
                 return self.send_error(400, f"{name} is one of {', '.join(map(str, possible))}")
             values.append(int(given[0]))
-        viewer = self.server.view.join(Choice(*values))
+        ends = [wanted[name] for name in ("low", "high") if name in wanted]
+        if ends:
+            if [len(given) for given in ends] != [1, 1] or not all(re.fullmatch("[0-9]{1,12}", given[0]) for given in ends):
+                return self.send_error(400, "low and high are whole numbers of Hz, and both have to be there")
+            values += [int(given[0]) for given in ends]
+            if values[-2] >= values[-1]:
+                return self.send_error(400, "low has to be less than high")
+        until = time.monotonic() + PLACE_TIME
+        while (viewer := self.server.view.join(Choice(*values), spectra == ["1"])) is None and time.monotonic() < until:
+            time.sleep(0.02)
         if viewer is None:
             return self.send_error(503, f"{MOST_VIEWERS} pages are open already")
         try:
@@ -886,6 +1171,14 @@ class Server(socketserver.ThreadingTCPServer):
             super().handle_error(request, client_address)
 
 
+class Benchmark(argparse.Action):
+    """Like --help: it needs no other option"""
+
+    def __call__(self, parser, *_) -> None:
+        benchmark((WIDE_RATE, *BAND_RATES), SHARE)
+        parser.exit()
+
+
 def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="radio_view", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--listen", required=True, metavar="ADDRESS:PORT", help="an address of this computer, as a number. [ADDRESS]:PORT for IPv6")
@@ -896,24 +1189,35 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
     parser.add_argument("--control", metavar="PATH", help="the socket of usrp_source --control. Without it, the settings cannot be changed")
     parser.add_argument("--view-only", action="store_true", help="nobody can change the settings here, but they are shown")
     parser.add_argument("--name", action="append", default=[], metavar="NAME", help="another name of this computer for browsers. More than once if needed")
+    parser.add_argument("--benchmark", action=Benchmark, nargs=0, help="only measure what a zoom costs on this computer, which takes some seconds")
     parser.add_argument("--share", type=float, default=SHARE, metavar="X", help="how much of one core this program may take. Default: %(default)s")
+    Recordings.add_options(parser)
     arguments = parser.parse_args(words)
     address, _, port = arguments.listen.rpartition(":")
     try:
         arguments.address, arguments.port = str(ipaddress.ip_address(address[1:-1] if address[:1] == "[" else address)), int(port)
     except ValueError:
         parser.error(f"{arguments.listen} is no ADDRESS:PORT, such as 192.0.2.1:8080")
-    if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1:
-        parser.error("the port is from 0 to 65535, and the share from 0 to 1")
+    if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1 or not 0 <= arguments.download_rate <= 1e6:
+        parser.error("the port is from 0 to 65535, the share from 0 to 1, and --download-rate a number from 0 on")
+    if arguments.recorder_buffer is not None and not 0 <= arguments.recorder_buffer <= 1e6:
+        parser.error("--recorder-buffer is a number of MB from 0 on")
     return arguments
 
 
 def main() -> int:
     arguments = read_arguments()
     try:
-        compiled(*SOURCES)      # what reads the rings, if it is needed for the first time. Better now than when somebody opens the page
+        # What reads the rings and the filters, if they are needed for the first time. Better now than when somebody opens the page
+        compiled(*SOURCES)
+        prepare()
     except (OSError, subprocess.CalledProcessError) as problem:
         print(f"radio_view: cannot compile the code that reads the samples: {problem}", file=sys.stderr)
+        return 1
+    try:
+        recordings = Recordings.of(arguments)       # before nice(): what this one starts comes before the spectra
+    except ValueError as problem:
+        print(f"radio_view: {problem}", file=sys.stderr)
         return 1
     # Linux may give a signal to any thread, and Python runs its function only in this one, which may wait for ever then. But all threads write it into a pipe
     signals, into = os.pipe()
@@ -922,7 +1226,7 @@ def main() -> int:
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: None)
     os.nice(10)     # The samples come first
-    view = View(arguments)
+    view = View(arguments, recordings)
     try:
         server = Server(arguments.address, arguments.port, view, arguments.name)
     except OSError as problem:
