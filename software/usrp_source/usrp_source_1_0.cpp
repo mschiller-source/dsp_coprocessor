@@ -710,6 +710,9 @@ struct memory_closer {
 /* Until it is stopped, or the radio fails */
 void run(const settings &wanted, const sample_memory &memory) {
     radio usrp(wanted);
+    /* So that Linux does not have to get each page when a sample waits for it. Not earlier: if the radio is in use, this may be the memory of the program
+     * that has it */
+    std::memset(memory.ring.data, 0, memory.ring.bytes);
     std::unique_ptr<output> samples;
     if (wanted.channelizer)
         samples = std::make_unique<band_streams>(usrp, wanted, memory);
@@ -746,7 +749,6 @@ int main(int argc, char **argv) {
         return 1;
     }
     const std::unique_ptr<sample_memory, memory_closer> closer(&memory);
-    std::memset(memory.ring.data, 0, memory.ring.bytes); /* so that Linux does not have to get each page when a sample waits for it */
     struct sigaction action = {};
     action.sa_handler = on_signal;
     sigaction(SIGINT, &action, nullptr);

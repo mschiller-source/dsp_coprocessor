@@ -9,6 +9,10 @@ recordings of recordings_1_0, which is far from real time:
 
     python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv --recording links recording.sc8 --seconds 60
 
+or a folder that record_samples has made out of live samples:
+
+    python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv --recording record_samples window
+
 Afterwards track_file_1_0 makes files for Google Earth and Google Maps from drive.csv. If there is a drive.csv, the new positions go behind it.
 """
 import argparse
@@ -30,10 +34,11 @@ from dsp_coproc_python.gnss.finder_1_0 import BackgroundFinder
 from dsp_coproc_python.gnss.front_end_1_0 import BANDS, FrontEnd, bands_for
 from dsp_coproc_python.gnss.knowledge_1_0 import Knowledge, gps_seconds, write_whole
 from dsp_coproc_python.gnss.live_front_end_1_0 import LiveFrontEnd, first_packet, make_rings
-from dsp_coproc_python.gnss.live_receiver_1_0 import LiveReceiver, Position
+from dsp_coproc_python.gnss.live_receiver_1_0 import BANDWIDTH, LiveReceiver, Position
 from dsp_coproc_python.gnss.nmea_1_0 import clock_error
 from dsp_coproc_python.gnss.orbits_1_0 import Orbits
 from dsp_coproc_python.gnss.packets_1_0 import Model
+from dsp_coproc_python.gnss.recorded_rings_1_0 import PROGRAM, RecordedRings
 from dsp_coproc_python.gnss.recordings_1_0 import RECORDINGS
 from dsp_coproc_python.gnss.ring_samples_1_0 import RingSamples
 from dsp_coproc_python.gnss.signals_1_0 import BEIDOU_B1C, BEIDOU_B1I, GALILEO_E1, GLONASS_L1OF, GPS_L1CA
@@ -255,14 +260,21 @@ def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Calla
             ring.close()
 
 
-def from_recording(name: str, path: Path, seconds: float, signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int) -> None:
-    known = RECORDINGS[name]
-    sources = known.sources(path, seconds)
+def from_recording(name: str, path: Path, seconds: float, signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int,
+                   oscillator: float = 0.0, measured: Callable = lambda: None, say: Callable = say_now) -> None:
+    """name: of RECORDINGS, where the oscillator is known. Or PROGRAM, for one of our own"""
+    if name == PROGRAM:
+        recorded = RecordedRings(path)
+        say(str(recorded))
+        sources, moment, bandwidth = recorded.sources(seconds), recorded.start, BANDWIDTH
+    else:
+        known = RECORDINGS[name]
+        sources, oscillator, bandwidth, measured = known.sources(path, seconds), known.oscillator, max(BANDWIDTH, known.bandwidth), lambda: None
+        moment = datetime.datetime.combine(known.day, datetime.time(12), datetime.timezone.utc)
     sources = {signal: sources[signal] for signal in signals if signal in sources}
     if not sources:
-        raise SystemExit(f"none of these signals is in {name}")
-    noon = datetime.datetime.combine(known.day, datetime.time(12), datetime.timezone.utc)
-    receive(LiveReceiver(sources, Model, None, knowledge, known.oscillator, max(18.0, known.bandwidth), most=most, now=gps_seconds(noon)), writer, stopped)
+        raise SystemExit(f"none of these signals is in {path if name == PROGRAM else name}")
+    receive(LiveReceiver(sources, Model, None, knowledge, oscillator, bandwidth, most=most, now=gps_seconds(moment), measured=measured), writer, stopped, say)
 
 
 def main() -> int:
@@ -275,7 +287,8 @@ def main() -> int:
     parser.add_argument("--oscillator", type=float, default=0.0, help="by how much that of the radio is wrong, such as 2e-6 if it is too slow")
     parser.add_argument("--clock", type=Path, help="file of usrp_source --gps, which says how wrong the oscillator is now. The first search takes "
                                                    "less time then. It works as without it if there is no such file, or nothing about that in it")
-    parser.add_argument("--recording", nargs=2, metavar=("NAME", "FILE"), help=f"in place of live samples. NAME: {', '.join(RECORDINGS)}")
+    parser.add_argument("--recording", nargs=2, metavar=("NAME", "FILE"), help=f"in place of live samples. NAME: {', '.join(RECORDINGS)}. Or "
+                                                                               f"{PROGRAM}, and FILE is a folder that this program has made")
     parser.add_argument("--seconds", type=float, help="of the recording")
     arguments = parser.parse_args()
     names = arguments.signals.split(",")
@@ -294,13 +307,13 @@ def main() -> int:
     for number in (SIGINT, SIGTERM):
         on_signal(number, end)
     signals, writer, fine = [SIGNALS[name] for name in names], Writer(arguments.log, state), True
+    measured = partial(clock_error, arguments.clock) if arguments.clock else lambda: None
     try:
         if arguments.recording:
             name, path = arguments.recording
-            from_recording(name, Path(path), arguments.seconds, signals, knowledge, writer, stop.is_set, arguments.most)
+            from_recording(name, Path(path), arguments.seconds, signals, knowledge, writer, stop.is_set, arguments.most, arguments.oscillator, measured)
         else:
-            fine = on_board(signals, knowledge, writer, stop.is_set, arguments.most, arguments.oscillator,
-                            partial(clock_error, arguments.clock) if arguments.clock else lambda: None)
+            fine = on_board(signals, knowledge, writer, stop.is_set, arguments.most, arguments.oscillator, measured)
     finally:
         writer.close()
         print(f"{writer.count} positions in {arguments.log}")

@@ -149,6 +149,13 @@ class Source(unittest.TestCase):
         self.assertEqual(self.run_it("--seconds", "0.1", STAND_IN_CHANGE="rate 0.048")[1], "")
         self.assertEqual(self.check([]).rate, 1e6)
 
+    def test_radio_in_use(self):
+        """This may be the memory of the program that has the radio. So nothing changes there"""
+        samples = b"\x55" * (1 << 24)
+        Path(self.memory).write_bytes(samples)
+        self.run_it(code=1, STAND_IN_REFUSE="make")
+        self.assertTrue(Path(self.memory).read_bytes() == samples)
+
     def test_options(self):
         for options in (("--format", "sc32"), ("--rate", "1000000.5"), ("--rate", "0"), ("--gain", "x"), ("--repeat", "0"), ("more",)):
             with self.subTest(options=options):

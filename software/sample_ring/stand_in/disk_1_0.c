@@ -1,0 +1,128 @@
+/* Copyright (c) 2026, Matthew Schiller
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * A disk with problems, for tests of record_samples_1_0.c. It gets in front of the C library with LD_PRELOAD, and the environment says what is wrong:
+ *
+ *     DISK_ROOM    bytes for all files of the program together. What does not fit is refused, and a file that gets shorter makes room again
+ *     DISK_LATE    bytes for all files together. What comes behind them is taken and forgotten. The program hears that only when it asks if all is
+ *                  written, and only once. That is how a file server does it
+ *     DISK_STALL   "BYTES SECONDS": the first write behind so many bytes takes so long
+ *     DISK_SLOW    seconds that each pwrite() takes
+ *     DISK_SYNC    seconds that each fdatasync() takes
+ *     DISK_NFS     if it is there: a file that is deleted while it is open only gets another name. That is how NFS does it. Here it keeps that name
+ *
+ * Only what is written with pwrite() and write() counts, and only for files. The program must not open them a second time.
+ */
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { MOST_FILES = 64 };
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static long long sizes[MOST_FILES];
+static int forgotten[MOST_FILES];
+
+static int is_file(int file) {
+    struct stat info;
+    return file >= 0 && file < MOST_FILES && fstat(file, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+static void wait_for(double seconds) {
+    nanosleep(&(struct timespec){(time_t)seconds, (long)((seconds - (double)(time_t)seconds) * 1e9)}, NULL);
+}
+
+/* Whether a file can get this size with this room for all of them (NULL: any), and the wait before it */
+static int fits(int file, long long size, const char *room) {
+    static int stalled;
+    const char *stall = getenv("DISK_STALL");
+    long long all = size, bytes;
+    double seconds = 0;
+    pthread_mutex_lock(&lock);
+    for (int n = 0; n < MOST_FILES; n++)
+        all += n == file ? 0 : sizes[n];
+    const int good = !room || all <= atoll(room);
+    if (good && size > sizes[file])
+        sizes[file] = size;
+    const int waits = !stalled && stall && sscanf(stall, "%lld %lf", &bytes, &seconds) == 2 && all > bytes;
+    stalled |= waits;
+    pthread_mutex_unlock(&lock);
+    if (waits)
+        wait_for(seconds);
+    return good;
+}
+
+ssize_t pwrite(int file, const void *data, size_t bytes, off_t offset) {
+    if (getenv("DISK_SLOW"))
+        wait_for(atof(getenv("DISK_SLOW")));
+    const char *late = getenv("DISK_LATE");
+    if (is_file(file) && !fits(file, (long long)offset + (long long)bytes, late ? late : getenv("DISK_ROOM"))) {
+        if (late) {
+            forgotten[file] = 1;
+            return (ssize_t)bytes;
+        }
+        errno = ENOSPC;
+        return -1;
+    }
+    return syscall(SYS_pwrite64, file, data, bytes, offset);
+}
+
+ssize_t write(int file, const void *data, size_t bytes) {
+    if (is_file(file)) {
+        const off_t place = lseek(file, 0, SEEK_CUR);
+        if (!fits(file, (long long)place + (long long)bytes, getenv("DISK_ROOM"))) {
+            errno = ENOSPC;
+            return -1;
+        }
+    }
+    return syscall(SYS_write, file, data, bytes);
+}
+
+int ftruncate(int file, off_t size) {
+    if (is_file(file)) {
+        pthread_mutex_lock(&lock);
+        sizes[file] = size;
+        pthread_mutex_unlock(&lock);
+    }
+    return (int)syscall(SYS_ftruncate, file, size);
+}
+
+int unlinkat(int folder, const char *name, int flags) {
+    struct stat wanted, info;
+    if (getenv("DISK_NFS") && fstatat(folder, name, &wanted, 0) == 0)
+        for (int n = 0; n < MOST_FILES; n++)
+            if (is_file(n) && fstat(n, &info) == 0 && info.st_dev == wanted.st_dev && info.st_ino == wanted.st_ino) {
+                char other[32];
+                snprintf(other, sizeof other, ".nfs%d", n);
+                return renameat(folder, name, folder, other);
+            }
+    return (int)syscall(SYS_unlinkat, folder, name, flags);
+}
+
+int fdatasync(int file) {
+    if (getenv("DISK_SYNC"))
+        wait_for(atof(getenv("DISK_SYNC")));
+    if (file >= 0 && file < MOST_FILES && forgotten[file]) {
+        forgotten[file] = 0;
+        errno = EIO;
+        return -1;
+    }
+    return (int)syscall(SYS_fdatasync, file);
+}
+
+int close(int file) {
+    if (is_file(file)) {
+        pthread_mutex_lock(&lock);
+        sizes[file] = 0; /* only recording.json is closed before the end. It takes the place of the one before */
+        pthread_mutex_unlock(&lock);
+    }
+    return (int)syscall(SYS_close, file);
+}

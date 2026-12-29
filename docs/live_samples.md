@@ -13,6 +13,7 @@ flowchart LR
   bands --> finder["Search for satellites"] --> receiver
   receiver --> log["A file for Google Earth"]
   ring --> others["Other programs"]
+  ring -- "record_samples" --> files["Files, for later"]
 ```
 
 | Part | |
@@ -32,6 +33,8 @@ flowchart LR
 | [track_file_1_0.py](../dsp_coproc_python/gnss/track_file_1_0.py) | Writes the way of a drive, and makes files for Google Earth, Google Maps and others from it |
 | [nmea_1_0.py](../dsp_coproc_python/gnss/nmea_1_0.py) | Reads what another GPS receiver says, such as the one on the board of the radio |
 | [play_samples](../software/sample_ring/play_samples_1_0.c) | Plays a recording into the ring in real time |
+| [record_samples](../software/sample_ring/record_samples_1_0.c) | Writes one or more rings into files, see [Recording](#recording) |
+| [recorded_rings_1_0.py](../dsp_coproc_python/gnss/recorded_rings_1_0.py) | Such files for the receiver |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B210 or one like it. Links to a library under the GPL, and can be removed |
 | [channelizer](../ip/channelizer/docs/channelizer_1_0.md) | The front end for the FPGA of the radio, so that USB carries only the bands |
 
@@ -189,6 +192,81 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
   part right to its place in its ring.
 - **Lost samples** are zeros in all three rings, for the same time. If the radio ends a packet early, only what is missing of this block is zero.
 - **The samples have the time of the radio:** the filters' delay is the same for all three, so for the receiver it is a part of the clock's error.
+
+## Recording
+
+`record_samples` writes the rings into files, for as long as there is room. So a small computer can stand at a window with the radio, and the receiver works on the
+samples later, on a PC. It needs nothing but a C compiler, and also takes the ring of the wide stream, or that of `play_samples`.
+
+**Nobody has tried this yet with a real radio or on a Raspberry Pi, and with a file server only for 8 s.** On a PC, with three rings that a program filled in real time, it took 7 %
+of one core for a minute, and Linux kept no more than 160 MB of the files in memory.
+
+```
+make -C software/usrp_source
+make -C software/sample_ring
+sudo mount -t nfs -o hard SERVER:/SHARE /mnt/recordings
+mkdir /mnt/recordings/window
+build/software/usrp_source --channelizer --gps /mnt/recordings/window/radio.nmea --memory /dev/shm/bands --bytes 1073741824 --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin &
+build/software/record_samples --memory /dev/shm/bands --seconds 600 /mnt/recordings/window /dev/shm/dsp-coproc-radio-0 /dev/shm/dsp-coproc-radio-1 /dev/shm/dsp-coproc-radio-2
+kill %1
+```
+
+- **How much it is:** with 8 bits the three bands are 61.44 MB a second, 3.7 GB a minute and 221 GB an hour. That is half of what a network of 1 Gbit/s can take. The
+  wide stream has 123 MB a second, which is too much for it.
+- **The rings are the buffer.** 1 GB holds 8.7 s, because a sample has 4 bytes there. `/dev/shm` usually has room for half of the memory, so a computer with 2 GB
+  needs a smaller `--bytes`.
+- **`--memory` is the same file for both programs.** The rings do not know which one it is. If nothing changes there when samples come, `record_samples` says so and waits.
+- **Start nothing else with this memory before `record_samples` has ended.** If the program with the radio has ended or was killed, and another one begins to write there,
+  the recording ends. But if both write, the wrong samples get into the files, and into no list. A second `usrp_source` does no harm while the first one has the radio.
+- **First a minute, to see if the file server is fast enough.** Every 10 s a line says by how much the files were behind the rings, at most, since the line before. That
+  has to stay far below what the rings hold.
+- **If the files are too slow,** the oldest samples in the rings are written over before they are in a file. The radio is not disturbed by that. The program says so at once,
+  also while the file server does not answer, and leaves out a quarter of the ring more. So there are a few longer gaps in place of many short ones. It ends with the code 3
+  then.
+- **It ends** after `--seconds`, with Ctrl+C, when the program with the radio ends or sends nothing for 3 s, or when a file does not take any more. The files are equally
+  long then too, and `recording.json` says why it has ended. The code is 0 if the recording is complete, and 1 if it has stopped early.
+- **When the power goes off,** the samples up to a few seconds before that can be used: `recording.json` is written again every 2 s, after its samples are on the disk.
+- **`hard`** in the line with `mount` is what NFS does by itself: when the server is away for a moment, the program only waits. With `soft` that is an error, and the
+  recording ends.
+- **An existing recording is never written over.** Other files may be in the folder, such as `radio.nmea` here.
+- **Such files show where the antenna was,** to some metres. Git ignores them here.
+
+### Using it
+
+```
+python -m dsp_coproc_python.gnss.drive_receiver_1_0 window.csv --recording record_samples /mnt/recordings/window --signals gps,galileo,b1c,b1i,glonass --clock /mnt/recordings/window/radio.nmea
+```
+
+This is the live receiver with the model of the FPGA, so it takes several times as long as the recording. `--seconds` takes only the beginning. `--clock` can be left
+out, and so can all signals but `gps`. What is missing in the files is zeros, as in a ring, so the receiver treats it as it does with live samples. A wide stream goes
+through a filter for each band first.
+
+### What is in the folder
+
+`samples-0.sc8`, `samples-1.sc8` and so on have the samples of the rings in the order of the command, and nothing else: I and Q in turns, I first. With `sc8` they are the
+upper 8 of the 16 bits in the ring, with `sc16` all of them, little endian. A radio with more than 8 bits gets `sc16`, if `--format sc8` does not say otherwise.
+
+**All files begin at the same instant,** and with a sample whose number in its ring is a multiple of 4. They are equally long in time. So rings only go together if they have such
+instants, as those of the radio do. The bands that the front end of the coprocessor makes begin a part of a sample apart: there, record the wide stream.
+
+`recording.json` describes them:
+
+| Entry | |
+| --- | --- |
+| `state` | `running`: it still goes on, or the power went off. `complete`: all that was asked for. `stopped`: it has ended before that |
+| `reason` | Why it has ended |
+| `seconds` | How long the files are. In a `running` one they may be longer than this, and nobody knows what is in the rest |
+| `utc` | When the first sample came, by the clock of the computer |
+| `utc_remark` | How exact that is, as far as Linux knows. A Raspberry Pi has no clock that goes on without power, so without a network this may be wrong by any amount |
+| `files` | An entry for each file, with what follows |
+| `name`, `format`, `rate`, `center`, `bits` | `rate` and `center` in Hz. `bits` is what the radio had for I and for Q each |
+| `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later |
+| `samples` | How many of them there are |
+| `lost_by_radio` | `[first, count]` for each gap that was in the ring already, in samples of the file |
+| `unlisted_gaps_of_radio` | More gaps, whose places nobody knows: the ring only keeps the last 256. It should be 0. If not, `record_samples` ends with the code 3 |
+| `lost_by_recorder` | `[first, count]` for each piece that was written over in the ring before it was in the file. In the file these are zeros too |
+
+There is nothing about the computer or the place in it.
 
 ## The radio
 

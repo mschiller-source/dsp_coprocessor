@@ -267,8 +267,13 @@ class LiveTracker:
 
     @staticmethod
     def _level(band: Band) -> float:
-        power = np.mean(np.abs(band.source.read(band.sample, round(band.source.rate / 10))) ** 2)
-        return LEVEL / math.sqrt(power) if power else 1.0
+        """From the first 0.1 s that has samples. Zeros are those that are missing"""
+        count = round(band.source.rate / 10)
+        for first in range(band.sample, len(band.source), count):
+            power = np.abs(band.source.read(first, count)) ** 2
+            if power.any():
+                return LEVEL / math.sqrt(np.mean(power[power > 0]))
+        return 1.0
 
     @staticmethod
     def _time(band: Band) -> float:
