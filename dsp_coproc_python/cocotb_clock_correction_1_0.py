@@ -525,6 +525,40 @@ async def snapshot_and_reset(dut):
     await snapshot_works()
 
 
+async def end_of_a_change(dut):
+    """The channelizer is switched off, or there is a short reset, while the answer to an APPLY is on its way. Then it does not count any more, and nothing of it
+    gets into the registers"""
+    bench = Bench(dut)
+
+    async def begin():
+        await bench.write(ON, 0)
+        await bench.write(CORRECT, 0)
+        await bench.write_step(ONE)
+        await bench.write(CORRECT, 1)
+        await bench.write(ON, 1)
+        await bench.wait_for_start()
+        await bench.write_step(ONE + ONE // 10**5)
+        await bench.next(bench.path.begin + 20 - bench.now)
+        await bench.write(APPLY)
+
+    await bench.do_reset()
+    await begin()
+    clocks = 0
+    while bench.inside.registers.i_changed.value == 0:
+        await bench.next()
+        clocks += 1
+    seen = set()
+    for early in range(-1, 6):
+        for reset in (0, 1, 2):
+            await begin()
+            await bench.next(clocks - early)
+            await (bench.do_reset(reset) if reset else bench.write(ON, 0))
+            seen.add(bench.registers.changes)
+            await bench.next(30)
+            await bench.check_registers()
+    assert seen == {0, 1}, "always too early or always too late"
+
+
 async def too_large(dut):
     """Results that do not fit into 16 bits: a channel says so, and so does the resampler. Both are remembered until software asks to forget it"""
     bench = Bench(dut, period=FASTEST)
@@ -589,5 +623,6 @@ parameterize_test(full_fifos, "fifos", limit_ms=30)
 parameterize_test(too_slow, "overflow", limit_ms=30)
 parameterize_test(counters, "pps_and_snapshot", limit_ms=30)
 parameterize_test(snapshot_and_reset, "reset_in_a_snapshot", limit_ms=30)
+parameterize_test(end_of_a_change, "end_while_it_changes", limit_ms=30)
 parameterize_test(too_large, "saturated", limit_ms=30)
 parameterize_test(whole_blocks, "blocks", limit_ms=30)

@@ -199,17 +199,21 @@ class Bench:
         elif self.path is not None:
             assert running, "the path stands still"
         if self.pending and self.inside.registers.pending.value == 0:
-            self.pending = False
-            number, position, step = self.expected_change()
-            raw = self.now - self.path.begin
-            assert position < raw * ONE, f"S0 = {number} cannot have happened with {raw} raw samples"
-            registers.changes, registers.change = registers.changes + 1, (number, position, step)
+            self._changed()
         if self.write_now:
             self._written(*self.write_now)
         self.write_now = None
         if self.reset:
             self._stop()
             self._registers_after_reset()
+
+    def _changed(self):
+        """The answer to an APPLY is there"""
+        self.pending = False
+        number, position, step = self.expected_change()
+        raw = self.now - self.path.begin
+        assert position < raw * ONE, f"S0 = {number} cannot have happened with {raw} raw samples"
+        self.registers.changes, self.registers.change = self.registers.changes + 1, (number, position, step)
 
     def expected_change(self) -> tuple:
         """S0, P0 and step of the last APPLY of this path"""
@@ -235,6 +239,8 @@ class Bench:
         registers = self.registers
         if address == ON and bool(value & 1) != registers.on:
             registers.on = bool(value & 1)
+            if self.pending and self.inside.registers.i_changed.value == 1:  # in the clock of this write: it still counts
+                self._changed()
             self._stop()
         elif STEPS <= address < STEPS + 6:
             number, upper = divmod(address - STEPS, 2)

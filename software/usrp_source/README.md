@@ -161,9 +161,15 @@ build/software/usrp_source --channelizer --correct gps --correction-log clock.lo
 ```
 
 **It works with a real radio,** a B210 clone with a Kintex-7 on a Raspberry Pi 4. The radio makes a line at 880 MHz from its own oscillator, and `--correct` moved it as calculated: `-0.71` by
--624.75 Hz instead of -624.80 Hz, with steps of 0.125 Hz in the measurement. In 4 minutes with `gps` it had the right value after 120 s. From then on there were 61,440,000.15 corrected
-samples in a second of GPS, which is 0.002 ppm off. That was before there was a fast gear, which has not run with a radio yet. The times and the accuracy below
-are calculated.
+-624.75 Hz instead of -624.80 Hz, with steps of 0.125 Hz in the measurement. In 4 minutes with `gps` there were 61,440,000.15 corrected
+samples in a second of GPS, which is 0.002 ppm off. The start was tried in four ways, once each, with an oscillator that was 0.66 ppm too slow:
+
+| | The right value |
+| --- | --- |
+| `gps` | After 45 s |
+| `gps`, with the `--correction-memory` of the start before | At once, 0.004 ppm off |
+| `gps:-0.58`, wrong by 0.08 ppm | After 14 s |
+| `gps:0.68`, with the wrong sign | After 81 s |
 
 | `--correct` | |
 | --- | --- |
@@ -182,7 +188,7 @@ are calculated.
 
 When there are no pulses any more, the last value stays. If they are wrong by 80 ns more in each of 12 seconds, a value that GPS has measured moves by about
 0.01 ppm. After about 30 such seconds it follows them. What the receiver here does in a tunnel is not known. If the oscillator drifts by more than 0.05 ppm in a
-minute, the gear changes about 30 times an hour. The one here had at most 0.004 ppm. How long it takes, for an oscillator that is wrong by 0.7 ppm:
+minute, the gear changes about 30 times an hour. The one here had at most 0.004 ppm. How long it takes, calculated for an oscillator that is wrong by 0.7 ppm:
 
 | | Within 0.05 ppm | Within 0.01 ppm | Within 0.005 ppm |
 | --- | --- | --- | --- |

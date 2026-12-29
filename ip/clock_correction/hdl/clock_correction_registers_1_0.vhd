@@ -191,7 +191,8 @@ begin
         since_word <= since_word + 1;
       end if;
 
-      if i_changed = '1' and starting = '0' then
+      -- Without an APPLY that waits for it, this is the answer to one from before the channelizer was switched off, or from before a reset
+      if i_changed = '1' and pending = '1' then
         pending         <= '0';
         changes         <= changes + 1;
         step_in_use     <= i_change_step;
