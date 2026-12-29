@@ -476,17 +476,26 @@ static int put_gap(sender *it, int n, uint64_t end, uint64_t by_radio, uint64_t 
     return put_simple(it, MESSAGE_GAP, message);
 }
 
-/* The next samples of a ring are not there any more. All rings leave out the same time, up to samples that will be there for a while.
+/* The first sample of a ring after so many units */
+static uint64_t sample_at(const ring_reader *ring, uint64_t units) {
+    const int64_t sample = ring->origin + (int64_t)(units * ring->unit);
+    return sample > 0 ? (uint64_t)sample : 0;
+}
+
+/* The next samples of ring `late` are not there any more. All rings leave out the same time, up to samples that will be there for a while.
  * It is one gap, also if the radio has lost some of these samples: a few long ones are better than many short ones */
-static int jump(sender *it) {
+static int jump(sender *it, int late) {
+    /* Where a ring that has ended still has samples, unless its program has given up the memory for others, as usrp_source does for other settings: then
+     * all of the rest is gone. First the state: what was written before the end is there then */
+    const int ended = sample_ring_ended(it->rings.rings[late].ring) != SAMPLE_RING_RUNS;
     const uint64_t units = ring_set_landing(&it->rings);
+    const int gone = ended && sample_at(&it->rings.rings[late], units) <= it->streams[late].next;
     int moved = 0;
     take_gaps(it);
     for (int n = 0; n < it->rings.number; n++) {
         const ring_reader *ring = &it->rings.rings[n];
         stream *from = &it->streams[n];
-        const int64_t landing = ring->origin + (int64_t)(units * ring->unit);
-        uint64_t end = landing > 0 ? (uint64_t)landing : 0, by_radio = 0, unlisted = 0;
+        uint64_t end = gone ? sample_ring_written(ring->ring) : sample_at(ring, units), by_radio = 0, unlisted = 0;
         if (end <= from->next)
             continue;
         moved = 1;
@@ -538,7 +547,7 @@ static int send_part(sender *it, int n, uint64_t goal) {
             return 1;
         const uint64_t count = end - from->next;
         if (ring_copy(ring, from->next, count, from->bytes, message.samples))
-            return jump(it);
+            return jump(it, n);
         if (ring_set_over(&it->rings, n)) {
             it->over = 1;
             return 0;
@@ -573,8 +582,7 @@ static void send_piece(sender *it) {
     const double end = now() + WAIT;
     for (int n = 0; n < it->rings.number; n++) {
         const ring_reader *ring = &it->rings.rings[n];
-        const int64_t goal = ring->origin + (int64_t)(units * ring->unit);
-        goals[n] = goal > 0 ? (uint64_t)goal : 0;
+        goals[n] = sample_at(ring, units);
         if (goals[n] > it->streams[n].next)
             (void)sample_ring_wait(ring->ring, goals[n], end - now());
     }

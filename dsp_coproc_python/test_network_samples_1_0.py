@@ -1012,6 +1012,19 @@ class Programs(Case):
         self.check(radio, rings)
         self.assertEqual(self.numbers(said)["connections"], 1)
 
+    def test_end_without_the_rest(self):
+        """As when usrp_source gets other settings: its rings end, and it gives up their memory. The receiver hears of the end all the same"""
+        radio, proxy, receiver, rings = self.stuck()
+        radio.end()
+        for ring in radio.rings:
+            self.assertEqual(ring.library.sample_ring_reserve(ring.ring, ring.capacity), 0)
+        proxy.still = False
+        said, _ = self.ended(receiver, 4)
+        self.arrived(radio, rings)
+        self.assertGreater(min(self.check(radio, rings, exact=False)), 0.1)
+        self.assertEqual([ring.state for ring in rings], [ENDED] * 3)
+        self.assertEqual(self.numbers(said)["connections"], 1)
+
     def test_new_radio_while_nothing_gets_through(self):
         """When the sender goes on, the memory has the samples of the new one"""
         radio, proxy, receiver, rings = self.stuck()
@@ -1399,7 +1412,7 @@ class Users(Case):
             _, port = self.send()
             receiver = self.start("receive_samples", "--memory", self.down / "memory", "--bytes", MEMORY, f"{HOST}:{port}")
             with mock.patch.object(drive_receiver_1_0, "BANDS_MEMORY", str(self.down / "memory")):
-                rings = drive_receiver_1_0.wait_for_rings(lambda: False, lambda _: None)
+                rings = drive_receiver_1_0.wait_for_rings([], lambda: False, lambda _: None)
             self.addCleanup(lambda: [ring.close() for ring in rings])
         self.assertEqual([(ring.rate, ring.center) for ring in rings], [(ring.rate, ring.center) for ring in radio.rings])
         first = drive_receiver_1_0.same_block(rings)

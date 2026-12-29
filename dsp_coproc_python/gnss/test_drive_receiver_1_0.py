@@ -12,6 +12,7 @@ import unittest
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 from unittest import mock
 
 import numpy as np
@@ -338,12 +339,12 @@ class Board(Folder):
         with mock.patch.object(SampleRing, "close"):  # so that the state can be read
             self.assertFalse(program.on_board([GPS_L1CA], Knowledge(), None, lambda: False, 12, 0.0))
 
-    def waiting(self, polls: int) -> tuple:
+    def waiting(self, polls: int, signals: Optional[list] = None) -> tuple:
         """The rings that the program finds within so many polls, and what it says"""
         lines, count, folder = [], iter(range(polls)), self.folder
         with mock.patch.multiple(program, RING=f"{folder}/ring", RING_MEMORY=f"{folder}/ring.memory", RADIO=f"{folder}/radio",
                                  BANDS_MEMORY=f"{folder}/radio.memory", ALIVE=0.05), mock.patch.object(program.time, "sleep"):
-            rings = program.wait_for_rings(lambda: next(count, None) is None, lines.append)
+            rings = program.wait_for_rings(signals or list(program.SIGNALS.values()), lambda: next(count, None) is None, lines.append)
         for ring in rings:
             self.addCleanup(ring.close)
         return rings, lines
@@ -366,10 +367,10 @@ class Board(Folder):
             stop.set()
             thread.join()
 
-    def bands_in_one_memory(self) -> list:
-        """As from usrp_source"""
-        rings = [SampleRing.create(f"{self.folder}/radio-{number}", f"{self.folder}/radio.memory", 61.44e6 / band.decimation, band.center, 1 << 12, 8,
-                                   size=1 << 18, cached=False, offset=number << 18) for number, band in enumerate(BANDS)]
+    def bands_in_one_memory(self, away: tuple = (0, 0, 0)) -> list:
+        """As from usrp_source. away: Hz from where they should be"""
+        rings = [SampleRing.create(f"{self.folder}/radio-{number}", f"{self.folder}/radio.memory", 61.44e6 / band.decimation, band.center + away[number],
+                                   1 << 12, 8, size=1 << 18, cached=False, offset=number << 18) for number, band in enumerate(BANDS)]
         for ring in rings:
             self.addCleanup(ring.close)
         return rings
@@ -417,6 +418,16 @@ class Board(Folder):
         with self.written(*bands):
             rings, _ = self.waiting(2)
         self.assertEqual([(ring.center, ring.rate) for ring in rings], [(band.center, 61.44e6 / band.decimation) for band in BANDS])
+
+    def test_radio_that_is_tuned_to_something_else(self):
+        """It says where the radio is, and waits. A subchannel that nothing is needed from can be anywhere"""
+        with self.written(*self.bands_in_one_memory((10e6, 20e6, 30e6))):
+            rings, lines = self.waiting(3)
+        self.assertEqual((rings, len(lines)), ([], 1))
+        self.assertIn("the bands of the radio are at 1585.420, 1581.098, 1631.719 MHz, where these signals are not", lines[0])
+        with self.written(*self.bands_in_one_memory((1e6, 0.1e6, 5e6))):
+            self.assertEqual(self.waiting(2)[0], [])
+            self.assertEqual(len(self.waiting(2, [program.SIGNALS[name] for name in ("gps", "galileo", "b1i")])[0]), 3)
 
 
 if __name__ == "__main__":

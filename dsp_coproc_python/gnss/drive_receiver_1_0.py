@@ -54,6 +54,7 @@ SIGNALS = {"gps": GPS_L1CA, "galileo": GALILEO_E1, "b1c": BEIDOU_B1C, "b1i": BEI
 SAY, SAVE = 50, 600    # steps of 0.1 s from one line on the screen, and from one file with the knowledge, to the next
 LONGEST = 30 * 86400.0  # seconds that a run may take
 ALIVE = 0.5            # seconds in which new samples have to come
+PATIENCE = 10.0        # seconds without samples of the radio before the receiver gives up: a break of the network may take a few
 
 
 def say_now(text: str) -> None:
@@ -192,21 +193,34 @@ def open_rings(names: tuple, memory: str) -> list:
     return []
 
 
-def wait_for_rings(stopped: Callable, say: Callable = say_now) -> list:
+def has_signals(rings: list, signals: list) -> bool:
+    """Whether the bands that the radio has made are where these signals are. usrp_source --control can tune it to anything"""
+    return all(abs(signal.carrier_of(prn) - ring.center) < 0.45 * ring.rate for ring, band in zip(rings, BANDS) for signal in band.signals if signal in signals
+               for prn in signal.prns)
+
+
+def wait_for_rings(signals: list, stopped: Callable, say: Callable = say_now) -> list:
     """Of the program that has the radio, which may begin later: one with all samples, or those that the radio has made for each of BANDS.
     Empty if `stopped` comes first"""
-    said = False
+    said = None
     while not stopped():
         problems = []
         for names, memory in (((RING,), RING_MEMORY), (tuple(f"{RADIO}-{number}" for number in range(len(BANDS))), BANDS_MEMORY)):
             try:
-                if rings := open_rings(names, memory):
-                    return rings
+                rings = open_rings(names, memory)
             except OSError as problem:
                 problems.append(str(problem))
-        if not said:
-            say(f"waiting for samples{': ' if problems else ''}{', '.join(problems)}")
-        said = True
+                continue
+            if len(rings) == 1 or rings and has_signals(rings, signals):
+                return rings
+            if rings:
+                problems.append(f"the bands of the radio are at {', '.join(f'{ring.center / 1e6:.3f}' for ring in rings)} MHz, where these signals are not")
+                for ring in rings:
+                    ring.close()
+        text = f"waiting for samples{': ' if problems else ''}{', '.join(problems)}"
+        if text != said:
+            say(text)
+        said = text
         time.sleep(0.5)
     return []
 
@@ -235,7 +249,7 @@ def with_front_end(dma: Sgdma, ring: SampleRing, signals: list):
 def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Callable, most: int, oscillator: float,
              measured: Callable = lambda: None, say: Callable = say_now) -> bool:
     """Whether the samples have ended as they should"""
-    found = wait_for_rings(stopped, say)
+    found = wait_for_rings(signals, stopped, say)
     if not found:
         return True
     try:
@@ -244,7 +258,7 @@ def on_board(signals: list, knowledge: Knowledge, writer: Writer, stopped: Calla
             if len(found) == 1:
                 parts = with_front_end(dma, found[0], signals)
             else:  # the FPGA of the radio has done this already
-                parts = nullcontext((BANDS, [RingSamples(ring, LONGEST, first) for ring, first in zip(found, same_block(found))], nullcontext()))
+                parts = nullcontext((BANDS, [RingSamples(ring, LONGEST, first, PATIENCE) for ring, first in zip(found, same_block(found))], nullcontext()))
             with parts as (bands, of_band, front_end):
                 sources = {signal: source for signal in signals for band, source in zip(bands, of_band) if signal in band.signals}
                 finder = BackgroundFinder(sources)  # before there are other threads that use the hardware

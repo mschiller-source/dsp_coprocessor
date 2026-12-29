@@ -40,6 +40,7 @@ flowchart LR
 | [sample_message](../software/sample_ring/sample_message_1_0.h) | What these two say to each other, byte by byte |
 | [ring_reader](../software/sample_ring/ring_reader_1_0.h) | What `record_samples` and `send_samples` both need: rings that go together, and samples that may be written over while they are read |
 | [usrp_source](../software/usrp_source/README.md) | Live samples from a USRP B210 or one like it. Links to a library under the GPL, and can be removed |
+| [radio_view_1_0.py](../dsp_coproc_python/radio_view_1_0.py) | The radio in a web browser: spectrum and waterfall, its settings, and what its GPS receiver says. See [its document](radio_view.md) |
 | [channelizer](../ip/channelizer/docs/channelizer_1_0.md) | The front end for the FPGA of the radio, so that USB carries only the bands |
 
 **Nothing of this has run on the board yet.** The program for a drive has had simulated samples in a ring, with the model of the tracking block, and a recording of
@@ -192,6 +193,7 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
 | What can be done with the samples | anything, such as other bands later | only these three bands |
 
 - **The drive program takes what is there.** If it finds the ring of the wide stream, it uses the front end. If it finds those of the bands, it uses them as they are.
+  If somebody has tuned the radio to something else, over `--control` or in the [web browser](radio_view.md), it says where the bands are, and waits.
 - **A packet is a block:** 125 µs, first 1920 samples of the first band, then 640 of the second and 1280 of the third. All begin at the same time. UHD writes each
   part right to its place in its ring.
 - **Lost samples** are zeros in all three rings, for the same time. If the radio ends a packet early, only what is missing of this block is zero.
@@ -203,15 +205,16 @@ The radio needs a good view of the sky, and the receiver does not. So a small co
 with the receiver. `send_samples` runs beside `usrp_source`. `receive_samples` makes the same rings on the other computer, where the receiver, `record_samples` and all
 others use them as if the radio were there.
 
-**Nobody has tried this yet with a real radio, on a Raspberry Pi or KR260, or over a real network.** Both programs ran on one PC, with three rings that a program
-filled in real time as fast as the radio does: there the sender took 9 % of one core and the receiver 7 %. On a slower processor it has to be measured.
+**It has run on a Raspberry Pi 4 with a real radio,** over a real network of 1 Gbit/s to a PC: three bands with 8 bits, for an hour without a loss. That was 61.4 MB a second, and
+the receiver was never more than 0.08 s behind. On the Raspberry Pi `usrp_source` took 86 % of one core and `send_samples` 42 %. Nobody has tried it on the KR260 yet.
+On a PC, with rings that a program filled as fast as the radio does, the sender took 9 % of one core and the receiver 7 %.
 
 Upstairs, here 192.0.2.1:
 
 ```
 make -C software/usrp_source
 make -C software/sample_ring
-build/software/usrp_source --channelizer --gps radio.nmea --memory /dev/shm/bands --bytes 536870912 --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin &
+build/software/usrp_source --channelizer --gps radio.nmea --memory /dev/shm/bands --bytes 536870912 --device type=b200,fpga=b210_k7.bin &
 build/software/send_samples --memory /dev/shm/bands --listen 192.0.2.1:5000 --from 192.0.2.2 /dev/shm/dsp-coproc-radio-0 /dev/shm/dsp-coproc-radio-1 /dev/shm/dsp-coproc-radio-2
 ```
 
@@ -278,6 +281,7 @@ Both programs write one every 10 s, or as `--report` says:
 | `send_samples` is started again | As with a cable that was out. If `usrp_source` has ended in this time, the receiver still gets the rest of its samples, as long as no other program has written into the memory |
 | `receive_samples` is started again | It makes new rings that begin with new samples. Whoever has read the old ones has to begin again too |
 | `usrp_source` ends, or is started again | The numbers of its samples begin anew, so they do not go into the old rings. `receive_samples` ends its rings, as `usrp_source` does, and itself with the code 4. `send_samples` waits for the next rings. The loop above starts `receive_samples` again |
+| [Other settings](../software/usrp_source/README.md#other-settings-while-samples-come) over `usrp_source --control`, also from the [web browser](radio_view.md) | The same, because that begins new rings. Only another gain does not. If the receiver was behind, the rest of the old rings is lost. While the mode is `wide` there are no bands, and `receive_samples` waits until they are back |
 | `usrp_source` was killed, and nobody starts it again | Nobody can know that it will not go on. The connection stays, and the rings stand still on both sides |
 | The computer upstairs starts again | As when `usrp_source` is started again, after everything there runs |
 | Somebody else connects | Has no effect on the connection that there is |
@@ -305,7 +309,7 @@ make -C software/usrp_source
 make -C software/sample_ring
 sudo mount -t nfs -o hard SERVER:/SHARE /mnt/recordings
 mkdir /mnt/recordings/window
-build/software/usrp_source --channelizer --gps /mnt/recordings/window/radio.nmea --memory /dev/shm/bands --bytes 1073741824 --device type=b200,num_recv_frames=1000,recv_frame_size=16360,fpga=b210_k7.bin &
+build/software/usrp_source --channelizer --gps /mnt/recordings/window/radio.nmea --memory /dev/shm/bands --bytes 1073741824 --device type=b200,fpga=b210_k7.bin &
 build/software/record_samples --memory /dev/shm/bands --seconds 600 /mnt/recordings/window /dev/shm/dsp-coproc-radio-0 /dev/shm/dsp-coproc-radio-1 /dev/shm/dsp-coproc-radio-2
 kill %1
 ```

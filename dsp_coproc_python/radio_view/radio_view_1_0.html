@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026, Matthew Schiller
+     SPDX-License-Identifier: BSD-2-Clause
+     The page of radio_view_1_0.py. No script and no style in here: the server forbids them -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Radio view</title>
+<link rel="stylesheet" href="/radio_view_1_0.css">
+<script src="/radio_view_1_0.js" defer></script>
+</head>
+<body>
+
+<header>
+  <h1 id="state" role="status" data-state="waiting"><span class="lamp" aria-hidden="true"></span><span id="state-text">Connecting</span></h1>
+  <dl id="facts">
+    <div class="more"><dt>Center</dt><dd id="fact-center">–</dd></div>
+    <div class="more"><dt>Gain</dt><dd id="fact-gain">–</dd></div>
+    <div><dt>Samples</dt><dd id="fact-samples">–</dd></div>
+    <div><dt>Oscillator</dt><dd id="fact-oscillator">–</dd></div>
+  </dl>
+  <p id="notice" role="status" hidden></p>
+</header>
+
+<main>
+  <section id="view" aria-label="Spectrum">
+    <fieldset id="channels">
+      <legend class="unseen">Shown channel</legend>
+    </fieldset>
+
+    <div id="tools">
+      <div id="options">
+        <label>Bins
+          <select id="bins"><option>256</option><option>512</option><option selected>1024</option><option>2048</option><option>4096</option></select></label>
+        <label>Updates
+          <select id="rate">
+            <option value="1" selected>1 / s</option><option value="2">2 / s</option><option value="5">5 / s</option><option value="10">10 / s</option>
+          </select></label>
+        <label class="tick"><input type="checkbox" id="peak" checked>Peak</label>
+      </div>
+      <div id="range" role="group" aria-label="Range of the colors in the waterfall">
+        <span>Colors</span>
+        <label class="tick"><input type="checkbox" id="auto" checked>Auto</label>
+        <input id="range-low" inputmode="text" autocomplete="off" aria-label="Darkest color, in dB of full scale" disabled>
+        <span>to</span>
+        <input id="range-high" inputmode="text" autocomplete="off" aria-label="Brightest color, in dB of full scale" disabled>
+        <span>dBFS</span>
+      </div>
+      <p id="readout">
+        <span id="read-what">Strongest</span>
+        <span id="read-frequency">–</span>
+        <span class="level"><i class="line mean" aria-hidden="true"></i>mean <b id="read-mean">–</b></span>
+        <span class="level" id="read-peak-part"><i class="line peak" aria-hidden="true"></i>peak <b id="read-peak">–</b></span>
+        <span id="read-time"></span>
+      </p>
+    </div>
+
+    <div id="plot" tabindex="0" role="slider" aria-label="Frequency of the marker. Arrow keys move it, P puts it on the strongest frequency, Escape removes it"
+         aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="no marker">
+      <div id="spectrum-box"><canvas id="spectrum"></canvas></div>
+      <div id="waterfall-box"><canvas id="waterfall"></canvas></div>
+    </div>
+  </section>
+
+  <section id="settings" aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <form id="form" novalidate autocomplete="off">
+      <fieldset id="fields" disabled>
+        <legend class="unseen">Settings of the radio</legend>
+        <div class="field" role="radiogroup" aria-labelledby="mode-label">
+          <span class="label" id="mode-label">Mode</span>
+          <span class="choice">
+            <label><input type="radio" name="mode" value="bands"><span>3 subchannels</span></label>
+            <label><input type="radio" name="mode" value="wide"><span>Full radio</span></label>
+          </span>
+        </div>
+        <div class="field">
+          <label for="center">Center</label>
+          <span class="value"><input id="center" inputmode="decimal" aria-describedby="center-hint center-error"> MHz</span>
+          <span class="hint" id="center-hint"></span>
+          <span class="error" id="center-error"></span>
+        </div>
+        <div class="field">
+          <label for="band0">Subchannel 0</label>
+          <span class="value"><input id="band0" inputmode="decimal" aria-describedby="band0-hint band0-error"> MHz</span>
+          <span class="hint" id="band0-hint"></span>
+          <span class="error" id="band0-error"></span>
+        </div>
+        <div class="field">
+          <label for="band1">Subchannel 1</label>
+          <span class="value"><input id="band1" inputmode="decimal" aria-describedby="band1-hint band1-error"> MHz</span>
+          <span class="hint" id="band1-hint"></span>
+          <span class="error" id="band1-error"></span>
+        </div>
+        <div class="field">
+          <label for="band2">Subchannel 2</label>
+          <span class="value"><input id="band2" inputmode="decimal" aria-describedby="band2-hint band2-error"> MHz</span>
+          <span class="hint" id="band2-hint"></span>
+          <span class="error" id="band2-error"></span>
+        </div>
+        <div class="field">
+          <label for="gain">Gain</label>
+          <span class="value"><input id="gain" inputmode="decimal" aria-describedby="gain-hint gain-error"> dB</span>
+          <span class="hint" id="gain-hint"></span>
+          <span class="error" id="gain-error"></span>
+        </div>
+        <p class="note" id="settings-note">Any change but the gain interrupts the samples, and programs that use them begin again.</p>
+        <div class="buttons">
+          <button type="submit" id="apply" disabled>Apply</button>
+          <button type="button" id="undo" disabled>Undo</button>
+          <button type="button" id="gnss" title="Fills in 1582.5, 1575.42, 1561.098 and 1601.71875 MHz">GNSS L1</button>
+        </div>
+      </fieldset>
+      <p id="answer" role="status"></p>
+    </form>
+  </section>
+
+  <section id="gps" aria-labelledby="gps-title">
+    <h2 id="gps-title">GPS</h2>
+    <p id="gps-state">Waiting for the server</p>
+    <dl id="position" hidden>
+      <div class="whole"><dt>Position</dt><dd><span id="place">–</span>
+        <a id="map" target="_blank" rel="noreferrer noopener" title="Opens openstreetmap.org, which then knows this place" hidden>Open in a map</a></dd></div>
+      <div><dt>Height</dt><dd id="height">–</dd></div>
+      <div><dt>Speed</dt><dd id="speed">–</dd></div>
+      <div><dt>Satellites used</dt><dd id="used">–</dd></div>
+      <div><dt>HDOP</dt><dd id="hdop">–</dd></div>
+      <div class="whole"><dt>Time</dt><dd id="gps-time">–</dd></div>
+    </dl>
+    <table id="satellites" hidden>
+      <thead><tr>
+        <th scope="col">Satellite</th><th scope="col" class="wide">C/N0, dB-Hz</th>
+        <th scope="col" class="number">Elev.</th><th scope="col" class="number">Azim.</th><th scope="col">State</th>
+      </tr></thead>
+    </table>
+  </section>
+</main>
+
+<noscript><p>This page needs JavaScript.</p></noscript>
+</body>
+</html>

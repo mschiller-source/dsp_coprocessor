@@ -1,0 +1,362 @@
+# Copyright (c) 2026, Matthew Schiller
+# SPDX-License-Identifier: BSD-2-Clause
+"""The view of the radio without a radio: samples that look like something, a control socket and a GPS receiver, all made here
+
+    python -m dsp_coproc_python.radio_view_demo_1_0 --listen 127.0.0.1:8080
+
+Then http://127.0.0.1:8080/ has the page. It ends with Ctrl+C, and leaves nothing behind. FakeRadio takes the place of usrp_source: the same rings, the same
+lines at the control socket, the same kind of file as --gps. The signals of navigation satellites are drawn far above the noise. Real ones are below it, and
+nobody sees them in a spectrum.
+"""
+import argparse
+import datetime
+import functools
+import math
+import random
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from dsp_coproc_python.gnss.nmea_1_0 import sentence
+from dsp_coproc_python.sample_ring_1_0 import FAILED, SampleRing
+
+WIDE = 61.44e6                             # samples a second
+DECIMATIONS = (4, 12, 6)                   # of the bands
+USUAL_CENTER, USUAL_BANDS = 1582.5e6, (1575.42e6, 1561.098e6, 1601.71875e6)
+BLOCK = 0.01                               # seconds of samples that are made in one go. All carriers go through it a whole number of times
+STEPS, BURSTS = 8, 6                       # blocks: without bursts, one after the other, and those with one
+GAINS, CENTERS = (0, 76), (70e6, 6000e6)
+KEYS = ("mode", "center", "band0", "band1", "band2", "gain")
+
+
+def _hump(frequency: np.ndarray, center: float, width: float, strength: float) -> np.ndarray:
+    """The spectrum of a code with so many chips a second"""
+    return strength * np.sinc((frequency - center) / width) ** 2
+
+
+def air(frequency: np.ndarray) -> np.ndarray:
+    """How strong the noise is at these frequencies, 1 without anything else"""
+    power = np.ones(len(frequency))
+    glonass = [(1602e6 + n * 562.5e3, 511e3, 1.5) for n in range(-7, 7)]
+    for center, width, strength in ((1575.42e6, 1.023e6, 4.0), (1561.098e6, 2.046e6, 2.5), *glonass):
+        power += _hump(frequency, center, width, strength)
+    return power
+
+
+def carriers(low: float, high: float) -> list:
+    """(frequency, dB above the noise in 1 kHz): always the same ones at the same places, over all that a radio can do"""
+    found = []
+    for n in range(math.floor(low / 3.1e6), math.ceil(high / 3.1e6)):
+        maker = random.Random(n)
+        found.append(((n + maker.random()) * 3.1e6, maker.uniform(5, 35)))
+    return [(frequency, level) for frequency, level in found if low < frequency < high]
+
+
+@functools.lru_cache(maxsize=4)     # It takes longer than all else in a block, and is the same in all blocks of a channel
+def shape_of(center: float, decimation: int) -> np.ndarray:
+    """How much of the noise is left at each frequency of a channel, in the order of the FFT"""
+    rate = WIDE / decimation
+    offset = np.fft.fftfreq(round(rate * BLOCK), 1 / rate)
+    # What the filter of a channel leaves: 90 % of it. The levels are those of the channelizer: +6 dB for a decimation of 4 or 6, +12 dB for 12
+    edge = np.clip((np.abs(offset) / rate - 0.45) / 0.05, 0, 1)
+    return np.sqrt(air(center + offset)) * np.maximum(np.cos(edge * np.pi / 2), 1e-3) * {1: 1, 4: 2, 6: 2, 12: 4}[decimation]
+
+
+def block(center: float, decimation: int, gain: float, bits: int, step: int, burst: bool, maker: np.random.Generator) -> np.ndarray:
+    """int16, I and Q in turns. step: from 0 to STEPS - 1, for a carrier that moves and one that comes and goes"""
+    rate = WIDE / decimation
+    shape = shape_of(center, decimation)
+    count = len(shape)
+    # -33 dB of full scale in the wide stream, if I and Q alone are counted, with a gain of 50 dB
+    density = 2 * 10 ** ((gain - 50 - 33) / 10) / WIDE                                 # a Hz
+    spectrum = (maker.standard_normal(count) + 1j * maker.standard_normal(count)) * np.sqrt(density / 2 / BLOCK) * shape
+    lines = carriers(center - rate / 2, center + rate / 2) + [(center + (0.13 + 0.01 * step) * rate, 24.0), (center - 0.21 * rate, 20.0)][:2 if step & 2 else 1]
+    for frequency, level in lines:
+        place = round((frequency - center) * BLOCK) % count
+        spectrum[place] += shape[place] * np.sqrt(density * 1e3 * 10 ** (level / 10)) * np.exp(2j * np.pi * (frequency * 1e-3 % 1))
+    samples = np.fft.ifft(spectrum) * count
+    if burst:  # 0.6 ms of something that is 1 MHz wide
+        length = round(0.6e-3 * rate)
+        start = maker.integers(0, count - length)
+        turns = np.cumsum(np.repeat(maker.choice([-0.25e6, 0.25e6], length), max(1, round(rate / 1e6)))[:length]) / rate
+        turns += np.arange(length) * maker.uniform(-0.4, 0.4)
+        samples[start:start + length] += np.sqrt(density * 1e6 * 10 ** 2.5) * np.exp(2j * np.pi * turns) * np.sin(np.pi * np.arange(length) / length) ** 0.25
+    least = 1 << 16 - bits
+    values = np.stack([samples.real, samples.imag], axis=1).reshape(-1) * 32768 / least
+    return (np.clip(np.rint(values), -(1 << bits - 1), (1 << bits - 1) - 1) * least).astype(np.int16)
+
+
+class Sky:
+    """A GPS receiver that does not move, with satellites that do"""
+
+    def __init__(self, latitude: float = 48.1173, longitude: float = 11.5167):
+        self.place = latitude, longitude
+        maker = random.Random(5)
+        # talker, system and signal ID, and the number in NMEA
+        systems = (("GP", 1, 1, (2, 5, 7, 13, 15, 18, 20, 26, 29, 36)), ("GL", 2, 1, (66, 67, 76, 77, 82, 83)), ("GA", 3, 7, (4, 9, 11, 19, 27, 36)),
+                   ("GB", 4, 1, (6, 12, 19, 24, 35, 44)), ("GQ", 5, 1, (2, 3)))
+        self.satellites = [(talker, system, signal_id, number, maker.uniform(3, 85), maker.uniform(0, 360), maker.random())
+                           for talker, system, signal_id, numbers in systems for number in numbers]
+        self.begun = time.time()
+
+    def position(self) -> str:
+        now, maker = datetime.datetime.now(datetime.timezone.utc), random.Random()
+        clock, parts = now.strftime("%H%M%S.") + f"{now.microsecond // 10000:02d}", []
+        for value, digits, sides in zip(self.place, (2, 3), ("NS", "EW")):
+            value += maker.gauss(0, 5e-6)
+            whole = int(abs(value))
+            parts += [f"{whole:0{digits}d}{(abs(value) - whole) * 60:08.5f}", sides[value < 0]]
+        place = ",".join(parts)
+        return (sentence(f"GPRMC,{clock},A,{place},{abs(maker.gauss(0, 0.05)):.3f},,{now:%d%m%y},,,A")
+                + sentence(f"GPGGA,{clock},{place},1,{min(12, len(self.used()))},0.71,{519.4 + maker.gauss(0, 0.4):.1f},M,46.9,M,,"))
+
+    def used(self) -> list:
+        return [satellite for satellite in self.now() if satellite[3] is not None and satellite[3] > 25 and satellite[0][3] != 36]
+
+    def now(self) -> list:
+        """(as in self.satellites, elevation, azimuth, C/N0) of each"""
+        passed, found = time.time() - self.begun, []
+        for satellite in self.satellites:
+            _, _, _, _, elevation, azimuth, luck = satellite
+            strength = 24 + 22 * math.sin(math.radians(elevation)) + 6 * luck + 1.5 * math.sin(passed / 7 + 9 * luck) - (12 if luck < 0.12 else 0)
+            found.append((satellite, round(elevation), round(azimuth + passed / 60) % 360, round(strength) if elevation > 6 else None))
+        return found
+
+    def sky(self) -> str:
+        text = ""
+        for talker in dict.fromkeys(satellite[0] for satellite in self.satellites):
+            own = [satellite for satellite in self.now() if satellite[0][0] == talker]
+            parts = [own[n:n + 4] for n in range(0, len(own), 4)]
+            for n, part in enumerate(parts):
+                fields = [f"{what[3]:02d},{elevation:02d},{azimuth:03d},{'' if strength is None else strength}" for what, elevation, azimuth, strength in part]
+                text += sentence(",".join([f"{talker}GSV,{len(parts)},{n + 1},{len(own):02d}", *fields, str(own[0][0][2])]))
+        for system in range(1, 6):
+            numbers = [f"{what[3]:02d}" for what, *_ in self.used() if what[1] == system]
+            for n in range(0, len(numbers), 12):
+                text += sentence(",".join(["GNGSA,A,3", *(numbers[n:n + 12] + [""] * 12)[:12], "1.21,0.71,0.98", str(system)]))
+        return text
+
+
+class Refused(Exception):
+    """The answer is an error"""
+
+
+class FakeRadio:
+    """In the place of usrp_source. folder: gets the rings radio-0 to radio-2 and samples, the memory, the socket control, and radio.nmea"""
+
+    def __init__(self, folder: Path, size: int = 1 << 27, mode: str = "bands", pauses: tuple = (0.2, 2.0), lose: float = 0, bits: int = 8,
+                 seed: Optional[int] = None):
+        """size: bytes of the memory. pauses: seconds for a change of a frequency, and of the mode. lose: seconds from one gap to the next, 0 for none"""
+        self.memory, self.rings_file, self.wide_file = folder / "memory", folder / "radio", folder / "samples"
+        self.control, self.nmea = folder / "control", folder / "radio.nmea"
+        self.size, self.pauses, self.lose, self.bits = size, pauses, lose, bits
+        self.maker = np.random.default_rng(seed)
+        self.settings = {"mode": mode, "center": USUAL_CENTER, "gain": 50.0, **{f"band{n}": band for n, band in enumerate(USUAL_BANDS)}}
+        self.number, self.busy, self.refuse = 0, False, None    # refuse: the next change ends with this text
+        self.rings, self.blocks = [], []
+        self.ends, self.changes = threading.Event(), threading.Lock()
+        self.writing = threading.Lock()
+        self._begin()
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(self.control))
+        self.control.chmod(0o600)
+        self.listener.listen(8)
+        self.threads = [threading.Thread(target=target, daemon=True) for target in (self._write, self._listen, self._gps)]
+        for thread in self.threads:
+            thread.start()
+
+    def close(self, state: Optional[int] = None) -> None:
+        """state: of the rings, None for the usual end"""
+        self.ends.set()
+        self.listener.shutdown(socket.SHUT_RDWR)
+        for thread in self.threads:
+            thread.join()
+        self.listener.close()
+        self.control.unlink(missing_ok=True)
+        self._end(state)
+
+    def __enter__(self) -> "FakeRadio":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    def _end(self, state: Optional[int] = None) -> None:
+        for ring in self.rings:
+            ring.end() if state is None else ring.end(state)
+            ring.close()
+        self.rings = []
+
+    def _channels(self) -> list:
+        """(file, center, decimation)"""
+        if self.settings["mode"] == "wide":
+            return [(self.wide_file, self.settings["center"], 1)]
+        return [(f"{self.rings_file}-{n}", self.settings[f"band{n}"], decimation) for n, decimation in enumerate(DECIMATIONS)]
+
+    def _make_blocks(self) -> list:
+        return [[block(center, decimation, self.settings["gain"], self.bits, step % STEPS, step >= STEPS, self.maker) for step in range(STEPS + BURSTS)]
+                for _, center, decimation in self._channels()]
+
+    def _begin(self) -> None:
+        blocks, channels, offset, rings = self._make_blocks(), self._channels(), 0, []
+        for file, center, decimation in channels:
+            part = int(self.size / decimation / sum(1 / decimation for _, _, decimation in channels)) // 256 * 256
+            repeat = 65536 if decimation == 1 else math.ceil(WIDE / decimation * 0.020 / 64) * 64
+            rings.append(SampleRing.create(str(file), str(self.memory), WIDE / decimation, center, repeat, self.bits, size=part, offset=offset))
+            offset += part
+        with self.writing:
+            self.rings, self.blocks = rings, blocks
+            self.number += 1
+            self.start, self.written, self.next_loss = time.monotonic(), 0, self.lose
+
+    def _write(self) -> None:
+        """In real time, a quarter of a block at once"""
+        parts, chosen, order = 4, 0, random.Random()
+        while not self.ends.wait(BLOCK / parts / 2):
+            with self.writing:
+                if not self.rings:
+                    continue
+                passed = time.monotonic() - self.start
+                if passed - self.written * BLOCK / parts > 0.2:   # this computer had no time
+                    self.start += passed - self.written * BLOCK / parts
+                while self.written * BLOCK / parts < passed and self.rings:
+                    part = self.written % parts
+                    if not part:
+                        place = int(passed / 1.5) % (2 * STEPS - 2)
+                        chosen = order.randrange(STEPS, STEPS + BURSTS) if order.random() < 0.05 else min(place, 2 * STEPS - 2 - place)
+                    lost = bool(self.lose) and passed > self.next_loss
+                    for ring, blocks in zip(self.rings, self.blocks):
+                        size = len(blocks[chosen]) // parts
+                        if lost:
+                            ring.lost(size // 2)
+                        else:
+                            ring.write(blocks[chosen][part * size:(part + 1) * size])
+                    if lost:
+                        self.next_loss += self.lose
+                    self.written += 1
+
+    def _gps(self) -> None:
+        sky, begun = Sky(), time.monotonic()
+        with open(self.nmea, "a", encoding="ascii") as file:
+            for n in range(1 << 62):
+                text = sky.position() + (sky.sky() if n % 4 == 0 else "")
+                if n % 20 == 0:
+                    text += sentence(f"PDSPC,{datetime.datetime.now(datetime.timezone.utc):%H%M%S.00},{random.gauss(-0.664, 0.002):.4f},10")
+                file.write(text)
+                file.flush()
+                if self.ends.wait(max(0.0, begun + (n + 1) / 2 - time.monotonic())):
+                    return
+
+    def _listen(self) -> None:
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._answer, args=(connection,), daemon=True).start()
+
+    def _answer(self, connection: socket.socket) -> None:
+        try:
+            with connection, connection.makefile("rw", encoding="utf-8", newline="\n") as file:
+                for line in file:
+                    try:
+                        answer = self.command(line)
+                    except Refused as problem:
+                        answer = f"error {problem}"
+                    file.write(answer + "\n")
+                    file.flush()
+        except OSError:
+            pass
+
+    def command(self, line: str) -> str:
+        word, *rest = line.split()
+        if word == "set":
+            self._set(rest)
+        elif word != "state" or rest:
+            raise Refused(f"unknown command {word}")
+        now = self.settings
+        return (f"ok mode={now['mode']} center={now['center']:.0f} rate={WIDE:.0f} gain={now['gain']:g} least_gain={GAINS[0]} most_gain={GAINS[1]} "
+                f"least_center={CENTERS[0]:.0f} most_center={CENTERS[1]:.0f} bits={self.bits} antenna=RX2 "
+                f"band0={now['band0']:.0f} band1={now['band1']:.0f} band2={now['band2']:.0f} number={self.number} busy={self.busy:d}")
+
+    def _set(self, words: list) -> None:
+        wanted = {}
+        for word in words:
+            key, _, value = word.partition("=")
+            if key not in KEYS:
+                raise Refused(f"unknown setting {key}")
+            wanted[key] = value if key == "mode" else float(value)
+        if not wanted:
+            raise Refused("nothing to set")
+        with self.changes:
+            new = self.settings | wanted
+            if "center" in wanted:
+                new |= {f"band{n}": self.settings[f"band{n}"] + wanted["center"] - self.settings["center"] for n in range(3) if f"band{n}" not in wanted}
+            if new["mode"] not in ("bands", "wide") or not CENTERS[0] <= new["center"] <= CENTERS[1] or not GAINS[0] <= new["gain"] <= GAINS[1]:
+                raise Refused("the radio cannot do that")
+            for n, decimation in enumerate(DECIMATIONS):
+                if abs(new[f"band{n}"] - new["center"]) + WIDE / decimation / 2 > WIDE / 2:
+                    raise Refused(f"band {n} is not inside the wide stream")
+            self.busy = True
+            try:
+                old, again = self.settings, set(wanted) != {"gain"}
+                if again:
+                    with self.writing:
+                        self._end()
+                    self.ends.wait(self.pauses[new["mode"] != old["mode"]])
+                refused, self.refuse = self.refuse, None
+                if not refused:
+                    self.settings = new
+                if again:
+                    self._begin()
+                else:
+                    self.blocks = self._make_blocks()
+                if refused:
+                    raise Refused(refused)
+            finally:
+                self.busy = False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--listen", default="127.0.0.1:8080", help="ADDRESS:PORT of the page. Default: %(default)s")
+    parser.add_argument("--mode", choices=("bands", "wide"), default="bands", help="to begin with. Default: %(default)s")
+    parser.add_argument("--lose", type=float, default=0, metavar="S", help="lose a few milliseconds of samples every S seconds")
+    parser.add_argument("--fail", type=float, default=0, metavar="S", help="the radio fails after S seconds, and comes again after 5")
+    parser.add_argument("--bytes", type=int, default=1 << 27, help="memory for the samples. Default: %(default)s")
+    arguments, others = parser.parse_known_args()   # the others are for the view, such as --view-only
+    ends = threading.Event()
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: ends.set())
+    with tempfile.TemporaryDirectory(prefix="radio-view-demo-", dir="/dev/shm") as name:
+        folder = Path(name)
+        print("making samples", flush=True)
+        radio = FakeRadio(folder, arguments.bytes, arguments.mode, lose=arguments.lose)
+        paths = {"memory": radio.memory, "rings": radio.rings_file, "wide": radio.wide_file, "gps": radio.nmea, "control": radio.control}
+        view = subprocess.Popen([sys.executable, "-m", "dsp_coproc_python.radio_view_1_0", "--listen", arguments.listen,
+                                 *(word for name, path in paths.items() for word in (f"--{name}", str(path))), *others])
+        fails = time.monotonic() + arguments.fail if arguments.fail else math.inf
+        try:
+            while not ends.wait(0.2) and view.poll() is None:
+                if time.monotonic() > fails:
+                    radio.close(FAILED)
+                    ends.wait(5)
+                    radio = FakeRadio(folder, arguments.bytes, arguments.mode, lose=arguments.lose)
+                    fails = time.monotonic() + arguments.fail
+        finally:
+            view.terminate()
+            code = view.wait()
+            radio.close()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

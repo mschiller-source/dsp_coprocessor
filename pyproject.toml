@@ -15,3 +15,6 @@ license-files = ["LICENSE", "licenses/*.txt"]
 
 [tool.setuptools]
 packages = ["dsp_coproc_python", "dsp_coproc_python.registers", "dsp_coproc_python.gnss"]
+
+[tool.setuptools.package-data]
+dsp_coproc_python = ["radio_view/*"]  # the page of radio_view_1_0.py

@@ -37,6 +37,17 @@ private:
     double fraction;
 };
 
+class meta_range_t {
+public:
+    meta_range_t(double first, double last, double difference = 0) : least(first), most(last), between(difference) {}
+    double start() const { return least; }
+    double stop() const { return most; }
+    double step() const { return between; }
+
+private:
+    double least, most, between;
+};
+
 struct tune_request_t {
     enum policy_t { POLICY_NONE = 'N', POLICY_AUTO = 'A', POLICY_MANUAL = 'M' };
     tune_request_t(double frequency = 0) : target_freq(frequency) {}
@@ -83,6 +94,10 @@ struct rx_metadata_t {
 class rx_streamer {
 public:
     using sptr = std::shared_ptr<rx_streamer>;
+    rx_streamer();
+    ~rx_streamer();
+    rx_streamer(const rx_streamer &) = delete;
+    rx_streamer &operator=(const rx_streamer &) = delete;
     size_t get_max_num_samps() const;
     size_t recv(void *buffer, size_t room, rx_metadata_t &metadata, double timeout, bool one_packet);
     void issue_stream_cmd(const stream_cmd_t &command);
@@ -106,11 +121,13 @@ public:
     double get_rx_rate(size_t channel);
     tune_result_t set_rx_freq(const tune_request_t &request, size_t channel);
     double get_rx_freq(size_t channel);
+    meta_range_t get_fe_rx_freq_range(size_t channel);
     void set_rx_antenna(const std::string &antenna, size_t channel);
     void set_rx_bandwidth(double bandwidth, size_t channel);
     void set_rx_agc(bool on, size_t channel);
     void set_rx_gain(double gain, size_t channel);
     double get_rx_gain(size_t channel);
+    meta_range_t get_rx_gain_range(size_t channel);
     rx_streamer::sptr get_rx_stream(const stream_args_t &arguments);
     wb_iface::sptr get_user_settings_iface(size_t channel);
 };
