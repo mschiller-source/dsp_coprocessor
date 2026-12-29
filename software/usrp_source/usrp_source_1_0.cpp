@@ -27,10 +27,12 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -188,9 +190,11 @@ constexpr double largest_change = 0.001;            /* ppm in each pause */
 constexpr double fast_change = 0.002;               /* the same in the fast gear */
 constexpr double smallest_change = 0.0005;          /* Less is not worth it */
 constexpr double far = 0.05;                        /* ppm. If the newest seconds are so far away from the value, it is wrong. Noise of 30 ns never does that */
-constexpr int64_t short_seconds = 10;               /* that are enough for the fast gear, and to see if the value is wrong */
+constexpr int64_t short_seconds = 10;               /* that are enough for the fast gear, and to see if a value is wrong that somebody has said */
 constexpr double wild = 0.2;                        /* ppm away from the median: such a second does not count, */
 constexpr double wild_deviations = 9;               /* if this is also so many times as far as half of the others are */
+/* For the slow gear. When it has measured a value, only so many seconds as the first number say that it is wrong. An oscillator changes slowly, so after 10 of
+ * them it would nearly always be the time of GPS that is wrong for a while, such as when the receiver loses its satellites and finds them again */
 constexpr int64_t least_seconds = 30, most_seconds = 120, seconds_between = 10;
 constexpr auto too_old = std::chrono::seconds(60);
 /* The file for the next start gets the first good value at once, and then a new one each minute: in a car the power just goes off */
@@ -827,7 +831,8 @@ private:
 /* How wrong the oscillator is, from the seconds of the GPS receiver on the board. The radio has counted how long they were.
  *
  * It has two gears, see namespace correction. It begins in the fast one, or in the slow one if somebody knows the value. It is slow as soon as there are 30 s
- * and the value is in use, and only fast again if the newest seconds are far away from it. The numbers come from a simulation with noise on the pulses */
+ * and the value is in use, and only fast again if the newest seconds are far away from it: 10 of them for a value that somebody has said, and 30 for one that
+ * GPS has measured. The numbers come from a simulation with noise on the pulses */
 class clock_average {
 public:
     /* The register of gps::CLOCK now, when it was read, and the ppm that are in use. Whether there is a new value */
@@ -854,9 +859,10 @@ public:
         keep(correction::most_seconds);
         if (length() < correction::short_seconds)
             return false;
-        if (has_value && is_far()) {
+        if (has_value && is_far(fast || given ? correction::short_seconds : correction::least_seconds)) {
             keep(correction::short_seconds);    /* What was before does not count any more */
             fast = true;
+            given = false;
         } else if (fast && has_value && length() >= correction::least_seconds && std::fabs(value - in_use) <= correction::largest_change) {
             fast = false;
         }
@@ -869,11 +875,13 @@ public:
     /* Somebody knows the value. GPS goes on from there */
     void begins_with(double ppm) {
         value = ppm;
-        has_value = true;
+        has_value = given = true;
         fast = false;
     }
 
     bool is_fast() const { return fast; }
+    /* GPS has not measured it yet */
+    bool is_given() const { return given; }
 
     /* Seconds in the last mean of the slow gear, once for each one, and otherwise 0. So the value has been measured, and is not only what somebody has said */
     int64_t take_measured() { return std::exchange(measured_seconds, 0); }
@@ -902,7 +910,7 @@ private:
     uint64_t last = 0;
     int64_t since = 0;          /* seconds since the value */
     int64_t measured_seconds = 0;
-    bool known = false, has_value = false, fast = true;
+    bool known = false, has_value = false, given = false, fast = true;
     double value = 0;
     std::chrono::steady_clock::time_point heard;
 
@@ -916,16 +924,17 @@ private:
 
     /* Both halves of the newest seconds are far away from the value, on the same side. One pulse that is wrong changes only one half, or both in opposite
      * directions, and so do all pulses if they are later from one on */
-    bool is_far() const {
+    bool is_far(int64_t wanted) const {
         measured halves[2] = {};
         int64_t taken = 0;
-        for (auto one = seconds.rbegin(); one != seconds.rend() && taken < correction::short_seconds; ++one) {
-            measured &half = halves[taken < correction::short_seconds / 2 ? 0 : 1];
+        for (auto one = seconds.rbegin(); one != seconds.rend() && taken < wanted; ++one) {
+            measured &half = halves[taken < wanted / 2 ? 0 : 1];
             half.count += one->count;
             half.excess += one->excess;
             taken += one->count;
         }
-        if (!halves[1].count) /* The newest one is very long, because the program was busy or there was no correction for a while */
+        /* There are not so many yet. Or the newest one is very long, because the program was busy or there was no correction for a while */
+        if (taken < wanted || !halves[1].count)
             return false;
         const double a = halves[0].ppm() - value, b = halves[1].ppm() - value;
         return std::min(a, b) > correction::far || std::max(a, b) < -correction::far;
@@ -956,8 +965,10 @@ private:
         }
         if (2 * sum.count < least())
             return false;
-        if (!fast && sum.count >= correction::least_seconds) /* also if that changes nothing, because the value was right */
+        if (!fast && sum.count >= correction::least_seconds) { /* also if that changes nothing, because the value was right */
             measured_seconds = sum.count;
+            given = false;
+        }
         if (has_value && std::fabs(sum.ppm() - value) <= correction::smallest_change)
             return false;
         value = std::round(sum.ppm() * 1e6) / 1e6;
@@ -1057,11 +1068,14 @@ private:
  * power goes off */
 class correction_memory {
 public:
-    /* Only an ordinary file: another one would take the place of /dev/null */
+    /* Another file would take the place of what is there. So it must not be /dev/null, or a log that somebody still needs */
     explicit correction_memory(const std::string &where) : path(where) {
         struct stat info;
-        if (!stat(path.c_str(), &info) && !S_ISREG(info.st_mode))
+        const bool there = !stat(path.c_str(), &info);
+        if (there && !S_ISREG(info.st_mode))
             throw failure(text("cannot keep the correction of the clock in %s: it is no ordinary file", path.c_str()));
+        if (there && info.st_size > most_bytes)
+            throw failure(text("cannot keep the correction of the clock in %s: there is something else in this file", path.c_str()));
         thread = std::thread([this] { work(); });
     }
 
@@ -1086,7 +1100,7 @@ public:
         }
         std::string reason = file ? "it is damaged" : std::strerror(errno);
         if (file) {
-            char bytes[200];    /* more than a line has */
+            char bytes[most_bytes];
             const std::string all(bytes, std::fread(bytes, 1, sizeof bytes, file)), first = all.substr(0, all.find('\n'));
             std::fclose(file);
             const std::vector<std::string> fields = is_right(first) ? fields_of(first) : std::vector<std::string>();
@@ -1114,6 +1128,7 @@ public:
     }
 
 private:
+    static constexpr int most_bytes = 200;      /* more than the line has */
     const std::string path;
     std::thread thread;
     std::mutex mutex;           /* for all below */
@@ -1125,6 +1140,13 @@ private:
     void work() {
         take_ordinary_priority();
         std::string problem;
+        const auto say = [&](const std::string &reason) {
+            if (!reason.empty() && reason != problem)
+                std::fprintf(stderr, "usrp_source: the correction of the clock is not kept for the next start in %s: %s\n", path.c_str(), reason.c_str());
+            problem = reason;
+        };
+        /* Whoever has made a mistake in the name wants to know it now, and not when there is something to write. The folder may still come */
+        say(access((path.substr(0, path.rfind('/') + 1) + ".").c_str(), W_OK | X_OK) ? std::strerror(errno) : "");
         for (std::unique_lock<std::mutex> lock(mutex);;) {
             wake.wait(lock, [this] { return ends || due; });
             due = false;
@@ -1132,10 +1154,7 @@ private:
             if (next.empty()) /* It ends, and all is written */
                 return;
             lock.unlock();
-            const std::string reason = write(text("$%s*%02X\n", next.c_str(), checksum(next)));
-            if (!reason.empty() && reason != problem)
-                std::fprintf(stderr, "usrp_source: the correction of the clock is not kept for the next start: %s\n", reason.c_str());
-            problem = reason;
+            say(write(text("$%s*%02X\n", next.c_str(), checksum(next))));
             lock.lock();
         }
     }
@@ -1352,8 +1371,14 @@ private:
         if (has_gps) {
             const uint64_t reading = usrp.read(gps::CLOCK);
             const auto now = std::chrono::steady_clock::now();
-            if (average.take(reading, now, current))
+            const bool given = average.is_given();
+            const double before = average.ppm(target);
+            if (average.take(reading, now, current)) {
                 target = average.ppm(target);
+                if (given && average.is_fast())
+                    std::fprintf(stderr, "usrp_source: the correction of the clock was wrong: %+.4f ppm, and GPS says %+.4f%s\n", before, target,
+                                 std::fabs(before + target) < correction::far ? ". Is its sign right?" : "");
+            }
             shown.fast = average.is_fast();
             const int64_t measured = average.take_measured();
             if (measured && memory)
@@ -1796,6 +1821,16 @@ void read_correction(const char *value, settings &wanted) {
     }
 }
 
+/* Whether both are names of one file, which may not be there yet */
+bool same_file(const std::string &a, const std::string &b) {
+    if (a.empty() || b.empty())
+        return false;
+    std::error_code error;
+    const auto place = [&](const std::string &name) { return std::filesystem::weakly_canonical(std::filesystem::absolute(name, error), error); };
+    const std::filesystem::path first = place(a);
+    return !first.empty() && first == place(b);
+}
+
 settings read_options(int argc, char **argv) {
     static const option options[] = {{"memory", 1, nullptr, 'm'}, {"bytes", 1, nullptr, 'b'},  {"cached", 0, nullptr, 'c'},  {"ring", 1, nullptr, 'r'},
                                      {"repeat", 1, nullptr, 'p'}, {"rate", 1, nullptr, 'R'},   {"center", 1, nullptr, 'C'},  {"gain", 1, nullptr, 'g'},
@@ -1844,7 +1879,8 @@ settings read_options(int argc, char **argv) {
         std::fputs("usrp_source: --correct is only for --channelizer, and --correction-log only for --correct\n", stderr);
         std::exit(2);
     }
-    if (!wanted.correction_memory.empty() && (!wanted.correct_with_gps || wanted.correction_memory == wanted.correction_log)) {
+    if (!wanted.correction_memory.empty() && (!wanted.correct_with_gps || same_file(wanted.correction_memory, wanted.correction_log) ||
+                                              same_file(wanted.correction_memory, wanted.gps))) {
         std::fputs("usrp_source: --correction-memory is only for --correct gps, and needs a file of its own\n", stderr);
         std::exit(2);
     }
@@ -1899,7 +1935,8 @@ void read_registers(radio &usrp, const settings &wanted, reception &running) {
  * to another frequency after that: samples would come, but nothing would be in them. The log is for the radio as it was, whose counters begin anew then.
  *
  * The correction of the clock begins anew in both cases, but with the error of the oscillator that it had, and what was measured: that does not change with
- * the settings. If somebody knows the error, it begins with that, and what was measured still says if it is right */
+ * the settings. If somebody knows the error, it begins with that, and what was measured still says if it is right. In the wide stream nothing is corrected, so
+ * there the samples go on, and the value is for the bands when they come back */
 std::string change(radio &usrp, const change_of_radio &wish, settings &now, const sample_memory &memory, reception &running) {
     if (running.correction) {
         running.correction->finish();   /* because its thread uses what changes now */
@@ -1907,6 +1944,22 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
     }
     const settings before = with(now, wish.from);
     settings wanted = with(now, wish.to);
+    if (!std::isnan(wish.ppm) && !before.channelizer && !wanted.channelizer && before.center == wanted.center) {
+        usrp.gain = before.gain;    /* The control socket may have changed it */
+        try {
+            if (wanted.gain != before.gain)
+                usrp.gain = usrp.set_gain(wanted.gain);
+        } catch (const failure &what) {
+            return what.what();
+        }
+        now = wanted;
+        running.clock->ppm = now.ppm = wish.ppm;
+        running.average.begins_with(now.ppm);
+        running.clock->fast = running.average.is_fast();
+        std::printf("correction of the clock: %+.4f ppm, when the bands are switched on\n", now.ppm);
+        std::fflush(stdout);
+        return "";
+    }
     const clock_average measured = running.average;
     if (!std::isnan(wish.ppm)) {
         wanted.ppm = wish.ppm;

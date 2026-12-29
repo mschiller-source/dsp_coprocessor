@@ -912,7 +912,8 @@ class Corrected(Program):
         self.assertEqual(client.state()["gear"], "fast")
         self.until(lambda text: re.search(r"\$change.*,-0\.(70|69)\d*\*", text.partition("$end")[2]))
         self.assertAlmostEqual(self.clock(client.state())[0], -0.7, delta=0.01)
-        self.stop(program)
+        program.send_signal(signal.SIGTERM)
+        self.assertEqual(program.communicate(timeout=PATIENCE)[1], "usrp_source: the correction of the clock was wrong: -0.8000 ppm, and GPS says -0.7000\n")
         log = read_logs(self.log)[1]
         self.assertEqual([change.ppm for change in log.changes[:3]], [-0.8, -0.798, -0.796])
         self.assertLess(log.raw_position(log.changes[1].first), 8 * 61440000)
@@ -937,14 +938,27 @@ class Corrected(Program):
         self.assertEqual([[change.ppm for change in log.changes] for log in logs], [[-0.73], [0.25], [0.25]])
 
     def test_ppm_in_the_wide_stream(self):
-        """There is no correction then, but it is not forgotten"""
-        program = self.start(correct="gps", clock="-0.73 0.9")
+        """There is no correction then, so the samples go on. But the value is not forgotten"""
+        program = self.start(correct="gps", clock="-0.73 0.9", STAND_IN_REFUSE="set_rx_gain 3 3")
         client = self.client(program)
         self.assertEqual(self.clock(client.state("set mode=wide")), (0, "fast"))
-        self.assertEqual(self.clock(client.state("set ppm=-0.73")), (-0.73, "slow"))
-        self.assertEqual(self.clock(client.state("set mode=bands")), (-0.73, "slow"))
-        first, second = self.check_log(self.stop(program), [(1582.5e6, CENTERS)] * 2)
-        self.assertEqual([log.changes[0].ppm for log in (first, second)], [0, -0.73])
+        ring = self.open("ring")
+        self.assertRegex(client.ask("set ppm=3 gain=33"), "^error .*set_rx_gain was refused")
+        self.assertEqual((client.state()["gain"], *self.clock(client.state())), ("50", 0, "fast"))
+        self.assertEqual(client.state("set gain=20")["gain"], "20")
+        state = client.state("set ppm=-0.72 band0=1575000000")
+        self.assertEqual((state["number"], state["gain"], state["band0"], *self.clock(state)), ("2", "20", "1575000000", -0.72, "slow"))
+        state = client.state("set gain=30 ppm=-0.73")
+        self.assertEqual((state["number"], state["gain"], *self.clock(state)), ("2", "30", -0.73, "slow"))
+        self.assertEqual(ring.state, RUNS)
+        ring.wait(ring.written + 100000, PATIENCE)
+        self.assertEqual(self.clock(client.state("set center=1590e6 ppm=-0.74")), (-0.74, "slow"))      # That needs a new ring
+        self.assertEqual((ring.state, client.state()["number"]), (ENDED, "3"))
+        self.assertEqual(self.clock(client.state("set mode=bands")), (-0.74, "slow"))
+        output = self.stop(program)
+        first, second = self.check_log(output, [(1582.5e6, CENTERS), (1590e6, [1582500000, *(center + 7500000 for center in CENTERS[1:])])])
+        self.assertEqual([log.changes[0].ppm for log in (first, second)], [0, -0.74])
+        self.assertIn("gain 30.0 dB\ncorrection of the clock: -0.7300 ppm, when the bands are switched on\n", output)
 
     def test_ppm_refused(self):
         """What is no error of an oscillator changes nothing. If the radio refuses the rest of the line, or the FPGA the value, all is as before"""

@@ -510,13 +510,13 @@ class Corrected(Bands):
         said = [re.sub(r"\d+ s", "N s", text) for text in re.findall(r"; correction [+-][\d.]+ ppm, (.*)\n", output)]
         return [text for text, before in zip(said, [None, *said]) if text != before]
 
-    def with_gps(self, clock: str, pulses: int, *options, correct: str = "gps") -> tuple:
-        """The changes until so many pulses are in the log, how many were there before each of them, and what the program has said"""
+    def with_gps(self, clock: str, pulses: int, *options, correct: str = "gps", said: str = "") -> tuple:
+        """The changes until so many pulses are in the log, how many were there before each of them, and what the program has said. said: on stderr"""
         self.log.unlink(missing_ok=True)
         program = self.start("--correct", correct, "--correction-log", str(self.log), "--report", "2", *options, STAND_IN_CLOCK=clock)
         self.until(program, lambda text: text.count("$pps") >= pulses)
         output, problems = self.stop(program)
-        self.assertEqual(problems, "")
+        self.assertEqual(problems, said)
         before = [text.count("$pps") for text in itertools.accumulate(self.log.read_text().split("$change")[:-1])]
         return [change.ppm for change in self.logged().changes], before, output
 
@@ -631,12 +631,22 @@ class Corrected(Bands):
         self.assertEqual(self.gears(output), ["slow, waits for GPS", "slow, from N s of GPS"])
 
     def test_wrong_precharge(self):
-        """GPS says so after 10 s, and then it goes to the right value as fast as without a precharge"""
-        errors, before, output = self.with_gps("-0.7 0.9", 110, correct="gps:-0.8")
+        """GPS says so after 10 s, and then it goes to the right value as fast as without a precharge. One line says that the value was wrong"""
+        wrong = "usrp_source: the correction of the clock was wrong: "
+        errors, before, output = self.with_gps("-0.7 0.9", 110, correct="gps:-0.8", said=wrong + "-0.8000 ppm, and GPS says -0.7000\n")
         self.assertEqual(errors[:3], [-0.8, -0.798, -0.796])
         self.assertTrue(9 < before[1] < 20, before)
         self.assertAlmostEqual(errors[-1], -0.7, delta=0.0009)
         self.assertEqual(self.gears(output), ["slow, waits for GPS", "fast, from N s of GPS", "slow, from N s of GPS"])
+        self.with_gps("-0.7 0.9", 25, correct="gps:0.7", said=wrong + "+0.7000 ppm, and GPS says -0.7000. Is its sign right?\n")
+
+    def test_time_of_gps_that_is_wrong_for_a_while(self):
+        """A value that GPS has measured over a long time does not get lost when the pulses are 80 ns later each second for 12 s, as in a tunnel"""
+        errors, _, output = self.with_gps("0.7 0.9 60.4 error 0.78,72.4 error 0.7", 130, correct="gps:0.7")
+        self.assertEqual(output.count("error at"), 2)
+        self.assertEqual(self.gears(output), ["slow, waits for GPS", "slow, from N s of GPS"])
+        self.assertGreater(len(errors), 1)
+        self.assertLess(max(abs(ppm - 0.7) for ppm in errors), 0.015)
 
     def test_one_wrong_pulse(self):
         """It is not so far off that it does not count, and moves the mean of 10 s by 0.09 ppm. But that is no reason to go fast"""
@@ -646,10 +656,12 @@ class Corrected(Bands):
         self.assertLess(max(abs(ppm - 0.7) for ppm in errors), 0.02)
 
     def test_after_a_time_without_pulses(self):
-        """The oscillator is far from where it was. The seconds from before do not count any more then"""
-        errors, _, output = self.with_gps("0.7 0.9 45 lost 0,46 error 0.77,80 found 0", 125, correct="gps:0.7")
-        self.assertGreater(np.diff(errors).round(6).tolist().count(0.002), 20, errors)
-        self.assertAlmostEqual(errors[-1], 0.77, delta=0.0009)
+        """The oscillator is far from where it was. When GPS has said so for some 30 s, the seconds from before do not count any more"""
+        errors, _, output = self.with_gps("0.7 0.9 45 lost 0,46 error 0.85,80 found 0", 160, correct="gps:0.7")
+        steps = np.diff(errors).round(6).tolist()
+        self.assertGreater(steps.count(0.002), 40, errors)
+        self.assertGreater(self.logged().changes[steps.index(0.002) + 1].first, (80 + 20) * 61440000)
+        self.assertAlmostEqual(errors[-1], 0.85, delta=0.0009)
         self.assertIn("no pulses from GPS", self.gears(output))
         self.assertEqual(self.gears(output)[-2:], ["fast, from N s of GPS", "slow, from N s of GPS"])
         self.assertLess(int(re.search(r"fast, from (\d+) s", output)[1]), 45)
@@ -689,17 +701,18 @@ class Corrected(Bands):
     def test_what_is_not_kept(self):
         """Only what GPS has measured in the slow gear. A value that somebody has said counts more than the file, but it is not measured"""
         before = sentence("ppm,-0.5,120,2026-12-29T10:03:11.250Z")
-        for correct, pulses, begin in (("gps", 5, -0.5), ("gps:0.7", 25, 0.7), ("gps:0.9", 25, 0.9)):
+        wrong = "usrp_source: the correction of the clock was wrong: +0.9000 ppm, and GPS says +0.7000\n"
+        for correct, pulses, begin, said in (("gps", 5, -0.5, ""), ("gps:0.7", 25, 0.7, ""), ("gps:0.9", 25, 0.9, wrong)):
             with self.subTest(correct=correct):
                 self.remembered.write_text(before)
-                self.assertEqual(self.with_gps("0.7 0.9", pulses, "--correction-memory", str(self.remembered), correct=correct)[0][0], begin)
+                self.assertEqual(self.with_gps("0.7 0.9", pulses, "--correction-memory", str(self.remembered), correct=correct, said=said)[0][0], begin)
                 self.assertEqual(self.remembered.read_text(), before)
 
     def test_memory_that_is_damaged(self):
         """Then it begins without it, and says why"""
         good = sentence("ppm,-0.5,120,2026-12-29T10:03:11.250Z")
         for content, reason in ((b"", "it is damaged"), (good[:-4].encode(), "it is damaged"), (good.replace("0.5", "0.6").encode(), "it is damaged"),
-                                (b"\0" * 60, "it is damaged"), (b"-0.5\n", "it is damaged"), (bytes(range(256)) * 9, "it is damaged"),
+                                (b"\0" * 60, "it is damaged"), (b"-0.5\n", "it is damaged"), (bytes(range(56, 256)), "it is damaged"),
                                 (sentence("ppm,-0.5").encode(), "it is damaged"), (sentence("pps,-0.5,120,x").encode(), "it is damaged"),
                                 (sentence("ppm,,120,x").encode(), "it is damaged"), (sentence("ppm,nan,120,x").encode(), "it is damaged"),
                                 (sentence("ppm,-49.5,120,x").encode(), "no oscillator is wrong by -49.5 ppm"),
@@ -714,13 +727,33 @@ class Corrected(Bands):
         output, _ = self.run_it("--seconds", "0.01", "--correct", "gps", "--correction-memory", str(self.remembered), STAND_IN_CLOCK="0.7 0.9")
         self.assertIn("on, -0.5000 ppm", output)
 
+    def test_file_of_somebody_else(self):
+        """What is in it stays: a log of yesterday, or the positions of a drive. Nor is it the same file as another option has, also if that is not there yet"""
+        yesterday = Path(self.memory).with_name("yesterday")
+        yesterday.write_text(nmea(points()[:3]))
+        before = yesterday.read_bytes()
+        for correct in ("gps", "gps:0.7"):
+            _, problems = self.start("--correct", correct, "--correction-memory", str(yesterday), STAND_IN_CLOCK="0.7 0.9").communicate(timeout=20)
+            self.assertEqual(problems, f"usrp_source: cannot keep the correction of the clock in {yesterday}: there is something else in this file\n")
+        self.assertEqual(yesterday.read_bytes(), before)
+        here, there = Path(self.memory).with_name("new.log"), Path(self.memory).with_name("link")
+        there.symlink_to(here.parent)
+        for option in ("--correction-log", "--gps"):
+            for name in (here, os.path.relpath(here), here.parent / "." / "x" / ".." / here.name, there / here.name):
+                with self.subTest(option=option, name=str(name)):
+                    program = self.start("--correct", "gps", option, str(here), "--correction-memory", str(name), STAND_IN_CLOCK="0.7 0.9")
+                    self.assertIn("needs a file of its own", program.communicate(timeout=20)[1])
+                    self.assertEqual((program.returncode, here.exists()), (2, False))
+
     def test_memory_fails(self):
-        """The samples and the correction go on, and it is said once"""
+        """The samples and the correction go on. It is said once, and that at the start and not only when there is something to write"""
         folder = self.remembered.with_name("stick")
+        said = f"usrp_source: the correction of the clock is not kept for the next start in {folder}/ppm: No such file or directory\n"
+        self.assertEqual(self.run_it("--seconds", "0.01", "--correct", "gps", "--correction-memory", str(folder / "ppm"), STAND_IN_CLOCK="0.7 0.9 0 lost 0")[1],
+                         said)
         program = self.start("--correct", "gps:0.7", "--correction-log", str(self.log), "--correction-memory", str(folder / "ppm"), STAND_IN_CLOCK="0.7 0.9")
-        self.assertEqual(program.stderr.readline(), "usrp_source: the correction of the clock is not kept for the next start: No such file or directory\n")
-        pulses = self.log.read_text().count("$pps")
-        self.until(program, lambda text: text.count("$pps") > pulses + 75)      # It has tried it again
+        self.assertEqual(program.stderr.readline(), said)
+        self.until(program, lambda text: text.count("$pps") > 115)      # It has tried it twice
         folder.mkdir()
         self.assertEqual(self.stop(program)[1], "")
         self.check([])
