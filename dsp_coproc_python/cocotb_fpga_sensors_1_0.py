@@ -46,10 +46,9 @@ class Xadc:
         self.places = [{0: 0}, {0: 0}, {0: 0}]  # for each of KINDS {word: number of its round}. 0 is there before the first one
         self.waiting = []                       # requests: (address, round)
         self.asked, self.owed = 0, False        # time of the last one, and whether it has no answer yet
-        self.answered = 0                       # time of the edge that took the last answer
+        self.answered = 0                       # time of the edge that took the last answer to a request
         self.again = False                      # the block has asked again without an answer: it cannot know to which one the next ones belong
         self.deaf = False                       # it takes no requests
-        self.uninvited = False                  # this answer is one that nobody has asked for
         self.measured = True
         self.source = lambda address: self.rng.randrange(0x0010, 0xFFF0)
         self._free, self._more = Event(), Event()
@@ -66,7 +65,7 @@ class Xadc:
             assert dut.o_enable.value == 1
             now, address = get_sim_time("ps"), dut.o_address.value.to_unsigned()
             assert address in NOW + HIGHEST + LOWEST, address
-            if not self.again and not self.uninvited and now - self.asked < (PATIENCE - 1) * self.period:
+            if not self.again and now - self.asked < (PATIENCE - 1) * self.period:
                 assert not self.owed and now - self.answered >= 2 * XADC_CLOCK, "a request before the last one has its answer and DRDY is low for a clock"
             self.asked, self.owed, self.again = now, True, self.owed
             if address == NOW[0]:
@@ -90,13 +89,13 @@ class Xadc:
                     value = self.source(address) if self.measured else 0xFFFF if address in LOWEST else 0
                     self._note(number, address, value)
                     await self.ready(value)
+                    self.answered = get_sim_time("ps")
                     self.owed = bool(self.waiting)
 
     async def ready(self, value: int):
         self.dut.i_ready.value, self.dut.i_data.value = 1, value
         await RisingEdge(self.dut.i_clk)
         self.dut.i_ready.value, self.dut.i_data.value = 0, self.rng.getrandbits(16)  # it only counts together with DRDY
-        self.answered = get_sim_time("ps")
 
     def _note(self, number: int, address: int, value: int):
         values = self.rounds[number].values
@@ -291,10 +290,7 @@ async def faults(dut):
             await FallingEdge(dut.i_clk)
             if not dut.i_ready.value and not xadc.waiting and not dut.o_enable.value:
                 await RisingEdge(dut.i_clk)
-                xadc.uninvited = True
-                await xadc.ready(rng.getrandbits(16))
-                await RisingEdge(dut.i_clk)
-                xadc.uninvited = False
+                await xadc.ready(rng.getrandbits(16))   # The next request can come at any time after it, as the block cannot know that it comes
         else:
             xadc.reset()
             await bench.anything(rng.randint(1, 200))
