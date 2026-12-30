@@ -3,12 +3,13 @@
  *
  * Records the samples of one or more rings into files, all from the same instant on. See usage(), sample_ring_1_0.h and docs/live_samples.md
  *
- * Four threads, so that a disk or a file server that is slow for a while holds up as little as possible:
+ * Several threads, so that a disk or a file server that is slow for a while holds up as little as possible:
  *
  *     main    looks after the rings: what the radio has lost, if new samples still come, and when it is over. It never waits for the files
  *     take    takes the samples out of the rings into the buffer, in the format of the files. When that is full it waits, and the rings are a second one
  *     store   writes the buffer into the files. It waits when they take no more
  *     keep    gets what is in the files onto the disk and its memory back, and then writes into recording.json how much that is
+ *     ask     only with --control: what the program with the radio says about the correction of its clock
  *
  * All files go on by steps of the same time. It is counted in the units of ring_reader_1_0.h, from the beginning of the files on.
  */
@@ -19,6 +20,7 @@
 #include <getopt.h>
 #include <inttypes.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -27,9 +29,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/timex.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -41,11 +45,14 @@ enum {
     MOST_PIECES = 1024,   /* of the buffer. More than one only if samples are missing between them, or at its end */
     PAGE = 4096,
     EARLY = 1 << 22,      /* bytes that a file gets until they are sent on their way to the disk */
+    MOST_ANSWERS = 1024,  /* about the correction, one a second, that wait until the files are that far too */
 };
 _Static_assert(sizeof(off_t) == 8, "a recording has more than 2 GB");
 static const double SAVE = 2.0;   /* seconds from one recording.json to the next */
 static const double BUFFER = 256; /* MB, if nobody says how much. But no more than a third of the memory that is available */
 static const double SHARE = 0.75; /* of the memory that is available: more than that the buffer never gets */
+static const double ASK = 1.0;    /* seconds from one question to the program with the radio to the next, and for its answer */
+static const double NEAR = 0.05;  /* ppm: so near to what GPS says, the correction has arrived. usrp_source takes the same number: correction::far */
 static const char DESCRIPTION[] = "recording.json", NEW_DESCRIPTION[] = "recording.json.new";
 
 typedef struct {
@@ -72,6 +79,14 @@ typedef struct {
 typedef struct {
     uint64_t position, place, units; /* place: from the beginning of the buffer */
 } piece;
+
+/* What the program with the radio has said about the correction of its clock */
+typedef struct {
+    uint64_t units;                  /* that were there when the answer had come. If there are more in the files, it was about these samples */
+    const char *mode;                /* off, gps or fixed */
+    double ppm;                      /* that were in use, if it is not off */
+    int unsettled;                     /* with gps: it was not there yet, or GPS had not measured anything. Also if that is only true for an answer before */
+} correction;
 
 typedef struct {
     ring_set rings;
@@ -100,6 +115,10 @@ typedef struct {
     int all_taken;                  /* the thread `take` has ended */
     int complete;
     char reason[256];               /* why it ends at `last`, or why the files do not work any more */
+    const char *control;            /* the socket of the program with the radio, or NULL */
+    correction first_said;          /* mode: NULL if there was no answer yet */
+    correction said[MOST_ANSWERS];  /* the oldest first. Those that nobody needs any more are not there */
+    size_t answers;
 } recording;
 
 static volatile sig_atomic_t stop;
@@ -135,6 +154,8 @@ static _Noreturn void usage(int code) {
           "  --report S         seconds from one line on the screen to the next: 10 if not given\n"
           "  --keep BYTES       ends when no more than that is free on the disk, also if other programs have filled it\n"
           "  --parent PID       ends as with SIGINT when the program that has started this one, with this process ID, has ended or was killed\n"
+          "  --control PATH     the socket of the program that writes these rings, usrp_source --control. Then recording.json also says if the clock\n"
+          "                     of the samples was corrected\n"
           "\n"
           "It ends with 0 if the recording is complete, with 3 if it is, but this program was too slow for some of the samples or to note all\n"
           "that the radio has lost, and with 1 if it has stopped early or could not begin.\n",
@@ -413,6 +434,138 @@ static void cannot_write(recording *it, const char *name) {
     pthread_mutex_unlock(&it->lock);
 }
 
+/* ------------------------------------------------------------ the thread `ask` ------------------------------------------------------------ */
+
+/* The answer of the program with the radio to `state`. 0 if there is none in time: a program that hangs must not hold up the end of a recording */
+static int get_state(const recording *it, char *answer, size_t size) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    const int whole = snprintf(address.sun_path, sizeof address.sun_path, "%s", it->control) < (int)sizeof address.sun_path;
+    const int link = whole ? socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) : -1;
+    if (link < 0)
+        return 0;
+    const double end = now() + ASK;
+    size_t length = 0;
+    char *last = NULL;
+    int good = connect(link, (const struct sockaddr *)&address, sizeof address) == 0 && send(link, "state\n", 6, MSG_NOSIGNAL) == 6;
+    while (good && !last) {
+        struct pollfd place = {link, POLLIN, 0};
+        if (poll(&place, 1, 50) > 0) {
+            const ssize_t part = recv(link, answer + length, size - length, 0);
+            good = part > 0; /* also if there is no more room */
+            last = good ? memchr(answer + length, '\n', (size_t)part) : NULL;
+            length += good ? (size_t)part : 0;
+        } else {
+            good = now() < end && !atomic_load(&it->over);
+        }
+    }
+    close(link);
+    if (last)
+        *last = 0;
+    return last != NULL;
+}
+
+/* NAN if this is no number */
+static double ppm_in(const char *text) {
+    char *end = NULL;
+    const double value = strtod(text, &end);
+    return end != text && !*end && fabs(value) < 1000 ? value + 0.0 : NAN; /* so that it is never -0 */
+}
+
+/* 0 if nobody knows: no program answers, or it is older than the word `correct` */
+static int ask_for_correction(const recording *it, correction *said) {
+    char answer[4096], *rest = NULL;
+    const char *mode = "", *correct = "", *ppm = "", *gear = "", *measured = "";
+    if (!get_state(it, answer, sizeof answer))
+        return 0;
+    const char *word = strtok_r(answer, " \r", &rest);
+    if (!word || strcmp(word, "ok"))
+        return 0;
+    while ((word = strtok_r(NULL, " \r", &rest))) {
+        if (!strncmp(word, "mode=", 5))
+            mode = word + 5;
+        else if (!strncmp(word, "correct=", 8))
+            correct = word + 8;
+        else if (!strncmp(word, "ppm=", 4))
+            ppm = word + 4;
+        else if (!strncmp(word, "gear=", 5))
+            gear = word + 5;
+        else if (!strncmp(word, "known_ppm=", 10))
+            measured = word + 10;
+    }
+    said->ppm = ppm_in(ppm);
+    const int known = !isnan(said->ppm);
+    if (!strcmp(correct, "off") || (*correct && !strcmp(mode, "wide"))) /* The wide stream is never corrected. What else is said is for later then */
+        said->mode = "off";
+    else if (known && !strcmp(correct, "gps"))
+        said->mode = "gps";
+    else if (known && !strcmp(correct, "fixed"))
+        said->mode = "fixed";
+    else
+        return 0;
+    /* In the fast gear it is on its way to the value. But if there are no more pulses then, as in a tunnel, it stays in this gear when it is there */
+    said->unsettled = !strcmp(said->mode, "gps") && !strcmp(gear, "fast") && !(fabs(said->ppm - ppm_in(measured)) <= NEAR);
+    return 1;
+}
+
+static void note(recording *it, correction said) {
+    pthread_mutex_lock(&it->lock);
+    said.unsettled |= it->answers && it->said[it->answers - 1].unsettled;
+    if (!it->first_said.mode)
+        it->first_said = said;
+    if (it->answers < MOST_ANSWERS)
+        it->said[it->answers++] = said;
+    pthread_mutex_unlock(&it->lock);
+}
+
+static void *ask(void *argument) {
+    recording *it = argument;
+    for (double next = now() + ASK; !atomic_load(&it->over); pause_for(0.05)) {
+        correction said;
+        if (now() < next)
+            continue;
+        next = now() + ASK;
+        if (ask_for_correction(it, &said)) {
+            said.units = ring_set_available(&it->rings);
+            note(it, said);
+        }
+    }
+    return NULL;
+}
+
+/* What was said last before the end of so many units of the files, with the lock. NULL if nobody knows. An answer counts as soon as there is a sample behind it:
+ * after other settings, or a new start of the program, it is about new rings, and these here get no more samples */
+static const correction *last_said(const recording *it, uint64_t units) {
+    size_t number = it->answers;
+    while (number && it->said[number - 1].units >= units)
+        number--;
+    return number ? &it->said[number - 1] : NULL;
+}
+
+/* What recording.json does not need any more, now that it is on the disk for so many units. Before that the files can still get shorter */
+static void forget_answers(recording *it, uint64_t units) {
+    pthread_mutex_lock(&it->lock);
+    const correction *last = last_said(it, units);
+    if (last) {
+        it->answers -= (size_t)(last - it->said);
+        memmove(it->said, last, it->answers * sizeof *last);
+    }
+    pthread_mutex_unlock(&it->lock);
+}
+
+/* For a line on the screen, behind the rest. Nothing if nobody knows */
+static void print_correction(recording *it, uint64_t units) {
+    pthread_mutex_lock(&it->lock);
+    const correction first = it->first_said, *last = last_said(it, units);
+    const double ppm = last ? last->ppm : 0;
+    const int unsettled = last && last->unsettled;
+    pthread_mutex_unlock(&it->lock);
+    if (last)
+        printf("; clock correction %s", first.mode);
+    if (last && strcmp(first.mode, "off"))
+        printf(", %.10g to %.10g ppm%s", first.ppm, ppm, unsettled ? ", not settled" : "");
+    putchar('\n');
+}
+
 /* ------------------------------------------------------------ the thread `take` ------------------------------------------------------------ */
 
 /* Waits until so many units fit into the buffer, and returns how many of them fit in one piece, and its place. 0 if the files do not work any more */
@@ -626,8 +779,16 @@ static int describe(recording *it, const char *state, const char *reason) {
     fprintf(out, "{\"program\": \"record_samples\",\n \"version\": 1,\n \"state\": \"%s\",\n \"reason\": \"%s\",\n \"seconds\": %.9f,\n", state, reason,
             (double)it->safe * it->unit);
     fprintf(out, " \"utc\": \"%s.%03dZ\",\n \"utc_remark\": \"%s. The time on the way from the radio is not taken off: some milliseconds, or as much as "
-                 "receive_samples was behind\",\n \"files\": [", utc, (int)((it->utc - floor(it->utc)) * 1000), clock);
+                 "receive_samples was behind\",\n ", utc, (int)((it->utc - floor(it->utc)) * 1000), clock);
     pthread_mutex_lock(&it->lock);
+    const correction *last = last_said(it, it->safe);
+    if (last) {
+        fprintf(out, "\"clock_correction\": {\"mode\": \"%s\"", it->first_said.mode);
+        if (strcmp(it->first_said.mode, "off"))
+            fprintf(out, ", \"ppm_first\": %.10g, \"ppm_last\": %.10g%s", it->first_said.ppm, last->ppm, last->unsettled ? ", \"settled\": false" : "");
+        fputs("},\n ", out);
+    }
+    fputs("\"files\": [", out);
     for (int n = 0; n < it->number; n++) {
         stream *from = &it->streams[n];
         const uint64_t samples = it->safe * from->unit;
@@ -663,10 +824,12 @@ static int describe(recording *it, const char *state, const char *reason) {
         good = 0;
         problem = errno;
     }
-    if (good)
+    if (good) {
         (void)fsync(it->directory); /* the new name. Not every file system can do that */
-    else
+        forget_answers(it, it->safe);
+    } else {
         unlinkat(it->directory, NEW_DESCRIPTION, 0);
+    }
     free(text);
     errno = problem;
     return good ? 0 : -1;
@@ -807,8 +970,9 @@ static void watch(recording *it, int limited, double silence, double report) {
         if (time < next)
             continue;
         next += report * ceil((time - next) / report + 1e-9);
-        printf("%.0f s: up to %.2f s behind, and the rings and the buffer hold %.1f s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s\n",
+        printf("%.0f s: up to %.2f s behind, and the rings and the buffer hold %.1f s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s",
                (double)copied * it->unit, behind, reach, lost.radio, lost.gaps, lost.recorder);
+        print_correction(it, copied);
         behind = 0; /* the most since the line before */
     }
 }
@@ -857,7 +1021,7 @@ int main(int argc, char **argv) {
     static const struct option options[] = {{"buffer", 1, 0, 'b'},
                                             {"memory", 1, 0, 'm'}, {"seconds", 1, 0, 's'}, {"format", 1, 0, 'f'}, {"silence", 1, 0, 'S'},
                                             {"report", 1, 0, 'r'}, {"parent", 1, 0, 'p'},  {"keep", 1, 0, 'k'},
-                                            {"help", 0, 0, 'h'},    {0, 0, 0, 0}};
+                                            {"control", 1, 0, 'c'}, {"help", 0, 0, 'h'},    {0, 0, 0, 0}};
     static recording it = {.directory = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER, .complete = 1};
     const char *memory_path = NULL;
     double seconds = 0, silence = 3, report = 10;
@@ -878,6 +1042,7 @@ int main(int argc, char **argv) {
         case 'r': report = number(optarg, "report"); break;
         case 'p': parent = (pid_t)number(optarg, "parent"); break;
         case 'k': it.spare = number(optarg, "keep"); break;
+        case 'c': it.control = optarg; break;
         case 'h': usage(0);
         default: usage(2);
         }
@@ -910,6 +1075,10 @@ int main(int argc, char **argv) {
     make_buffer(&it, buffer);
     check_room(&it, seconds);
     make_files(&it);
+    /* Before the first sample, so that also a recording of some milliseconds knows it. All samples are behind this answer */
+    correction said = {.units = 0};
+    if (it.control && ask_for_correction(&it, &said))
+        note(&it, said);
     choose_start(&it);
     count_losses(&it, 0, 0); /* a gap of now may reach into the recording */
     for (int n = 0; n < it.number; n++)
@@ -917,12 +1086,12 @@ int main(int argc, char **argv) {
     atomic_store(&it.last, UINT64_MAX);
     if (seconds > 0)
         end_at(&it, (uint64_t)llround(fmax(seconds / it.unit, 1)), 1, "the time is over");
-    pthread_t taker, storer, keeper;
+    pthread_t taker, storer, keeper, asker;
     if (start(&taker, take, &it)) /* before recording.json: a file server may be slow with that too, and then the buffer is there already */
         refuse(&it, "cannot make a thread");
     if (describe(&it, "running", "") < 0)
         refuse(&it, "cannot write %s/%s: %s", it.folder, DESCRIPTION, strerror(errno));
-    if (start(&storer, store, &it) || start(&keeper, keep, &it)) {
+    if (start(&storer, store, &it) || start(&keeper, keep, &it) || (it.control && start(&asker, ask, &it))) {
         fputs("record_samples: cannot make a thread\n", stderr);
         return 1; /* recording.json says that nothing was recorded */
     }
@@ -930,13 +1099,16 @@ int main(int argc, char **argv) {
     pthread_join(taker, NULL);
     pthread_join(storer, NULL);
     pthread_join(keeper, NULL);
+    if (it.control)
+        pthread_join(asker, NULL);
     const int written = finish(&it);
 
     const losses lost = count_losses(&it, it.safe, 0);
     if (it.complete)
         printf("complete: %s\n", it.reason);
-    printf("%.3f s in %s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s\n", (double)it.safe * it.unit, it.folder, lost.radio, lost.gaps,
+    printf("%.3f s in %s; lost by the radio %.4f s in %zu gaps, by the recorder %.4f s", (double)it.safe * it.unit, it.folder, lost.radio, lost.gaps,
            lost.recorder);
+    print_correction(&it, it.safe);
     if (lost.forgotten)
         fprintf(stderr, "record_samples: the places of %" PRIu64 " more gaps of the radio are not known\n", lost.forgotten);
     if (lost.recorder > 0)

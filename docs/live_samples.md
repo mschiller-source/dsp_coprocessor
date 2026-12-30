@@ -228,7 +228,8 @@ python -m dsp_coproc_python.gnss.drive_receiver_1_0 drive.csv
 **With the right frequency and rate:** the FPGA of the radio can also correct its oscillator before it makes the bands, with the
 [model above](#samples-as-if-the-oscillator-had-been-right) in hardware. `usrp_source --channelizer --correct gps --correction-log clock.log` does that with the GPS receiver on
 the board, and `--correct -0.73` with a value that is known. With `--correction-memory FILE` it begins with what GPS has measured the last time. The receiver
-for navigation satellites does not need it, but other signals do. Without `--correct` nothing changes. The
+for navigation satellites does not need it, but other signals do. Without `--correct` nothing changes, but with `--control` it can be
+[switched on and off](../software/usrp_source/README.md#switched-on-and-off-over-the-socket) at any time, also in the [web browser](radio_view.md#the-page). The
 [description of the program](../software/usrp_source/README.md#as-if-the-oscillator-had-been-right) says how accurate it is, and how to get the exact time of a sample.
 
 ## Over the network
@@ -385,6 +386,8 @@ kill %1
 - **`--keep 1e9`** leaves 1 GB of the disk free, for example if it is the one of the system. It looks every 2 s, so it also ends if other programs have filled the disk.
   Without `--seconds` the recording is complete then.
 - **When the power goes off,** the samples up to a few seconds before that can be used: `recording.json` is written again every 2 s, after its samples are on the disk.
+- **`--control /dev/shm/radio-control`,** the socket of `usrp_source --control`, lets it ask the program with the radio
+  [if the clock of the samples is corrected](#was-the-clock-corrected). Then `recording.json` says so, and each line too. The page always does that.
 - **`hard`** in the line with `mount` is what NFS does by itself: when the server is away for a moment, the program only waits. With `soft` that is an error, and the
   recording ends.
 - **An existing recording is never written over.** Other files may be in the folder, such as `radio.nmea` here.
@@ -417,6 +420,7 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `seconds` | How long the files are. In a `running` one they may be longer than this, and nobody knows what is in the rest |
 | `utc` | When the first sample came, by the clock of the computer. [Over a network](#when-something-breaks) that can be seconds after it was taken |
 | `utc_remark` | How exact that is, as far as Linux knows. A Raspberry Pi has no clock that goes on without power, so without a network this may be wrong by any amount |
+| `clock_correction` | [Whether the clock of the samples was corrected](#was-the-clock-corrected). Only if the program with the radio has said it |
 | `files` | An entry for each file, with what follows |
 | `name`, `format`, `rate`, `center`, `bits` | `rate` and `center` in Hz. `bits` is what the radio had for I and for Q each |
 | `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later. With `usrp_source --correct`, its [exact time](../software/usrp_source/README.md#the-log-of-the-correction) needs this number |
@@ -426,6 +430,34 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `lost_by_recorder` | `[first, count]` for each piece that was written over in the ring before it was in the file. In the file these are zeros too |
 
 There is nothing about the computer or the place in it.
+
+### Was the clock corrected?
+
+The oscillator of a radio is a bit off, and the FPGA of the radio [can correct that](../software/usrp_source/README.md#as-if-the-oscillator-had-been-right).
+`recording.json` says if it did so for these samples:
+
+```
+"clock_correction": {"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}
+```
+
+| | |
+| --- | --- |
+| `mode` | For all of the recording: `off`, `gps` (GPS measured the error of the oscillator all the time) or `fixed` (a value that somebody has given) |
+| `ppm_first` | The error that was corrected when the recording began, in ppm. Negative: the oscillator is too slow. `record_samples` asks for it just before the first sample |
+| `ppm_last` | The same at the end: the last answer that came before the last sample in the files. It asks once a second, so this can be a second old |
+| `settled` | `false` if the correction was not right for all of the recording: GPS had not measured the oscillator yet, or the value in use was still more than 0.05 ppm away from what GPS said. That is so in the first minute of `gps` if nothing was known before. Not there otherwise |
+
+- **These are the errors that were corrected,** and not what is left of them. In between it can have been any value: the
+  [log of the correction](../software/usrp_source/README.md#the-log-of-the-correction) has all of them.
+- **0 and 0 with `"settled": false`:** GPS was chosen, but there were no pulses yet. So nothing was corrected, as with `off`.
+- **With `off`** there are no numbers, and all frequencies are wrong by the error of the oscillator: 0.73 ppm are 1150 Hz at 1575.42 MHz. The wide stream is always `off`,
+  also if a correction was chosen for the bands.
+- **If `clock_correction` is not there, nobody knows.** The recording is older than this, or was made without `--control`, or `usrp_source` is older or did not answer.
+  Then the samples may be corrected or not.
+- **If the first answer comes late,** `ppm_first` is that one. So it is not from the beginning then.
+- **However the recording ends,** this is right for what is in the files. `record_samples` asks by itself, so it does not matter if the page or its server is gone. If the
+  program with the radio is gone, its last answer counts. An answer only counts if more samples came behind it in the same rings: other settings begin new rings, and what
+  is said about those is not about this recording. After a loss of power it is what was written the last time, up to a few seconds before, as with `seconds`.
 
 ## The radio
 

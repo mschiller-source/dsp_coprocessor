@@ -14,6 +14,7 @@ One recording is there from the beginning, for the analysis: PACKETS, as devices
 """
 import argparse
 import contextlib
+import copy
 import datetime
 import functools
 import json
@@ -52,7 +53,8 @@ HOME = 908.42e6, 916.0e6                   # Hz
 PACKETS = ((0.3012, 0, 0.0042), (0.3097, 0, 0.0018), (0.4425, 1, 0.0061), (0.4532, 1, 0.0018), (0.8031, 0, 0.0083), (0.8154, 0, 0.0018),
            (0.9250, 1, 0.0042), (1.2806, 0, 0.0025), (1.2871, 0, 0.0025), (1.6518, 1, 0.0096), (1.6655, 1, 0.0018))    # begin, frequency, seconds
 GAP = 1.4, 0.0256                          # seconds: where it begins, and how long it is
-KEYS = ("mode", "center", "band0", "band1", "band2", "gain")
+KEYS = ("mode", "center", "band0", "band1", "band2", "gain", "correct", "ppm")
+OSCILLATOR = -0.664                        # ppm: how wrong that of the radio is
 
 
 def _hump(frequency: np.ndarray, center: float, width: float, strength: float) -> np.ndarray:
@@ -185,6 +187,7 @@ def make_recording(place: Path) -> Path:
     (folder / "recording.json").write_text(json.dumps({
         "program": "record_samples", "version": 1, "state": "complete", "reason": "the time is over", "seconds": SECONDS,
         "utc": begun.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "utc_remark": "The clock of the computer. The samples were made by the demonstration",
+        "clock_correction": {"mode": "gps", "ppm_first": -0.6632, "ppm_last": -0.6635},
         "files": files}, indent=1))
     return folder
 
@@ -273,6 +276,60 @@ class Refused(Exception):
     """The answer is an error"""
 
 
+class Clock:
+    """The correction of the clock of the radio, as usrp_source says it. Nothing happens to the samples"""
+    FIRST, MOST, SPEED, NEAR = 10, 120, 0.02, 0.05          # seconds of GPS, ppm a second in the fast gear, and ppm that are no reason for it
+
+    def __init__(self, there: bool = True):
+        self.there, self.begun = there, time.monotonic()    # begun: since when GPS measures the oscillator
+        self.mode, self.start, self.since = "off", 0.0, 0.0  # with which ppm the correction has begun, and when
+
+    def known(self) -> Optional[tuple]:
+        """What GPS says about the oscillator: ppm, and out of how many seconds"""
+        passed = time.monotonic() - self.begun
+        return (OSCILLATOR + 0.001 * math.sin(passed / 30), int(min(passed, self.MOST))) if passed >= self.FIRST else None
+
+    def now(self) -> tuple:
+        """(ppm, gear, seconds of GPS)"""
+        known = self.known()
+        if self.mode == "fixed":
+            return self.start, "fixed", 0
+        if known is None:
+            return self.start, "slow" if self.start else "fast", 0
+        way, done = known[0] - self.start, self.SPEED * (time.monotonic() - max(self.since, self.begun + self.FIRST))
+        if abs(way) < self.NEAR or done >= abs(way):
+            return known[0], "slow", known[1]
+        return self.start + math.copysign(done, way), "fast", known[1]
+
+    def changed(self, mode: Optional[str], ppm: Optional[float]) -> "Clock":
+        new, mode = copy.copy(self), mode or self.mode
+        if mode not in ("off", "gps", "fixed"):
+            raise Refused("correct is off, gps or fixed")
+        if mode == "off":
+            if ppm is not None:
+                raise Refused("the correction of the clock is off, so there is no ppm to set")
+        elif not self.there:
+            raise Refused("the image of this FPGA has no correction of the clock")
+        elif ppm is None:
+            ppm, gear, _ = self.now()
+            if self.mode == "off" or gear == "fast":
+                ppm, _ = self.known() or (None, 0)
+            if ppm is None and mode == "fixed":
+                raise Refused("nobody knows yet how wrong the oscillator is, so correct=fixed needs a value for ppm")
+        elif not abs(ppm) <= 50:
+            raise Refused("ppm can be from -50 to 50")
+        new.mode, new.start, new.since = mode, ppm or 0.0, time.monotonic()
+        return new
+
+    def words(self) -> str:
+        known, words = self.known(), [f"correct={self.mode} correct_there={self.there:d}"]
+        if self.mode != "off":
+            words.append("ppm={:.6g} gear={} gps_seconds={}".format(*self.now()))
+        if known:
+            words.append("known_ppm={:.6g} known_seconds={}".format(*known))
+        return " ".join(words)
+
+
 class FakeRadio:
     """In the place of usrp_source. folder: gets the rings radio-0 to radio-2 and samples, the memory, the socket control, and radio.nmea"""
 
@@ -284,6 +341,7 @@ class FakeRadio:
         self.size, self.pauses, self.lose, self.bits = size, pauses, lose, bits
         self.maker = np.random.default_rng(seed)
         self.board: Optional[Board] = Board()                   # None: as a program that is older than these requests
+        self.clock: Optional[Clock] = Clock()                   # None: the same
         self.connections = []
         self.settings = {"mode": mode, "center": USUAL_CENTER, "gain": 50.0, **{f"band{n}": band for n, band in enumerate(USUAL_BANDS)}}
         self.number, self.busy, self.refuse = 0, False, None    # refuse: the next change ends with this text
@@ -379,7 +437,7 @@ class FakeRadio:
             for n in range(1 << 62):
                 text = sky.position() + (sky.sky() if n % 4 == 0 else "")
                 if n % 20 == 0:
-                    text += sentence(f"PDSPC,{datetime.datetime.now(datetime.timezone.utc):%H%M%S.00},{random.gauss(-0.664, 0.002):.4f},10")
+                    text += sentence(f"PDSPC,{datetime.datetime.now(datetime.timezone.utc):%H%M%S.00},{random.gauss(OSCILLATOR, 0.002):.4f},10")
                 file.write(text)
                 file.flush()
                 if self.ends.wait(max(0.0, begun + (n + 1) / 2 - time.monotonic())):
@@ -418,19 +476,23 @@ class FakeRadio:
         now = self.settings
         return (f"ok mode={now['mode']} center={now['center']:.0f} rate={WIDE:.0f} gain={now['gain']:g} least_gain={GAINS[0]} most_gain={GAINS[1]} "
                 f"least_center={CENTERS[0]:.0f} most_center={CENTERS[1]:.0f} bits={self.bits} antenna=RX2 "
-                f"band0={now['band0']:.0f} band1={now['band1']:.0f} band2={now['band2']:.0f} number={self.number} busy={self.busy:d}")
+                f"band0={now['band0']:.0f} band1={now['band1']:.0f} band2={now['band2']:.0f} "
+                f"{self.clock.words() + ' ' if self.clock else ''}number={self.number} busy={self.busy:d}")
 
     def _set(self, words: list) -> None:
         wanted = {}
         for word in words:
             key, _, value = word.partition("=")
-            if key not in KEYS:
+            if key not in KEYS or key in ("correct", "ppm") and not self.clock:
                 raise Refused(f"unknown setting {key}")
-            wanted[key] = value if key == "mode" else float(value)
+            wanted[key] = value if key in ("mode", "correct") else float(value)
         if not wanted:
             raise Refused("nothing to set")
         with self.changes:
-            new = self.settings | wanted
+            clock, others = self.clock, {key: value for key, value in wanted.items() if key not in ("correct", "ppm")}
+            if others != wanted:
+                clock = clock.changed(wanted.get("correct"), wanted.get("ppm"))
+            new = self.settings | others
             if "center" in wanted:
                 new |= {f"band{n}": self.settings[f"band{n}"] + wanted["center"] - self.settings["center"] for n in range(3) if f"band{n}" not in wanted}
             if new["mode"] not in ("bands", "wide") or not CENTERS[0] <= new["center"] <= CENTERS[1] or not GAINS[0] <= new["gain"] <= GAINS[1]:
@@ -440,14 +502,15 @@ class FakeRadio:
                     raise Refused(f"band {n} is not inside the wide stream")
             self.busy = True
             try:
-                old, again = self.settings, set(wanted) != {"gain"}
+                # In the mode `wide`, the correction is only for later
+                old, again = self.settings, bool(set(others) - {"gain"}) or clock is not self.clock and new["mode"] == "bands"
                 if again:
                     with self.writing:
                         self._end()
                     self.ends.wait(self.pauses[new["mode"] != old["mode"]])
                 refused, self.refuse = self.refuse, None
                 if not refused:
-                    self.settings = new
+                    self.settings, self.clock = new, clock
                 if again:
                     self._begin()
                 else:

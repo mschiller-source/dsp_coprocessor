@@ -1,8 +1,8 @@
 // Copyright (c) 2026, Matthew Schiller
 // SPDX-License-Identifier: BSD-2-Clause
 //
-// The page of radio_view_1_0.py: spectrum and waterfall, settings of the radio, GPS. What the server sends is in docs/radio_view.md.
-// It asks nobody but its own server for anything. The place of the antenna only leaves it when somebody clicks on the link to the map.
+// The page of radio_view_1_0.py: spectrum and waterfall, and settings of the radio. What the server sends is in docs/radio_view.md.
+// It asks nobody but its own server for anything. The other tabs are in recordings_1_0.js, analysis_1_0.js and status_1_0.js, which come before this file.
 "use strict";
 
 const MHZ = 1e6;
@@ -23,7 +23,6 @@ const SILENCE = 7000;                              // ms without any event, alth
 const LINES = 1000;                                // of the waterfall that are kept
 const DRAG = 8;                                    // pixels of CSS: what is shorter is a click
 const REST = 200;                                  // ms that a range has to stay before the server is asked for it, while somebody still moves it
-const SYSTEMS = ["GPS", "Galileo", "GLONASS", "BeiDou", "QZSS", "SBAS"];
 
 const $ = id => document.getElementById(id);
 
@@ -36,6 +35,8 @@ function setText(element, text) {
 const minus = text => text.replace("-", "\u2212");
 const asSentence = text => text.charAt(0).toUpperCase() + text.slice(1);  // the programs behind the server begin with a small letter
 const levelText = (value, digits = 1) => minus(value.toFixed(digits));
+const measuredPpm = value => `${levelText(value, 3)} ppm`;                // no more than that is known: README of usrp_source
+const givenPpm = value => String(Number(value.toFixed(4)));              // as somebody types it
 const clock = seconds => new Date(seconds * 1000).toISOString().slice(11, 19);
 
 // Hz as MHz: every digit that is there, and at least so many
@@ -114,7 +115,8 @@ function connect() {
   });
   on("radio", takeRadio);
   on("spectrum", takeSpectrum);
-  on("gps", takeGps);
+  on("gps", radioStatus.takeGps);
+  on("status", radioStatus.take);
   on("recording", recordings.take);
   opened = performance.now();
   mine.onerror = () => {
@@ -148,7 +150,7 @@ function say(text) {
 setInterval(() => {
   // A computer that was switched off, or a phone that slept, does not end a connection
   if (source && performance.now() - heard > SILENCE) disconnected("The server says nothing");
-  if (source) missesGps(opened);
+  if (source) radioStatus.missesGps(opened);
   showState();
 }, 1000);
 
@@ -207,6 +209,8 @@ function takeRadio(event) {
   settings.known.center = radio.center;
   settings.known.gain = radio.gain;
   settings.known.mode = radio.mode;
+  settings.known.correct = radio.correction ? radio.correction.mode : undefined;
+  settings.known.ppm = settings.known.correct === "fixed" ? radio.correction.ppm : undefined;
   showState();
   showChannels();
   showSettings();
@@ -226,13 +230,14 @@ function showState() {
   document.body.classList.toggle("old", Boolean(lost));
   document.body.classList.toggle("waits", Boolean(!lost && radio && (changing || !radio.running)));
 
-  let notice = "";
-  if (lost) notice = `${lost}. Trying again`;
-  else if (radio && radio.problem) notice = asSentence(radio.problem);
-  else if (performance.now() < saidUntil) notice = said;
+  // What is too warm can stay so for hours, and must not hide the rest
+  const passing = performance.now() < saidUntil ? said : "", wrong = lost ? "" : radioStatus.notice();
+  const notice = lost ? `${lost}. Trying again` : [wrong, radio && radio.problem ? asSentence(radio.problem) : passing].filter(Boolean).join(". ");
   setText($("notice"), notice);
+  $("notice").classList.toggle("wrong", Boolean(wrong));
   $("notice").hidden = !notice;
   recordings.show();
+  radioStatus.show();
 
   if (!radio) return;
   showZoom();
@@ -1221,13 +1226,16 @@ function setUpOptions() {
 // known: what the server says. typed: what somebody has written into a field and not sent yet; nothing that the server says changes it.
 // accepted: the server took the new settings, and what it says next has them
 const settings = {known: {}, typed: {}, checked: {}, sending: false, accepted: false, answer: "", bad: false};
-const NUMBERS = ["center", ...BANDS, "gain"];
+const NUMBERS = ["center", ...BANDS, "gain"], FIELDS = [...NUMBERS, "ppm"];
+const CORRECTED_RATE = 61440000;    // samples a second: with another one the FPGA makes no subchannels, and corrects nothing
 
 let waterfallBefore = "";   // what the waterfall showed before a preset that is not sent yet, for Undo
 
-function forget() {
+// all: otherwise the choice of the correction stays, for the presets, which say nothing about it
+function forget(all = true) {
+  const kept = all ? [] : Object.entries(settings.typed).filter(([field]) => field === "correct" || field === "ppm");
   waterfallBefore = "";
-  settings.typed = {};
+  settings.typed = Object.fromEntries(kept);
   settings.checked = {};
 }
 
@@ -1237,8 +1245,15 @@ function hertz(text) {
   return match ? Math.round(Number(match[1]) * MHZ) : NaN;
 }
 
-const toNumber = (field, text) => field === "gain" ? /^\d+(\.\d*)?(\s*dB)?$/i.test(text.trim()) ? parseFloat(text) : NaN : hertz(text);
-const toText = (field, value) => !Number.isFinite(value) ? "" : field === "gain" ? String(value) : megahertz(value);
+// Also with the minus that this page writes
+const ppm = text => /^[-+]?(\d+(\.\d*)?|\.\d+)(\s*ppm)?$/i.test(text.trim().replace("\u2212", "-")) ? parseFloat(text.trim().replace("\u2212", "-")) : NaN;
+
+function toNumber(field, text) {
+  if (field === "ppm") return ppm(text);
+  return field === "gain" ? /^\d+(\.\d*)?(\s*dB)?$/i.test(text.trim()) ? parseFloat(text) : NaN : hertz(text);
+}
+
+const toText = (field, value) => !Number.isFinite(value) ? "" : field === "ppm" ? givenPpm(value) : field === "gain" ? String(value) : megahertz(value);
 
 // What a field has now: what was typed, or what the server says. Subchannels that nobody typed move with the center
 function valueOf(field) {
@@ -1258,30 +1273,79 @@ const rateOf = field => {
 function limits(field) {
   if (!radio) return null;
   if (field === "gain") return radio.gain_range || null;
+  if (field === "ppm") return radio.correction ? [-radio.correction.most, radio.correction.most] : null;
   if (field === "center") return radio.center_range || null;
   const center = valueOf("center"), room = (radio.rate - rateOf(field)) / 2;
   return Number.isFinite(center) && Number.isFinite(room) ? [center - room, center + room] : null;
 }
 
 function wrong(field) {
-  if (settings.typed[field] === undefined) return "";
+  if (field === "ppm" ? !isFixed() : settings.typed[field] === undefined) return "";
   const value = valueOf(field), range = limits(field);
-  if (!Number.isFinite(value)) return field === "gain" ? "A number of dB, such as 50" : "A number of MHz with a point, such as 1575.42";
+  if (!Number.isFinite(value)) {
+    return {gain: "A number of dB, such as 50", ppm: "A number of ppm, such as \u22120.73"}[field] || "A number of MHz with a point, such as 1575.42";
+  }
   if (range && (value < range[0] || value > range[1])) {
-    const [low, high] = range.map(limit => toText(field, limit));
-    return `Has to be from ${low} to ${high} ${field === "gain" ? "dB" : BANDS.includes(field) ? "MHz with this center" : "MHz"}`;
+    const [low, high] = range.map(limit => minus(toText(field, limit)));
+    return `Has to be from ${low} to ${high} ${{gain: "dB", ppm: "ppm"}[field] || (BANDS.includes(field) ? "MHz with this center" : "MHz")}`;
   }
   return "";
 }
 
-const changed = field => settings.typed[field] !== undefined && valueOf(field) !== settings.known[field];
+const changed = field => settings.typed[field] !== undefined && valueOf(field) !== settings.known[field] && (field !== "ppm" || isFixed());
+
+// ---- Correction of the clock ----
+
+// Why it cannot be switched in this mode, null: it can, "": it cannot, but that is said elsewhere
+function whyNotCorrected(mode) {
+  const it = radio && radio.correction;
+  if (!it) return radio && Number.isFinite(radio.center) ? "usrp_source is too old for it: compile it again" : "";
+  if (it.there === false) return radio.mode === "wide" && radio.rate !== CORRECTED_RATE ? "Only with 61.44 MSPS" : "This FPGA image cannot do it";
+  if (mode === "wide") return "Not with Full radio";
+  return it.there ? null : "Not known yet if this radio can do it";
+}
+
+const canCorrect = () => whyNotCorrected(settings.typed.mode || settings.known.mode) === null;
+// What is chosen here, or what the radio has
+const correctNow = () => canCorrect() && settings.typed.correct || settings.known.correct;
+const isFixed = () => canCorrect() && correctNow() === "fixed";
+const isOtherCorrection = () => canCorrect() && (correctNow() !== settings.known.correct || changed("ppm"));
+
+function showCorrect() {
+  const why = whyNotCorrected(settings.typed.mode || settings.known.mode), now = correctNow(), it = radio && radio.correction;
+  document.querySelectorAll("input[name=correct]").forEach(input => {
+    input.checked = input.value === now;
+    input.disabled = why !== null;
+  });
+  $("ppm-value").hidden = now !== "fixed";
+  $("ppm").disabled = why !== null;
+  const inUse = now === "gps" && settings.known.correct === "gps" && Number.isFinite(it.ppm) ? measuredPpm(it.ppm) : "";
+  setText($("ppm-hint"), why || (now === "fixed" ? "Error of the oscillator. Negative: too slow" : inUse));
+}
+
+function chooseCorrect(value) {
+  const {correct, ppm: known} = settings.known, it = radio.correction;
+  delete settings.typed.correct;
+  delete settings.typed.ppm;
+  settings.checked.ppm = false;
+  if (value !== correct) settings.typed.correct = value;
+  // Whoever goes on without GPS begins with what it has said. In the fast gear the value in use is only on its way to that
+  if (value === "fixed" && !Number.isFinite(known)) {
+    const best = [it.gear === "fast" ? null : it.ppm, it.known_ppm].find(Number.isFinite);
+    if (best !== undefined) settings.typed.ppm = givenPpm(best);
+  }
+  $("ppm").value = settings.typed.ppm || toText("ppm", known);
+  answer("");
+  showSettings();
+}
 
 function showSettings() {
   const possible = Boolean(radio && radio.control), busy = settings.sending || settings.accepted || Boolean(radio && radio.changing);
   $("fields").disabled = !possible || settings.sending || settings.accepted;
   setText($("settings-note"), !radio || possible ? "Any change but the gain interrupts the samples, and programs that use them begin again."
     : radio.running ? "They can only be looked at from here." : "They cannot be changed while the radio does not run.");
-  for (const field of NUMBERS) {
+  showCorrect();
+  for (const field of FIELDS) {
     const input = $(field), typed = settings.typed[field] !== undefined;
     // Never what somebody is writing, and not a field that somebody is just about to write into
     if (!typed && document.activeElement !== input) {
@@ -1293,6 +1357,7 @@ function showSettings() {
     if (error) input.setAttribute("aria-invalid", "true");
     else input.removeAttribute("aria-invalid");
     input.classList.toggle("changed", changed(field));
+    if (field === "ppm") continue;
     const range = limits(field);
     let help = range ? range.map(limit => toText(field, limit)).join("\u2013") : "";
     if (changed(field) && Number.isFinite(settings.known[field])) help = `now ${toText(field, settings.known[field])}`;
@@ -1303,7 +1368,7 @@ function showSettings() {
   }
   const mode = settings.typed.mode || settings.known.mode;
   document.querySelectorAll("input[name=mode]").forEach(input => { input.checked = input.value === mode; });
-  const anything = NUMBERS.some(changed) || (settings.typed.mode !== undefined && settings.typed.mode !== settings.known.mode);
+  const anything = NUMBERS.some(changed) || isOtherCorrection() || (settings.typed.mode !== undefined && settings.typed.mode !== settings.known.mode);
   $("apply").disabled = !anything || busy || Boolean(lost);
   setText($("apply"), busy ? "Changing" : "Apply");
   $("undo").disabled = !Object.keys(settings.typed).length;
@@ -1320,7 +1385,7 @@ function setUpSettings() {
   let isPressing = false;
   addEventListener("mousedown", event => { isPressing = Boolean(event.target.closest("#presets, #undo")); }, true);
   addEventListener("mouseup", () => { isPressing = false; }, true);
-  for (const field of NUMBERS) {
+  for (const field of FIELDS) {
     const input = $(field);
     input.addEventListener("input", () => {
       settings.typed[field] = input.value;
@@ -1334,12 +1399,13 @@ function setUpSettings() {
       if (settings.typed[field] !== undefined) {
         // Written back to what it was: as if nothing had been written. With a new center it means that this subchannel stays where it is
         if (valueOf(field) === settings.known[field] && !(BANDS.includes(field) && settings.typed.center !== undefined)) delete settings.typed[field];
-        for (const other of NUMBERS) if (settings.typed[other] !== undefined) settings.checked[other] = true;
+        for (const other of FIELDS) if (settings.typed[other] !== undefined) settings.checked[other] = true;
       }
       showSettings();
     });
     input.addEventListener("keydown", event => {
       if (event.key !== "Escape") return;
+      if (field === "ppm") return chooseCorrect("fixed");     // what it began with
       delete settings.typed[field];
       settings.checked[field] = false;
       input.value = toText(field, valueOf(field));
@@ -1352,6 +1418,7 @@ function setUpSettings() {
     answer("");
     showSettings();
   }));
+  document.querySelectorAll("input[name=correct]").forEach(input => input.addEventListener("change", () => chooseCorrect(input.value)));
   $("undo").addEventListener("click", () => {
     const before = waterfallBefore;
     forget();
@@ -1361,7 +1428,7 @@ function setUpSettings() {
   });
   document.querySelectorAll("#presets button").forEach(button => button.addEventListener("click", () => {
     const {waterfall, ...preset} = PRESETS[button.dataset.preset], before = waterfallBefore || choice.waterfall;
-    forget();
+    forget(false);
     waterfallBefore = before;
     chooseWaterfall(waterfall);
     for (const [field, value] of Object.entries(preset)) {
@@ -1369,8 +1436,9 @@ function setUpSettings() {
       if (field !== "mode") $(field).value = settings.typed[field];
     }
     // The mode stays typed even if the radio has it: somebody else can change it before this is sent
-    if ((radio && radio.changing) || settings.typed.mode !== settings.known.mode || NUMBERS.some(changed)) answer(`Filled in: ${button.textContent}. Apply sends it to the radio.`);
-    else {
+    if ((radio && radio.changing) || settings.typed.mode !== settings.known.mode || NUMBERS.some(changed) || isOtherCorrection()) {
+      answer(`Filled in: ${button.textContent}. Apply sends it to the radio.`);
+    } else {
       forget();
       answer("The radio is there already.");
     }
@@ -1385,15 +1453,15 @@ function setUpSettings() {
 // Whether the last event about the radio has these settings already. If a change took only some milliseconds, it comes before the answer to it
 function isKnown(wanted) {
   const {known} = settings, same = (value, now) => value === undefined || value === null || value === now;
-  return Boolean(radio) && !radio.changing && ["mode", "center", "gain"].every(name => same(wanted[name], known[name])) &&
+  return Boolean(radio) && !radio.changing && ["mode", "center", "gain", "correct", "ppm"].every(name => same(wanted[name], known[name])) &&
     (wanted.bands || []).every((center, n) => same(center, known[BANDS[n]]));
 }
 
 // sure: also if it ends a recording
 async function send(sure = false) {
   if ($("apply").disabled) return;
-  for (const field of NUMBERS) settings.checked[field] = true;
-  const first = NUMBERS.find(field => wrong(field));
+  for (const field of FIELDS) settings.checked[field] = true;
+  const first = FIELDS.find(field => wrong(field));
   if (first) {
     showSettings();
     $(first).focus();
@@ -1408,6 +1476,7 @@ async function send(sure = false) {
     const all = wanted.center !== undefined && BANDS.every(field => Number.isFinite(valueOf(field)));
     if (all || BANDS.some(changed)) wanted.bands = BANDS.map(field => all || changed(field) ? valueOf(field) : null);
   }
+  if (isOtherCorrection()) Object.assign(wanted, {correct: correctNow()}, isFixed() ? {ppm: valueOf("ppm")} : {});
   if (!sure && recordings.askToEnd(wanted)) return;
   settings.sending = true;
   answer("");
@@ -1429,105 +1498,6 @@ async function send(sure = false) {
   settings.sending = false;
   showState();
   showSettings();
-}
-
-// ---- GPS ----
-
-let gpsHeard = 0;  // when the last event came, or 0
-
-// The server only sends these events when it was started with --gps
-function missesGps(since) {
-  if (!lost && !gpsHeard && performance.now() - since > 5000) setText($("gps-state"), "The server knows of no GPS receiver (its option --gps)");
-}
-
-function takeGps(event) {
-  gpsHeard = performance.now();
-  setText($("fact-oscillator"), Number.isFinite(event.oscillator) ? `${levelText(event.oscillator, 2)} ppm` : "–");
-  const position = event.position, satellites = event.satellites || [], notes = [];
-  if (!Number.isFinite(event.heard)) notes.push("Nothing heard from the receiver yet");
-  else if (event.heard > 5) notes.push(`Nothing heard from the receiver for ${duration(event.heard)}`);
-  else {
-    if (!position) notes.push("The receiver has no position");
-    if (!satellites.length) notes.push("It gives no list of satellites");
-    else if (event.satellites_age > 10) notes.push(`The list of satellites is ${duration(event.satellites_age)} old`);
-  }
-  setText($("gps-state"), notes.join(". "));
-  $("position").hidden = !position;
-  if (position) {
-    const {latitude, longitude} = position, number = (value, digits, unit) => Number.isFinite(value) ? `${levelText(value, digits)}${unit}` : "–";
-    setText($("place"), `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`);  // with a minus that other programs understand too
-    const map = $("map");
-    map.hidden = false;
-    map.href = `https://www.openstreetmap.org/?mlat=${latitude.toFixed(5)}&mlon=${longitude.toFixed(5)}#map=17/${latitude.toFixed(5)}/${longitude.toFixed(5)}`;
-    setText($("height"), number(position.height, 1, " m"));
-    setText($("speed"), number(position.speed, 1, " m/s"));
-    // Many receivers count only to 12 in the sentence with the position. The list has them all
-    setText($("used"), number(satellites.filter(satellite => satellite.used).length || position.used, 0, ""));
-    setText($("hdop"), number(position.hdop, 1, ""));
-    setText($("gps-time"), position.time ? `${position.time.slice(0, 10)} ${position.time.slice(11, 19)} UTC` : "–");
-  }
-  showSatellites(satellites);
-}
-
-let rowsOf = "";
-
-function showSatellites(satellites) {
-  const place = satellite => (SYSTEMS.indexOf(satellite.system) + SYSTEMS.length + 1) % (SYSTEMS.length + 1);
-  const number = satellite => Number(satellite.name.replace(/\D/g, ""));
-  const sorted = [...satellites].sort((a, b) => place(a) - place(b) || number(a) - number(b));
-  const table = $("satellites");
-  table.hidden = !sorted.length;
-  const names = sorted.map(satellite => `${satellite.system} ${satellite.name}`).join();
-  // New rows only for other satellites: so nothing that somebody has marked or is reading goes away
-  if (names !== rowsOf) {
-    rowsOf = names;
-    table.querySelectorAll("tbody").forEach(body => body.remove());
-    const cell = (row, kind = "td", name = "") => {
-      const element = document.createElement(kind);
-      if (name) element.className = name;
-      row.append(element);
-      return element;
-    };
-    let system = null, body = null;
-    for (const satellite of sorted) {
-      if (satellite.system !== system) {
-        system = satellite.system;
-        body = table.createTBody();
-        const row = body.insertRow(), head = cell(row, "th");
-        row.className = "system";
-        Object.assign(head, {colSpan: 5, scope: "rowgroup", textContent: system});
-        head.append(document.createElement("span"));
-      }
-      const row = body.insertRow();
-      row.dataset.name = satellite.name;
-      cell(row).textContent = satellite.name;
-      const strength = document.createElement("div"), track = document.createElement("div"), bar = document.createElement("div");
-      strength.className = "strength";
-      track.className = "track";
-      bar.className = "bar";
-      track.append(bar);
-      strength.append(document.createElement("b"), track);
-      cell(row).append(strength);
-      cell(row, "td", "number");
-      cell(row, "td", "number");
-      cell(row);
-    }
-  }
-  const rows = table.querySelectorAll("tbody tr[data-name]");
-  sorted.forEach((satellite, n) => {
-    const row = rows[n], heardIt = Number.isFinite(satellite.cn0);
-    row.className = satellite.used ? "used" : heardIt ? "tracked" : "unheard";
-    setText(row.querySelector("b"), heardIt ? satellite.cn0.toFixed(0) : "–");
-    row.querySelector(".bar").style.width = heardIt ? `${Math.min(100, Math.max(0, satellite.cn0 / 55 * 100))}%` : "0";
-    setText(row.cells[2], Number.isFinite(satellite.elevation) ? `${levelText(satellite.elevation, 0)}°` : "–");
-    setText(row.cells[3], Number.isFinite(satellite.azimuth) ? `${levelText(satellite.azimuth, 0)}°` : "–");
-    setText(row.cells[4], satellite.used ? "used" : heardIt ? "tracked" : "in view");
-  });
-  table.querySelectorAll("tr.system").forEach(row => {
-    const own = sorted.filter(satellite => satellite.system === row.firstChild.firstChild.data);
-    const used = own.filter(satellite => satellite.used).length, tracked = own.filter(satellite => Number.isFinite(satellite.cn0)).length;
-    setText(row.querySelector("span"), `${used} used of ${tracked} tracked`);
-  });
 }
 
 // ---- Begin ----

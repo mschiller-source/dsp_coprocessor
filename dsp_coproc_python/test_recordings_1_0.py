@@ -31,6 +31,7 @@ from dsp_coproc_python.gnss.recorded_rings_1_0 import RecordedRings
 from dsp_coproc_python.radio_view_1_0 import Server, View, read_arguments
 from dsp_coproc_python.recordings_1_0 import Download, Job, Place, Recording, Recordings, Traffic, megahertz, part_of
 from dsp_coproc_python.sample_ring_1_0 import FAILED
+from dsp_coproc_python.test_radio_status_1_0 import Talker
 from dsp_coproc_python.test_radio_view_1_0 import LONG, Page, Served, until
 from dsp_coproc_python.test_radio_view_1_0 import Radio as Carrier
 from dsp_coproc_python.test_record_samples_1_0 import RATES, Radio, build, samples
@@ -74,6 +75,23 @@ class Words(unittest.TestCase):
                          [GPS_FILE, "2026-12-29_122807Z_1561.098MHz_5.12MSPS.sc8", GPS_FILE.replace(".sc8", "_2.sc8"), GPS_FILE.replace(".sc8", "_3.sc8"),
                           "2026-12-29_122807Z_1575.420MHz_56MSPS.sc8"])
         self.assertEqual(found.description, "2026-12-29_122807Z_recording.json")
+
+    def test_correction_of_the_clock(self):
+        """In the description, also in the beginning of one that is too long to be read"""
+        gps = {"mode": "gps", "ppm_first": 0, "ppm_last": -0.7312}
+        early = gps | {"settled": False}
+        for clock, expected in ((gps, gps), (early, early), (gps | {"settled": True}, gps), ({"mode": "off"}, {"mode": "off"}),
+                                ({"mode": "off", "ppm_first": 5}, {"mode": "off"}), (None, None)):
+            content = described(clock_correction=clock) | {"files": [entry()]}
+            content["files"] = content.pop("files")         # record_samples has them last
+            for large in (False, True):
+                with self.subTest(clock=clock, large=large):
+                    self.assertEqual(Recording(json.dumps(content).encode(), large).clock_correction, expected)
+        self.assertIsNone(Recording(json.dumps(described(entry())).encode()).clock_correction)
+        for wrong in ({}, [], "gps", 5, {"mode": "on"}, {"mode": None}, {"mode": ["gps"]}, {"mode": "gps"}, gps | {"ppm_last": None}, gps | {"ppm_first": "0"},
+                      gps | {"ppm_first": True}, gps | {"ppm_last": 1001}, gps | {"settled": None}, gps | {"settled": 0}, {"ppm_first": 0, "ppm_last": 0}):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                Recording(json.dumps(described(entry(), clock_correction=wrong)).encode())
 
     def test_ranges(self):
         for text, part in ((None, None), ("", None), ("bytes=0-0", (0, 1)), ("bytes=0-", (0, 100)), ("bytes=10-19", (10, 10)), ("bytes=99-", (99, 1)),
@@ -164,6 +182,23 @@ class Words(unittest.TestCase):
                 self.assertNotIn("/mnt", json.dumps(job.result))
 
 
+    def test_what_it_says_about_the_clock(self):
+        line = "1 s: up to 0.01 s behind, and the rings and the buffer hold 0.5 s; lost by the radio 0.0100 s in 2 gaps, by the recorder 0.0000 s"
+        end = "1.200 s in /x/F; clock correction off, 5 to 5 ppm; lost by the radio 0.0100 s in 2 gaps, by the recorder 0.5000 s"
+        for text, expected in (("", None), ("; clock correction off", {"mode": "off"}),
+                               ("; clock correction fixed, -0.73 to -0.73 ppm", {"mode": "fixed", "ppm_first": -0.73, "ppm_last": -0.73}),
+                               ("; clock correction gps, 0 to 1.2e-05 ppm", {"mode": "gps", "ppm_first": 0, "ppm_last": 1.2e-5}),
+                               ("; clock correction gps, 0 to -0.188 ppm, not settled", {"mode": "gps", "ppm_first": 0, "ppm_last": -0.188, "settled": False})):
+            with self.subTest(text=text):
+                job = Job(Place("NAS", "/x", None), "F", [0], 1.0, 30.72, [])
+                self.assertIsNone(job.describe()["clock_correction"])
+                job.take(line + text + "\n")
+                self.assertEqual((job.describe()["clock_correction"], job.describe()["gaps"]), (expected, 2))
+                job.take(end + text + "\n")
+                job.finish(0)
+                self.assertEqual((job.result["clock_correction"], job.result["seconds"], job.result["state"]), (expected, 1.2, "complete"))
+
+
 class Program(Served):
     """With record_samples"""
     @classmethod
@@ -236,7 +271,8 @@ class Files(Program):
         self.serve()
         self.assertEqual(self.list(), {"recordings": [], "away": []})
         make(self.nas / "one", entry(lost_by_radio=[[5, 1536], [9999, 1536]], unlisted_gaps_of_radio=3, lost_by_recorder=[[1, 15360]]),
-             entry(1, 500, "sc16", 5.12e6, 1561.098e6), seconds=1.23456, utc_remark="The clock of the computer. A time server had set it")
+             entry(1, 500, "sc16", 5.12e6, 1561.098e6), seconds=1.23456, utc_remark="The clock of the computer. A time server had set it",
+             clock_correction={"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312})
         make(self.places["SD card"] / "Fenster \u00fc%2F?#", entry(rate=61.44e6), utc="2026-12-29T12:28:08.000Z", state="stopped", reason="stopped by a signal")
         make(self.nas / "third", entry(rate=2e6), utc="2020-01-01T00:00:00.000Z", state="running",
              utc_remark="The clock of the computer. No time server had set it, so nobody knows how wrong it was")
@@ -244,7 +280,8 @@ class Files(Program):
         self.assertEqual(second, {
             "place": "NAS", "folder": "one", "url": "/recordings/NAS/one", "utc": "2026-12-29T12:28:07.912Z", "clock_set": True,
             "seconds": 1.235, "state": "complete",
-            "reason": "the time is over", "problem": None, "lost_by_radio": 0.0002, "gaps": 5, "lost_by_recorder": 0.001, "bytes": 3000, "files": [
+            "reason": "the time is over", "problem": None, "lost_by_radio": 0.0002, "gaps": 5, "lost_by_recorder": 0.001,
+            "clock_correction": {"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, "bytes": 3000, "files": [
                 {"channel": 0, "center": 1575.42e6, "rate": 15.36e6, "bytes": 2000, "name": GPS_FILE, "url": "/recordings/NAS/one/samples-0.sc8"},
                 {"channel": 1, "center": 1561.098e6, "rate": 5.12e6, "bytes": 1000, "name": "2026-12-29_122807Z_1561.098MHz_5.12MSPS.sc8",
                  "url": "/recordings/NAS/one/samples-1.sc16"}],
@@ -253,6 +290,7 @@ class Files(Program):
                          ("SD card", "Fenster \u00fc%2F?#", "/recordings/SD%20card/Fenster%20%C3%BC%252F%3F%23", "stopped",
                           "it was stopped, or the view of the radio has ended", "wide"))
         self.assertEqual((third["state"], third["files"][0]["channel"], third["clock_set"]), ("interrupted", None, False))
+        self.assertEqual((first["clock_correction"], third["clock_correction"]), (None, None))          # Nobody knows
         self.assertIn("the power went off", third["reason"])
         for each in (first, second, third):     # All addresses lead somewhere
             for file in (*each["files"], each["description"]):
@@ -283,7 +321,7 @@ class Files(Program):
         good = described(entry())
         for name, change in (("program", "other"), ("version", 2), ("state", "good"), ("state", None), ("seconds", -1), ("seconds", "1"), ("seconds", True),
                              ("utc", "2026-13-29T12:28:07.912Z"), ("utc", "today"), ("utc", 5), ("files", []), ("files", {}), ("files", [1]), ("reason", None),
-                             ("files", [entry()] * 17)):
+                             ("clock_correction", {"mode": "gps"}), ("files", [entry()] * 17)):
             wrong[f"{name} {str(change)[:9]}".replace("/", "")] = json.dumps(good | {name: change})
         for number, change in enumerate((
                 {"name": "../outside/samples-0.sc8"}, {"name": "/etc/passwd"}, {"name": "samples-1.sc8"}, {"name": "samples-0.sc16"},
@@ -815,6 +853,52 @@ class Recorded(Program):
         last = page.next("recording", true=lambda event: event["last"] and event["last"]["wanted"])["last"]
         self.assertEqual((last["state"], last["reason"]), ("stopped", "it was stopped"))
 
+    def says(self, words: str) -> Talker:
+        """In the place of usrp_source --control. words: about the correction of the clock, or nothing for an old one"""
+        talker = Talker(self.folder / "control", lambda line: self.STATE + talker.words if line == "state" else "error no")
+        talker.words = words
+        self.addCleanup(talker.close)
+        return talker
+
+    STATE = ("ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=70000000 most_center=6000000000 bits=8 antenna=RX2 "
+             "band0=1575420000 band1=1561098000 band2=1601718750 number=1 busy=0 ")
+
+    def test_corrected(self):
+        """The program with the radio says it to record_samples. The page gets it while it records, for the last one, in the list, and in the download"""
+        radio, talker = self.radio(), self.says("correct=gps correct_there=1 ppm=-0.7 gear=slow gps_seconds=30")
+        self.serve("--control", str(self.folder / "control"))
+        page = self.page()
+        self.assertIsNone(page.next("recording")["clock_correction"])
+        self.record({"place": "NAS", "channels": [0]})
+        event = page.next("recording", true=lambda event: event["clock_correction"])
+        self.assertEqual((event["running"], event["clock_correction"]), (True, {"mode": "gps", "ppm_first": -0.7, "ppm_last": -0.7}))
+        talker.words = talker.words.replace("-0.7", "-0.71")
+        expected = {"mode": "gps", "ppm_first": -0.7, "ppm_last": -0.71}
+        page.next("recording", true=lambda event: event["clock_correction"] == expected)
+        # The radio is tuned, and corrects nothing any more. Its old rings end
+        self.stop_radio()
+        talker.words = "correct=off correct_there=1"
+        time.sleep(1.2)
+        radio.end()
+        last = page.next("recording", true=lambda event: event["last"])["last"]
+        self.assertEqual((last["state"], last["reason"], last["clock_correction"]), ("complete", "the settings were changed, or the program with the radio has ended", expected))
+        found, = self.list()["recordings"]
+        self.assertEqual(found["clock_correction"], expected)
+        self.assertEqual(json.loads(self.ask("GET", found["description"]["url"])[2])["clock_correction"], expected)
+        self.check(found, (0,))
+        self.radio()
+        for words, expected in (("correct=off correct_there=0", {"mode": "off"}), ("", None)):
+            with self.subTest(words=words):
+                talker.words = words
+                folder = self.record({"place": "NAS", "channels": [0], "seconds": 0.2})["folder"]
+                last = page.next("recording", true=lambda event, folder=folder: event["last"] and event["last"]["folder"] == folder)["last"]
+                self.assertEqual((last["clock_correction"], self.list()["recordings"][0]["clock_correction"]), (expected, expected))
+        # Nobody answers any more
+        talker.close()
+        self.record({"place": "NAS", "channels": [0], "seconds": 0.2})
+        until(lambda: not self.view.recordings.job)
+        self.assertIsNone(self.list()["recordings"][0]["clock_correction"])
+
     def test_by_hand_with_16_bits(self):
         self.radio(bits=12)
         self.serve()
@@ -865,8 +949,8 @@ class Recorded(Program):
         """New rings, so the recording is over. If the radio fails, it says so"""
         self.serve()
         page = self.page()
-        for number, (state, seconds, expected) in enumerate(((None, None, ("complete", "the radio was tuned, or its program has ended")),
-                                                             (None, 50, ("stopped", "the radio was tuned, or its program has ended")),
+        for number, (state, seconds, expected) in enumerate(((None, None, ("complete", "the settings were changed, or the program with the radio has ended")),
+                                                             (None, 50, ("stopped", "the settings were changed, or the program with the radio has ended")),
                                                              (FAILED, None, ("stopped", "the radio has failed")))):
             with self.subTest(state=state, seconds=seconds):
                 radio = self.radio()
@@ -1246,9 +1330,11 @@ class Recorded(Program):
     def test_the_view_ends(self):
         """However that happens, the recording ends too, and its files are right. Ctrl+C gets to all programs of a terminal at once"""
         self.radio()
+        talker = self.says("")
         for number, everybody in ((signal.SIGTERM, False), (signal.SIGINT, True), (signal.SIGKILL, False), (signal.SIGHUP, True)):
             with self.subTest(number=number):
-                program = self.start()
+                program = self.start("--control", str(self.folder / "control"))
+                talker.words = f"correct=gps ppm=-0.{number + 10}"
                 folder = self.record({"place": "NAS", "channels": [0, 1, 2]})["folder"]
                 recorder, = self.recorders(folder)
                 self.assertEqual(os.getpriority(os.PRIO_PROCESS, recorder), os.getpriority(os.PRIO_PROCESS, 0))    # The view has a lower one
@@ -1261,6 +1347,8 @@ class Recorded(Program):
                 about = json.loads((self.nas / folder / "recording.json").read_text())
                 self.assertEqual((about["state"], about["reason"]), ("complete", "stopped by a signal"))
                 self.assertGreater(about["seconds"], 0.3)
+                ppm = float(f"-0.{number + 10}")                    # What record_samples knows about the clock does not end with the view
+                self.assertEqual(about["clock_correction"], {"mode": "gps", "ppm_first": ppm, "ppm_last": ppm})
         self.serve()
         found = self.list()["recordings"]
         self.assertEqual((len(found), {each["state"] for each in found}), (4, {"complete"}))

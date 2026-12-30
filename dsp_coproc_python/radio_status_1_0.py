@@ -17,6 +17,9 @@ from dsp_coproc_python.fpga_version_1_0 import FpgaVersion
 
 THERMAL = Path("/sys/class/thermal")
 ZONES = "cpu-thermal", "cpu_thermal", "x86_pkg_temp"    # of the processor: the first two on a Raspberry Pi, the last one on a PC
+MODEL = Path("/proc/device-tree/model")     # which computer this is. A PC has no such file
+# Degrees Celsius, from which on a Raspberry Pi makes its processor slower: "Frequency management and thermal control" in its documentation
+PI_SLOWS_DOWN = 80
 EVERY = 5.0                                 # seconds from one question for the sensors to the next. The radio is not read more often either
 OLD = 30.0                                  # seconds, after which a value is none any more
 PATIENCE, LONGEST = 3.0, 8192               # for an answer: seconds, and bytes
@@ -51,6 +54,14 @@ def temperature_of_computer(folder: Path = THERMAL) -> tuple:
     return "waiting" if warmest is None else "known", warmest
 
 
+def slows_down(model: Path = MODEL) -> Optional[int]:
+    """The degrees Celsius from which on this computer makes itself slower. None if nobody knows: for a PC, 80 are nothing special"""
+    with contextlib.suppress(OSError):
+        if model.read_bytes().startswith(b"Raspberry Pi"):
+            return PI_SLOWS_DOWN
+    return None
+
+
 class Said(NamedTuple):
     """By the program with the radio, all over one connection"""
     state: Optional[str]                    # of all that comes from the radio. None: each part has its own
@@ -68,7 +79,7 @@ class Status:
         self.path, self.link, self.due = path, None, 0.0
         self.close()                                            # said is always replaced as a whole, because the other thread reads it
         self.asked = -math.inf                                  # when ask() was ready the last time
-        self.told, self.computer, self.computer_due = {}, ("waiting", None), 0.0
+        self.told, self.computer, self.computer_due, self.slows_down = {}, ("waiting", None), 0.0, slows_down(MODEL)
 
     # ------------------------------------------------------------ the socket ------------------------------------------------------------
 
@@ -179,7 +190,7 @@ class Status:
             self.computer, self.computer_due = temperature_of_computer(THERMAL), now + EVERY - 0.1
         state, warmth = self.computer
         return {"radio": self._part(said, "radio", {"temperature": ("radio", DEGREES)}), "fpga": self._part(said, "fpga", FPGA), "version": self._image(said),
-                "computer": {"state": state, "temperature": {"now": warmth, "lowest": None, "highest": None}}}
+                "computer": {"state": state, "temperature": {"now": warmth, "lowest": None, "highest": None}, "slows_down": self.slows_down}}
 
     def tell(self, viewers: list, send: Callable) -> None:
         """Every page gets what is new for it. To call every second, and when there is a new page. send: gets a page and the content"""

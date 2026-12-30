@@ -5,7 +5,8 @@
  * that it refuses. The numbers of samples and of clocks are right to the last bit. Samples are not in it.
  *
  *     STAND_IN_CLOCK    "-0.0213 0.25 40 shift 30,60 lost 0": the oscillator is 0.0213 ppm too slow, and 0.25 seconds pass each time that the program
- *                       asks for the state, which is register 113. So a test does not take as long as with a radio. With 0 instead, the time goes
+ *                       asks for the state, which is register 113. While the correction is off, nobody does that, and then they pass each time that
+ *                       it asks how long the seconds of GPS were. So a test does not take as long as with a radio. With 0 instead, the time goes
  *                       on as on the clock of the computer. Behind it is what happens after how many of these seconds, in this order:
  *                       error: from now on the oscillator is wrong by so many ppm
  *                       shift: the next pulse of the GPS receiver comes so many us too late
@@ -41,7 +42,7 @@ public:
     void write(uint32_t number, uint32_t value);
     uint64_t read(uint32_t number);
     /* The register of the oscillator monitor: good seconds, and periods of 100 MHz in them */
-    uint64_t measured() const { return uint64_t{good_seconds} << 48 | (periods & 0xFFFFFFFFFFFF); }
+    uint64_t measured();
     /* The radio chip goes off and on, and comes back with samples of full scale, as the real one does */
     void stream_opens() { saturated |= correction_on; }
     /* Somebody takes samples. The number of the first one, if the correction is on: each stream begins a block later than the one before */

@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
-"""The program for the USRP and the view in a web browser, both as they are, one beside the other. The radio is the stand-in for UHD, which receives a carrier:
-so whatever is tuned, the carrier has to be at its own frequency in the spectrum"""
+"""The program for the USRP, the view in a web browser and the one that records, all as they are, one beside the other. The radio is the stand-in for UHD, which
+receives a carrier: so whatever is tuned, the carrier has to be at its own frequency in the spectrum"""
 import http.client
 import json
 import os
@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from typing import Callable, Optional
 
 from dsp_coproc_python.gnss.test_track_file_1_0 import nmea, points
 from dsp_coproc_python.radio_view_demo_1_0 import USUAL_BANDS, USUAL_CENTER
@@ -52,11 +53,11 @@ class Together(unittest.TestCase):
                           "--control", self.folder / "control", "--gps", self.folder / "radio.nmea", STAND_IN_CARRIER=f"{CARRIER} {LEVEL}",
                           STAND_IN_GPS=f"40 {self.folder / 'sent'}", STAND_IN_SATELLITES=str(self.folder / "sky"), **environment)
 
-    def view(self) -> tuple:
+    def view(self, *options) -> tuple:
         """The program, and its port"""
         program = self.start(sys.executable, "-u", "-m", "dsp_coproc_python.radio_view_1_0", "--listen", "127.0.0.1:0", "--memory", self.folder / "memory",
                              "--rings", self.folder / "ring", "--wide", self.folder / "ring", "--gps", self.folder / "radio.nmea",
-                             "--control", self.folder / "control")
+                             "--control", self.folder / "control", *options)
         found = re.search(r"http://127\.0\.0\.1:(\d+)/", program.stdout.readline())
         self.assertTrue(found, (self.folder / "problems").read_text())
         return program, int(found[1])
@@ -66,14 +67,21 @@ class Together(unittest.TestCase):
         self.addCleanup(page.close)
         return page
 
-    def set(self, code: int = 200, **wanted) -> str:
-        """The error, if there is one"""
+    def request(self, path: str, content: Optional[dict] = None, code: int = 200) -> dict:
+        """content: for a POST"""
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=PATIENCE)) as connection:
-            connection.request("POST", "/set", json.dumps(wanted), {"Content-Type": "application/json"})
+            if content is None:
+                connection.request("GET", path)
+            else:
+                connection.request("POST", path, json.dumps(content), {"Content-Type": "application/json"})
             answer = connection.getresponse()
             text = answer.read().decode()
             self.assertEqual(answer.status, code, text)
-            return json.loads(text).get("error", "")
+            return json.loads(text)
+
+    def set(self, code: int = 200, **wanted) -> str:
+        """The error, if there is one"""
+        return self.request("/set", wanted, code).get("error", "")
 
     def check(self, page: Page, center: float, level: float) -> None:
         """The first spectrum with this center, once the level is there, has the carrier where it belongs"""
@@ -166,6 +174,73 @@ class Together(unittest.TestCase):
                 self.assertEqual((event["fpga"]["temperature"]["highest"], event["version"]["text"]), (None, None))
                 radio = self.radio(**environment)
                 page.next("status", true=lambda event, expected=expected: states(event) == expected)
+
+    def test_correction(self):
+        """Of the clock: chosen in the page, what the page gets to know about it, and what each recording says"""
+        subprocess.run(["make", "-s", "-C", str(FOLDER.parent / "sample_ring"), f"BUILD={self.build}"], check=True)
+        place = self.build / "recordings"
+        place.mkdir()
+        _, self.port = self.view("--records", f"Disk={place}", "--recorder", self.build / "record_samples")
+        radio = self.radio(STAND_IN_CLOCK="-0.2 0.9")      # 0.9 s pass each time that it is asked how long the seconds of GPS were
+        page = self.page()
+
+        def correction(**expected) -> dict:
+            """The first event with these values in it"""
+            return page.next("radio", true=lambda event: event["running"] and not event["changing"] and event["correction"] and all(
+                event["correction"][name] == value for name, value in expected.items()))["correction"]
+
+        def recorded(expected: dict, meanwhile: Optional[Callable] = None) -> None:
+            """A new recording says this. meanwhile: this ends it"""
+            folder = self.request("/record", {"place": "Disk", "channels": [0]})["folder"]
+            page.next("recording", true=lambda event: event["running"] and event["seconds"] > 0)
+            (meanwhile or (lambda: self.request("/record", {"stop": True})))()
+            page.next("recording", true=lambda event: not event["running"])
+            newest = self.request("/recordings")["recordings"][0]
+            written = json.loads((place / folder / "recording.json").read_text())["clock_correction"]
+            self.assertEqual((newest["folder"], newest["clock_correction"]), (folder, written))
+            self.assertEqual({name: value if name == "mode" else round(value, 2) for name, value in written.items()}, expected)
+
+        measured = {"ppm_first": -0.2, "ppm_last": -0.2}
+        self.assertEqual({name: value for name, value in correction(there=True).items() if not name.startswith("known")},
+                         {"mode": "off", "there": True, "ppm": None, "gear": None, "seconds": None, "most": 50})
+        self.assertIn("choose gps or fixed too", self.set(400, ppm=-0.7))
+        self.set(correct="gps")
+        now = correction(mode="gps", gear="slow")       # after the fast one, or at once if GPS has measured it already
+        self.assertAlmostEqual(now["ppm"], -0.2, delta=0.002)
+        self.assertGreaterEqual(now["seconds"], 30)
+        self.check(page, USUAL_BANDS[0], LEVEL + FILTERS[0])
+        recorded({"mode": "gps", **measured})
+        self.set(correct="fixed")
+        self.assertAlmostEqual(correction(mode="fixed", gear="fixed")["ppm"], -0.2, delta=0.002)
+        recorded({"mode": "fixed", **measured}, lambda: self.set(correct="off"))
+        self.assertAlmostEqual(correction(mode="off", ppm=None)["known_ppm"], -0.2, delta=0.002)
+        recorded({"mode": "off"})
+        self.set(correct="gps", mode="wide")
+        correction(mode="gps")
+        with self.subTest("nothing corrects the wide stream"):
+            folder = self.request("/record", {"place": "Disk", "channels": ["wide"], "seconds": 0.5})["folder"]
+            page.next("recording", true=lambda event: not event["running"])
+            self.assertEqual(json.loads((place / folder / "recording.json").read_text())["clock_correction"], {"mode": "off"})
+        self.set(mode="bands")
+        self.assertEqual(correction(mode="gps", there=True)["gear"], "slow")     # What is known already does not have to be found again
+
+        def another(**environment) -> subprocess.Popen:
+            radio.terminate()
+            radio.communicate(timeout=PATIENCE)
+            return self.radio(**environment)
+
+        with self.subTest("GPS is chosen, but there are no pulses"):
+            radio = another(STAND_IN_CLOCK="-0.2 0 0 lost 0")
+            correction(mode="off", there=True, known_ppm=None)
+            self.set(correct="gps")
+            self.assertEqual(correction(mode="gps", gear="fast")["ppm"], 0)
+            recorded({"mode": "gps", "ppm_first": 0, "ppm_last": 0, "settled": False})
+        with self.subTest("an FPGA that cannot do it"):
+            another(STAND_IN_FPGA="uncorrected")
+            self.assertEqual(correction(there=False)["mode"], "off")
+            self.assertIn("has no correction of the clock", self.set(409, correct="gps"))
+            self.check(page, USUAL_BANDS[0], LEVEL + FILTERS[0])
+            recorded({"mode": "off"})
 
 
 if __name__ == "__main__":

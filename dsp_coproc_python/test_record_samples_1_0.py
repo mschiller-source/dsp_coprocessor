@@ -20,6 +20,7 @@ import numpy as np
 
 from dsp_coproc_python.c_library_1_0 import SOFTWARE
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, KNOWN_GAPS, SampleRing
+from dsp_coproc_python.test_radio_status_1_0 import Talker
 
 # A tenth of the rates that a radio with the channelizer has
 RATES, CENTERS, BATCH = (1.536e6, 0.512e6, 1.024e6), (1575.42e6, 1561.098e6, 1601.71875e6), (3840, 1280, 2560)
@@ -893,6 +894,204 @@ class Ends(Case):
         found = self.check(radio, exact=False)
         self.assertEqual((found["state"], found["reason"]), ("running", ""))
         self.assertGreater(found["seconds"], 3)
+
+
+class Corrected(Case):
+    """What the program with the radio says about the correction of its clock"""
+    STATE = "ok mode={} center=1582500000 rate=61440000 gain=50 {}number=1 busy=0"
+
+    def says(self, words: str = "", mode: str = "bands") -> Talker:
+        """As usrp_source. Without words it is an old one. {}: the seconds since the first question, so that a value tells when it was asked for"""
+        self.asked = None
+
+        def answer(line: str) -> str:
+            self.assertEqual(line, "state")
+            now = time.monotonic()
+            self.asked = self.asked or now
+            return self.STATE.format(talker.mode, talker.words.replace("{}", f"{now - self.asked:.3f}"))
+
+        path = self.shared / "control"
+        path.unlink(missing_ok=True)
+        talker = Talker(path, answer)
+        talker.mode, talker.words = mode, words and words + " "
+        self.addCleanup(talker.close)
+        return talker
+
+    def record(self, *options, code: int = 0, name: str = "", **environment) -> tuple:
+        """(recording.json, the lines on the screen)"""
+        self.folder = self.folder.with_name(name or "recording")
+        output, _ = self.ended(self.start("--control", self.shared / "control", *options, **environment), code)
+        return self.description(), output
+
+    def test_at_the_beginning_and_at_the_end(self):
+        with self.radio().running():
+            self.says("correct=gps correct_there=1 ppm=-{} gear=slow gps_seconds=30")
+            found, output = self.record("--seconds", 2.6, "--report", 0.5)
+            clock = found["clock_correction"]
+            self.assertEqual((list(clock), clock["mode"], clock["ppm_first"]), (["mode", "ppm_first", "ppm_last"], "gps", 0))
+            self.assertTrue(1.5 < -clock["ppm_last"] < 2.7, clock)
+            self.assertLess(list(found).index("clock_correction"), list(found).index("files"))      # The view reads only the beginning of a long one
+            lines = re.findall(r"^\d s: up to .* by the recorder 0.0000 s; clock correction gps, 0 to (\S+) ppm$", output, re.M)
+            self.assertGreaterEqual(len(lines), 4)
+            self.assertEqual(sorted(lines, key=lambda text: -float(text)), lines)
+            self.assertRegex(output, rf"\n2.600 s in .* by the recorder 0.0000 s; clock correction gps, 0 to {clock['ppm_last']} ppm\n$")
+            # Also of a very short one, and what does not change
+            self.says("correct=fixed correct_there=1 ppm=-0.73 gear=fixed gps_seconds=0")
+            self.assertEqual(self.record("--seconds", 0.01, name="short")[0]["clock_correction"], {"mode": "fixed", "ppm_first": -0.73, "ppm_last": -0.73})
+            self.says("correct=off correct_there=1 known_ppm=-0.73 known_seconds=120")
+            found, output = self.record("--seconds", 0.01, name="off")
+            self.assertEqual(found["clock_correction"], {"mode": "off"})
+            self.assertRegex(output, "; clock correction off\n$")
+            # The wide stream has no correction, whatever is chosen for later
+            self.says("correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=30", "wide")
+            self.assertEqual(self.record("--seconds", 0.01, name="wide")[0]["clock_correction"], {"mode": "off"})
+
+    def test_on_its_way(self):
+        """In the fast gear, and not near to what GPS says, or GPS has said nothing. One such answer is enough, whatever comes later"""
+        gps = "correct=gps correct_there=1 ppm={} gear={} gps_seconds=14"
+        with self.radio().running():
+            for number, (ppm, gear, known, settled) in enumerate(((0, "fast", "", False), (-0.67, "fast", " known_ppm=-0.73", False),
+                                                                  (-0.69, "fast", " known_ppm=-0.73", True),       # The pulses have ended before it was slow
+                                                                  (-0.73, "fast", " known_ppm=x", False), (-0.5, "slow", " known_ppm=-0.73", True),
+                                                                  (-0.5, "slow", "", True))):
+                with self.subTest(ppm=ppm, gear=gear, known=known):
+                    self.says(gps.format(ppm, gear) + known)
+                    found, output = self.record("--seconds", 0.01, name=str(number))
+                    self.assertEqual(found["clock_correction"], {"mode": "gps", "ppm_first": ppm, "ppm_last": ppm} | ({} if settled else {"settled": False}))
+                    self.assertTrue(output.endswith(f"; clock correction gps, {ppm} to {ppm} ppm{'' if settled else ', not settled'}\n"), output)
+            for name, words in (("fixed", "correct=fixed ppm=-0.5 gear=fixed"), ("off", "correct=off")):
+                self.says(words + " known_ppm=-0.73")
+                self.assertNotIn("settled", self.record("--seconds", 0.01, name=name)[0]["clock_correction"])
+            talker = self.says(gps.format(-0.1, "fast"))
+            self.folder = self.folder.with_name("longer")
+            program = self.start("--control", self.shared / "control", "--seconds", 5.5)
+            while not talker.heard:
+                time.sleep(0.01)
+            talker.words = gps.format(-0.73, "slow") + " "
+            self.ended(program)         # So long that recording.json was written a few times, and what is old was forgotten
+        self.assertEqual(self.description()["clock_correction"], {"mode": "gps", "ppm_first": -0.1, "ppm_last": -0.73, "settled": False})
+
+    def test_nobody_knows(self):
+        """An old program, none, or one that talks nonsense. The recording is as good as ever, and says nothing about it"""
+        radio = self.radio()
+        with radio.running():
+            for number, words in enumerate(("", "ppm=-0.73 gear=slow", "correct=gps", "correct=gps ppm=", "correct=gps ppm=nan", "correct=gps ppm=1e999",
+                                            "correct=fixed ppm=5x", "correct= ppm=5", 'correct="},{ ppm=5', "correct=gps ppm=5000")):
+                with self.subTest(words=words):
+                    self.says(words)
+                    found, output = self.record("--seconds", 0.01, name=str(number))
+                    self.assertNotIn("clock_correction", found)
+                    self.assertNotIn("correction", output)
+            for number, answer in enumerate(("error no", "", "x" * 9999, "ok " * 2000, "correct=off", "\0")):
+                with self.subTest(answer=answer[:20]):
+                    self.says().answers = lambda _, answer=answer: answer
+                    self.assertNotIn("clock_correction", self.record("--seconds", 0.01, name=f"answer {number}")[0])
+            for number, path in enumerate(("none", "memory", "x" * 200)):
+                with self.subTest(path=path):
+                    self.folder = self.folder.with_name(f"path {number}")
+                    self.ended(self.start("--control", self.shared / path, "--seconds", 0.01))
+                    self.assertNotIn("clock_correction", self.description())
+        self.check(radio)
+
+    def test_a_program_that_hangs(self):
+        """It holds up neither the samples nor the end for long. What it says later counts from then on"""
+        radio = self.radio()
+        with radio.running():
+            talker = self.says("correct=gps ppm=-0.5")
+            good, talker.answers = talker.answers, lambda _: None
+            begin = time.monotonic()
+            found, _ = self.record("--seconds", 1.3)
+            self.assertNotIn("clock_correction", found)
+            self.assertLess(time.monotonic() - begin, 4)
+            program = self.start("--control", self.shared / "control")      # The same folder: it refuses
+            self.ended(program, 1)
+            self.folder = self.folder.with_name("later")
+            program = self.start("--control", self.shared / "control")
+            self.begun(program, 0.3)
+            talker.answers = good
+            time.sleep(2.5)
+            program.send_signal(signal.SIGINT)
+            self.ended(program)
+        self.assertEqual(self.check(radio)["clock_correction"], {"mode": "gps", "ppm_first": -0.5, "ppm_last": -0.5})
+
+    def test_new_rings(self):
+        """After other settings, or a new start of the program, it speaks about samples that are not in these files. The rings can be there without a new sample
+        for a while, and `record_samples` only finds out later that they are over"""
+        for how in ("other settings", "killed"):
+            with self.subTest(how=how):
+                self.folder = self.folder.with_name(how)
+                radio, talker = self.radio(), self.says("correct=gps ppm=-0.5")
+                program = self.start("--control", self.shared / "control", "--silence", 2.5)
+                with radio.running():
+                    self.begun(program, 1.2)
+                talker.words = "correct=fixed ppm=0.9 " if how == "killed" else "correct=off "
+                heard = len(talker.heard)
+                while len(talker.heard) < heard + 2:
+                    time.sleep(0.01)
+                if how == "other settings":
+                    radio.end()
+                output, _ = self.ended(program, 1 if how == "killed" else 0)
+                self.assertEqual(self.check(radio)["clock_correction"], {"mode": "gps", "ppm_first": -0.5, "ppm_last": -0.5})
+                self.assertTrue(output.endswith("; clock correction gps, -0.5 to -0.5 ppm\n"), output)
+
+    def test_the_program_goes_away(self):
+        """The last that it has said stays"""
+        radio, talker = self.radio(), self.says("correct=gps ppm=-{}")
+        with radio.running():
+            program = self.start("--control", self.shared / "control")
+            while len(talker.heard) < 3:
+                time.sleep(0.01)
+            time.sleep(0.2)
+        talker.close(killed=True)
+        radio.end(FAILED)
+        self.ended(program, 1)
+        found = self.check(radio)
+        self.assertEqual((found["reason"], found["clock_correction"]["ppm_first"]), ("the program that writes the samples has ended with an error", 0))
+        self.assertAlmostEqual(-found["clock_correction"]["ppm_last"], 2, delta=0.4)
+
+    def test_killed(self):
+        """Or the power goes off. What was written the last time is right"""
+        radio = self.radio()
+        with radio.running():
+            self.says("correct=gps ppm=-{}")
+            program = self.start("--control", self.shared / "control")
+            self.begun(program)
+            self.assertNotIn("clock_correction", self.description())        # There is no sample yet
+            end = time.monotonic() + 20
+            while (found := self.description())["seconds"] < 3:
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.05)
+            program.kill()
+            program.wait()
+        clock = found["clock_correction"]
+        self.assertEqual((found["state"], clock["mode"], clock["ppm_first"]), ("running", "gps", 0))
+        self.assertTrue(found["seconds"] - 1.3 < -clock["ppm_last"] < found["seconds"] + 0.1, found)
+
+    def test_files_that_are_behind(self):
+        """What was said when the last sample of the files came, and not what was said later. The files stand still for a while, and then have no more room"""
+        radio = self.radio(size=1 << 24)
+        with radio.running():
+            self.says("correct=gps ppm=-{}")
+            found, output = self.record(code=1, DISK_STALL="12000000 3.5", DISK_ROOM="13000000")
+        clock = self.check(radio)["clock_correction"]
+        self.assertLess(found["seconds"], 2.5)
+        self.assertGreater(time.monotonic() - self.asked, 4)
+        self.assertTrue(found["seconds"] - 1.3 < -clock["ppm_last"] < found["seconds"] + 0.1, found)
+        self.assertIn(f"to {clock['ppm_last']} ppm\n", output)
+
+    def test_no_room_for_the_description(self):
+        """The files get shorter for it. If the last answer came in the part that is gone, the one before is still known"""
+        radio, lasts = self.radio(), []
+        with radio.running():
+            for seconds in (1.04, 1.06, 1.08, 1.1):
+                with self.subTest(seconds=seconds):
+                    self.says("correct=gps ppm=-{}")
+                    found, _ = self.record("--seconds", seconds, name=str(seconds), code=1, DISK_ROOM=str(round(2 * seconds * sum(RATES)) + 10))
+                    self.assertEqual(found["reason"], "cannot write recording.json: No space left on device")
+                    self.assertLess(found["seconds"], seconds)
+                    lasts.append(-found["clock_correction"]["ppm_last"])
+                    self.assertLess(lasts[-1], found["seconds"] + 0.05, found)
+        self.assertEqual(lasts[0], 0)
 
 
 class Begins(Case):

@@ -58,13 +58,16 @@ GIVEN_UP = 1.0                             # seconds that an analysis has to end
 KEPT = 2                                   # files of each place whose gaps stay in the memory, for the next picture
 
 BANDS = {61.44e6: "wide", 15.36e6: 0, 5.12e6: 1, 10.24e6: 2}   # by the rate, as recording.json does not know the channels
+CORRECTIONS, MOST_PPM = ("off", "gps", "fixed"), 1000           # of the clock of the samples. record_samples writes nothing else
 AWAY = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)   # nothing there with this name, or a link, which nobody follows here
 # What record_samples says about its end, for somebody who only knows the page
 REASONS = {"stopped by a signal": "it was stopped, or the view of the radio has ended",    # Place.ended knows which of them, but only until the view ends
-           "the program that writes the samples has ended": "the radio was tuned, or its program has ended",
+           "the program that writes the samples has ended": "the settings were changed, or the program with the radio has ended",
            "the program that writes the samples has ended with an error": "the radio has failed"}
-SAID = re.compile(r"(\d+) s: up to ([\d.]+) s behind, and the rings and the buffer hold ([\d.]+) s; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s")
-AT_THE_END = re.compile(r"([\d.]+) s in .*; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s")
+CORRECTED = r"(?:; clock correction (off|gps|fixed)(?:, (\S+) to (\S+) ppm(, not settled)?)?)?"
+SAID = re.compile(r"(\d+) s: up to ([\d.]+) s behind, and the rings and the buffer hold ([\d.]+) s; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s"
+                  + CORRECTED)
+AT_THE_END = re.compile(r"([\d.]+) s in .*; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s" + CORRECTED)
 WHY = re.compile(r"(?:complete|record_samples: stopped early): (.*)")
 UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", re.ASCII)
 RANGE = re.compile(r"\s*bytes\s*=\s*(\d{0,20})\s*-\s*(\d{0,20})\s*", re.ASCII | re.IGNORECASE)
@@ -117,6 +120,14 @@ def _missing(first, count) -> int:
     return _number(count, 0, 1 << 60, (int,))
 
 
+def correction_of(mode: str, first=None, last=None, settled=True) -> dict:
+    """As in recording.json. ValueError if record_samples does not write such a thing"""
+    if mode not in CORRECTIONS or not isinstance(settled, bool):
+        raise ValueError("no correction of the clock")
+    ppm = {} if mode == "off" else {"ppm_first": first, "ppm_last": last}
+    return {"mode": mode, **{name: _number(value, -MOST_PPM, MOST_PPM) for name, value in ppm.items()}, **({} if settled else {"settled": False})}
+
+
 def megahertz(hertz: float) -> str:
     """At least 3 digits behind the point, and as many as it takes for a whole number of Hz"""
     text = f"{hertz / 1e6:.6f}"
@@ -142,7 +153,10 @@ class Recording:
                 raise ValueError("wrong entries")
             self.state, self.reason, self.utc, self.large = content["state"], content["reason"][:300], content["utc"], large
             self.clock_set = "No time server" not in str(content.get("utc_remark"))
-            self.seconds = _number(content["seconds"], 0, 1e12)
+            self.seconds, clock = _number(content["seconds"], 0, 1e12), content.get("clock_correction")
+            # None: nobody knows. It is there only if the program with the radio has said it
+            self.clock_correction = None if clock is None else correction_of(
+                clock["mode"], clock.get("ppm_first"), clock.get("ppm_last"), clock.get("settled", True))
             stamp = datetime.datetime.strptime(self.utc, "%Y-%m-%dT%H:%M:%S.%fZ").strftime("%Y-%m-%d_%H%M%SZ")
             self.description, self.files = f"{stamp}_{DESCRIPTION}", []
             self.lost_by_radio = self.lost_by_recorder = 0.0
@@ -434,7 +448,8 @@ class Place:
         return {"place": self.name, "folder": name, "url": url, "utc": recording.utc, "clock_set": recording.clock_set,
                 "seconds": round(recording.seconds, 3), "state": state, "reason": reason,
                 "problem": ", and ".join(problems) or None, "lost_by_radio": round(recording.lost_by_radio, 6), "gaps": recording.gaps,
-                "lost_by_recorder": round(recording.lost_by_recorder, 6), "bytes": sum(2 * file.samples for file in files),
+                "lost_by_recorder": round(recording.lost_by_recorder, 6), "clock_correction": recording.clock_correction,
+                "bytes": sum(2 * file.samples for file in files),
                 "files": [{"channel": BANDS.get(file.rate), "center": file.center, "rate": file.rate, "bytes": 2 * file.samples, "name": file.download,
                            "url": f"{url}/{file.name}"} for file in files],
                 "description": None if runs or recording.large else {"name": recording.description, "url": f"{url}/{DESCRIPTION}"}}
@@ -515,11 +530,13 @@ class Progress(NamedTuple):
     lost_by_radio: float = 0.0
     gaps: int = 0
     lost_by_recorder: float = 0.0
+    clock_correction: Optional[dict] = None
 
 
 class Job:
     """One run of record_samples, and what it says"""
-    KEYS = ("place", "folder", "channels", "wanted", "seconds", "bytes", "rate", "lost_by_radio", "gaps", "lost_by_recorder", "behind", "holds")
+    KEYS = ("place", "folder", "channels", "wanted", "seconds", "bytes", "rate", "lost_by_radio", "gaps", "lost_by_recorder", "behind", "holds",
+            "clock_correction")
 
     def __init__(self, place: Place, folder: str, channels: list, wanted: Optional[float], rate: float, rings: list):
         """rate: MB/s"""
@@ -540,20 +557,25 @@ class Job:
         text = text.replace(self.place.path, self.place.name)
         return re.sub(r"(?<![\w.)])/[^\s:,]+", "a file", text)
 
+    @staticmethod
+    def _corrected(found: re.Match) -> Optional[dict]:
+        mode, first, last, unsettled = found.groups()[-4:]
+        return mode and correction_of(mode, first and float(first), last and float(last), not unsettled)
+
     def take(self, line: str) -> None:
         line = line.strip()
         if found := SAID.fullmatch(line):
-            seconds, behind, holds, radio, gaps, recorder = map(float, found.groups())
+            seconds, behind, holds, radio, gaps, recorder = map(float, found.groups()[:6])
             self.before, before, old = behind, self.before, self.progress
             self.lines += 1
             if behind > BEHIND or (radio, gaps, recorder) != (old.lost_by_radio, old.gaps, old.lost_by_recorder):
                 self.trouble = time.monotonic()
             seconds = min(max(self.lines * REPORT, seconds - 0.5), seconds + 0.5)      # It only says whole ones
-            self.progress, self.waits = Progress(seconds, max(behind, before), holds, radio, int(gaps), recorder), None
+            self.progress, self.waits = Progress(seconds, max(behind, before), holds, radio, int(gaps), recorder, self._corrected(found)), None
             self.begun.set()
         elif found := AT_THE_END.fullmatch(line):
-            seconds, radio, gaps, recorder = map(float, found.groups())
-            self.progress, self.ends = Progress(seconds, None, None, radio, int(gaps), recorder), True
+            seconds, radio, gaps, recorder = map(float, found.groups()[:4])
+            self.progress, self.ends = Progress(seconds, None, None, radio, int(gaps), recorder, self._corrected(found)), True
         elif line.startswith("waiting for samples"):
             self.waits = self.waits or time.monotonic()
         elif found := WHY.fullmatch(line):
@@ -579,7 +601,7 @@ class Job:
     def describe(self) -> dict:
         now = self.progress
         return dict(zip(self.KEYS, (self.place.name, self.folder, self.channels, self.wanted, now.seconds, round(now.seconds * self.rate * 1e6), self.rate,
-                                    now.lost_by_radio, now.gaps, now.lost_by_recorder, now.behind, now.holds)))
+                                    now.lost_by_radio, now.gaps, now.lost_by_recorder, now.behind, now.holds, now.clock_correction)))
 
     @property
     def calm(self) -> bool:
@@ -684,9 +706,10 @@ class Recordings:
     """All that the view of the radio does with recordings. sources(): the rings that have samples now, see View.sources()"""
 
     def __init__(self, places: list, recorder: str, memory: str, view_only: bool = False, download_rate: float = DOWNLOAD_RATE,
-                 buffer: Optional[float] = None):
+                 buffer: Optional[float] = None, control: Optional[str] = None):
+        """control: the socket of the program with the radio"""
         self.places, self.recorder, self.memory, self.view_only = {place.name: place for place in places}, str(recorder), memory, view_only
-        self.buffer = [] if buffer is None else ["--buffer", repr(buffer)]
+        self.options = ([] if buffer is None else ["--buffer", repr(buffer)]) + (["--control", control] if control else [])
         if len(self.places) != len(places):
             raise ValueError("two places of --records have the same name")
         if not os.access(self.recorder, os.X_OK):
@@ -709,7 +732,8 @@ class Recordings:
         """What the command of the view says. None without --records. ValueError if it cannot work"""
         if not arguments.records:
             return None
-        return cls(arguments.records, arguments.recorder, arguments.memory, arguments.view_only, arguments.download_rate, arguments.recorder_buffer)
+        return cls(arguments.records, arguments.recorder, arguments.memory, arguments.view_only, arguments.download_rate, arguments.recorder_buffer,
+                   arguments.control)
 
     @staticmethod
     def add_options(parser: argparse.ArgumentParser) -> None:
@@ -872,7 +896,7 @@ class Recordings:
     def _start(self, job: Job) -> None:
         # --parent: if this program is killed, the recording ends as with Ctrl+C, and does not go on without anybody until the disk is full
         command = [self.recorder, "--memory", self.memory, "--format", "sc8", "--report", str(REPORT), "--parent", str(os.getpid()),
-                   "--keep", repr(KEEP), *self.buffer, *(["--seconds", repr(job.wanted)] if job.wanted else []), os.path.join(job.place.path, job.folder), *job.rings]
+                   "--keep", repr(KEEP), *self.options, *(["--seconds", repr(job.wanted)] if job.wanted else []), os.path.join(job.place.path, job.folder), *job.rings]
         try:
             with job.lock:
                 if job.why is None:         # In a session of its own, Ctrl+C in a terminal does not get there too: a second one would kill it

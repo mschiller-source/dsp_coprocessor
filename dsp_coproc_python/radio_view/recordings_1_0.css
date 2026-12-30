@@ -118,16 +118,8 @@ html:has(#recording:not([hidden])) { scroll-padding-top: 80px; }
   .file a:not(.button) { grid-column: 3; }
 }
 
-@media (min-width: 700px) {
-  .records #record { grid-column: 1; }
-  .records #gps { grid-column: 2; grid-row: 2 / span 2; }
-}
-
 @media (min-width: 1100px) {
-  body.records { min-height: 820px; }
-  .records #live-view { grid-template-rows: auto auto minmax(0, 1fr); }
-  .records #record { grid-column: 2; grid-row: 2; }
-  .records #gps { grid-row: 3; }
+  #record { grid-column: 2; align-self: start; }
   /* All of the page scrolls here, as on a small screen: then the keyboard can do it at once */
   body:has(#list-view:not([hidden])) { height: auto; min-height: 100vh; }
   #list-view { display: block; }

@@ -29,7 +29,7 @@ FOLDER = Path(__file__).resolve().parent
 CHANNELIZER = gnss_channelizer()
 CENTERS = [round(band.center) for band in BANDS]
 KEYS = ["mode", "center", "rate", "gain", "least_gain", "most_gain", "least_center", "most_center", "bits", "antenna",
-        "band0", "band1", "band2", "number", "busy"]
+        "band0", "band1", "band2", "correct", "correct_there", "number", "busy"]
 PATIENCE = 60       # seconds. Only a program that hangs needs them
 
 
@@ -121,6 +121,9 @@ class Program(unittest.TestCase):
     def finish(self, program: subprocess.Popen, code: int = 0, problems: str = "") -> str:
         """problems: a part of what is on stderr, if a change was refused. Only then the radio was opened again"""
         output, errors = program.communicate(timeout=PATIENCE)
+        return self.check_end(program, output, errors, code, problems)
+
+    def check_end(self, program: subprocess.Popen, output: str, errors: str, code: int, problems: str) -> str:
         self.assertEqual(program.returncode, code, output + errors)
         (self.assertIn if problems else self.assertEqual)(problems, errors)
         self.assertNotIn("too early", output)
@@ -174,7 +177,7 @@ class Control(Program):
         client = self.client(program)
         state = client.state()
         self.assertEqual(list(state), KEYS)
-        self.assertEqual(state, dict(zip(KEYS, map(str, ("bands", 1582500000, 61440000, 42, 0, 76, 50000000, 6000000000, 8, "RX2", *CENTERS, 1, 0)))))
+        self.assertEqual(state, dict(zip(KEYS, map(str, ("bands", 1582500000, 61440000, 42, 0, 76, 50000000, 6000000000, 8, "RX2", *CENTERS, "off", 1, 1, 0)))))
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertTrue(stat.S_ISSOCK(self.path.stat().st_mode))
         self.assertEqual(client.state(), state)
@@ -336,7 +339,7 @@ class Control(Program):
                               ("set gain=", "is no number for gain"),
                               ("set gain=1x", "1x is no number for gain"), ("set center=nan", "nan is no number"), ("set center=0x5E000000", "is no number"),
                               ("set center=1e999", "is no number"), ("set gain=10 gain=20", "gain is there more than once"),
-                              ("set band3=1e9", "band3 cannot be set"), ("set ppm=1", "the program with the radio was started without it: --correct"),
+                              ("set band3=1e9", "band3 cannot be set"), ("set ppm=1", "that is off. correct=gps or correct=fixed in the same line switches it on"),
                               ("set rate=1e6", "rate cannot be set"), ("set =5", "cannot be set"), ("setgain=5", "neither state nor set"),
                               ("", "neither state nor set"),
                               ("STATE", "neither state nor set"), ("state please", "neither state nor set"), ("set \x00\x1b[2J\u00e4=1", "cannot be set")):
@@ -623,17 +626,13 @@ class Control(Program):
         self.stop(program)
 
 
-class Corrected(Program):
-    """Together with --correct. Each "on" of the channelizer is a new start: the corrected samples count from 0, and the log has another run"""
-    PPM = -0.73
+class WithLog(Program):
+    """What the tests of the correction need, here and in test_switched_correction_1_0.py. It has none itself"""
     ON = ["channelizer off", "correction on", "channelizer on", "streams", "stopped", "channelizer off", "correction off"]
 
     def setUp(self):
         super().setUp()
         self.log = self.folder / "clock.log"
-
-    def start(self, *options, correct: object = PPM, clock: str = "-0.73 0.25", **environment) -> subprocess.Popen:
-        return super().start("--correct", str(correct), "--correction-log", str(self.log), *options, **{"STAND_IN_CLOCK": clock} | environment)
 
     def until(self, done) -> None:
         """Until something is in the log"""
@@ -668,6 +667,18 @@ class Corrected(Program):
     def lines(self, output: str) -> list:
         """The end of each line about losses and levels, if it is about the correction"""
         return [line.partition("; correction ")[2] for line in re.findall(r"^[\d.]+ s: \d+ gaps .*", output, re.MULTILINE)]
+
+    def clock(self, state: dict) -> tuple:
+        """What an answer says about it"""
+        return float(state["ppm"]), state["gear"]
+
+
+class Corrected(WithLog):
+    """Together with --correct. Each "on" of the channelizer is a new start: the corrected samples count from 0, and the log has another run"""
+    PPM = -0.73
+
+    def start(self, *options, correct: object = PPM, clock: str = "-0.73 0.25", **environment) -> subprocess.Popen:
+        return super().start("--correct", str(correct), "--correction-log", str(self.log), *options, **{"STAND_IN_CLOCK": clock} | environment)
 
     def test_center(self):
         """The old run ends before anything changes, although the radio takes long for that. In the new one, the pulses count from its own start"""
@@ -876,15 +887,11 @@ class Corrected(Program):
         self.assertNotEqual(first.changes[-1].ppm, 0)
         self.assertEqual(second.changes[0].ppm, first.changes[-1].ppm)
 
-    def clock(self, state: dict) -> tuple:
-        """What an answer says about it"""
-        return float(state["ppm"]), state["gear"]
-
     def test_state(self):
         program = self.start()
         state = self.client(program).state()
-        self.assertEqual(list(state), [*KEYS[:-2], "ppm", "gear", *KEYS[-2:]])
-        self.assertEqual(self.clock(state), (-0.73, "fixed"))
+        self.assertEqual(list(state), [*KEYS[:-2], "ppm", "gear", "gps_seconds", *KEYS[-2:]])
+        self.assertEqual([state[key] for key in ("correct", "correct_there", "ppm", "gear", "gps_seconds")], ["fixed", "1", "-0.73", "fixed", "0"])
         self.stop(program)
 
     def test_ppm(self):

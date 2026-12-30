@@ -1,0 +1,102 @@
+/* Copyright (c) 2026, Matthew Schiller
+   SPDX-License-Identifier: BSD-2-Clause
+   The tab Status on the page of radio_view_1_0.py. The colors are those of radio_view_1_0.css */
+
+.old #status-view table, .old #status-view dl, .old #image > :not(h2), .old #correction-now { opacity: 0.45; }
+
+/* Temperatures and voltages */
+
+#sensors table { table-layout: fixed; }
+#sensors thead td { width: 21%; border-bottom: 1px solid var(--border); }
+#sensors tbody > tr > * { height: auto; padding: 3px 0 3px 8px; vertical-align: top; }
+#sensors tbody > tr > th { padding-left: 0; color: var(--ink); }
+#sensors small { display: none; }
+#sensors tbody > .first > * { padding-top: 10px; }
+#sensors .now { font-weight: 600; }
+#sensors .limits, #sensors .why { color: var(--ink-2); }
+#sensors-why { margin-bottom: 6px; }
+#sensors-why:empty { display: none; }
+#sensors-since { margin-top: 6px; }
+.only-now :is(.lowest, .highest, thead th:nth-child(3), thead th:nth-child(4)) { display: none; }
+.word { display: block; font-size: 12px; font-weight: 600; }
+.word:empty { display: none; }
+/* What was once: some radios have always such a value, for example a voltage from when the FPGA had nothing to do. So it does not look like an alarm */
+.past .word { font-weight: 400; color: var(--ink-2); }
+.wrong .word::before, #image-changed::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 4px; background: var(--warning); }
+.wrong { color: var(--error-ink); }
+#notice.wrong { border-color: var(--critical); font-weight: 600; }
+.wrong .word::before { background: var(--critical); }
+
+/* The image, and the correction of the clock */
+
+#image-name.name { font: 600 18px/1.3 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+#image-about { display: flex; flex-wrap: wrap; gap: 0 14px; margin-top: 2px; }
+#image-changed { font-weight: 600; }
+#image-more { margin-top: 6px; }
+summary { width: fit-content; cursor: pointer; color: var(--accent); }
+#image-text { margin: 4px 0 0; padding: 6px 8px; background: var(--page); font: 12px/1.45 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+#image-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#correction-now { font-size: 14px; font-weight: 600; }
+#correction-facts { display: grid; gap: 1px; margin-top: 4px; }
+#correction-facts div { display: flex; gap: 8px; }
+
+/* GPS */
+
+#position { display: grid; grid-template-columns: 1fr 1fr; gap: 1px 14px; margin-bottom: 8px; }
+#position div { display: flex; gap: 8px; }
+#position .whole { grid-column: 1 / -1; }
+#position dt { flex: 0 0 auto; }
+#place { font-weight: 600; }
+#map { white-space: nowrap; }
+#gps-state { margin-bottom: 6px; color: var(--ink-2); }
+#gps-state:empty { display: none; }
+
+table { border-collapse: collapse; width: 100%; }
+th { font-weight: 400; text-align: left; color: var(--ink-2); padding: 1px 0 1px 8px; white-space: nowrap; }
+td { padding: 1px 0 1px 8px; white-space: nowrap; height: 21px; }
+th:first-child, td:first-child { padding-left: 0; }
+thead th { border-bottom: 1px solid var(--border); }
+.number { text-align: right; }
+.wide { width: 45%; }
+.system th { padding-top: 6px; color: var(--ink); font-weight: 600; }
+.system span { color: var(--ink-2); font-weight: 400; margin-left: 6px; }
+.strength { display: flex; align-items: center; gap: 6px; }
+.strength b { flex: 0 0 2.2ch; text-align: right; font-weight: 400; }
+.track { flex: 1; height: 8px; }
+.bar { height: 8px; border-radius: 0 3px 3px 0; background: var(--bar-tracked); }
+.used .bar { background: var(--bar-used); }
+.unheard td { color: var(--ink-2); }
+
+@media (pointer: coarse) {
+  summary { padding: 9px 0; }
+}
+
+/* What a value should be is below its name where the table is narrow */
+@media (max-width: 480px), (min-width: 700px) and (max-width: 1099px) {
+  #sensors .limits { display: none; }
+  #sensors small { display: block; font-size: 11px; color: var(--ink-2); }
+  #sensors thead td { width: 28%; }
+}
+
+@media (max-width: 480px) {
+  #sensors { font-size: 12px; }
+}
+
+@media (max-width: 359px) {
+  #sensors table { table-layout: auto; }
+  #sensors tbody > tr > *, #sensors thead th { padding-left: 4px; }
+  .word { font-size: 11px; }
+  .word::before { width: 6px; height: 6px; margin-right: 3px; }
+}
+
+@media (min-width: 700px) {
+  #status-view { max-width: 1196px; width: 100%; margin: 0 auto; grid-template-rows: auto auto 1fr; }
+  #sensors, #image, #correction { grid-column: 1; }
+  #gps { grid-column: 2; grid-row: 1 / span 3; }
+}
+
+@media (min-width: 1100px) {
+  /* All of the page scrolls here, as with the list */
+  body:has(#status-view:not([hidden])) { height: auto; min-height: 100vh; }
+  #status-view { flex: none; grid-template-columns: 1fr 1fr; align-items: start; }
+}

@@ -6,7 +6,7 @@
  * All of this is in a thread of its own, which never waits for one client. The thread that takes the samples only asks wants() at each packet:
  *
  *     control_socket control(path);
- *     control.begin(state, set_gain, clock, others);               from now on there are answers
+ *     control.begin(state, set_gain, clock, look, others);         from now on there are answers
  *     for (;;) {
  *         if (control.wants()) {
  *             const change_of_radio change = control.take();
@@ -31,8 +31,12 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+
+/* What the radio does about its oscillator, which is a bit too fast or too slow: nothing, what its GPS receiver measures, or a value that stays */
+enum class correction_mode { off, gps, fixed };
 
 /* What can be changed */
 struct radio_settings {
@@ -41,6 +45,7 @@ struct radio_settings {
     double center = 0;                      /* Hz */
     double band[number_of_bands] = {};      /* Hz: their centers. Without the mode `bands`, where they would be */
     double gain = 0;                        /* dB */
+    correction_mode correct = correction_mode::off;     /* for the bands. Without them it is what comes when they come back */
 };
 
 /* And everything else that somebody wants to know about it */
@@ -51,19 +56,30 @@ struct radio_state : radio_settings {
     uint32_t bits = 0;                      /* over USB */
     std::string antenna;
     std::string no_bands;                   /* why the mode `bands` is not possible, or nothing */
-    double most_ppm = 0;                    /* so wrong the oscillator may be for the correction of its clock. 0: there is no correction */
+    double most_ppm = 0;                    /* so wrong the oscillator may be for the correction of its clock */
+    std::optional<bool> correct_there;      /* Whether this radio can correct its clock. Nothing as long as nobody has looked */
     uint64_t number = 0;                    /* how often rings were made */
 };
 
 struct change_of_radio {
     radio_settings from, to;
-    double ppm = NAN;                       /* how wrong the oscillator is, if somebody has said it. Negative: too slow */
+    double ppm = NAN;                       /* how wrong the oscillator is, if the correction has to begin with that. Negative: too slow */
+    int64_t seconds = 0;                    /* of GPS that this comes from. 0: somebody has said it */
 };
 
 /* The correction of the clock, which goes on changing by itself */
 struct clock_state {
-    double ppm;                             /* that are in use */
-    std::string gear;                       /* one word: fixed, fast or slow */
+    double ppm = 0;                         /* that are in use, or will be with the bands. Only if there is a correction */
+    int64_t seconds = 0;                    /* of GPS that they come from. 0: somebody has only said them, or nobody knows more yet */
+    bool fast = false;                      /* With GPS there are two gears. The fast one is still on its way to the value */
+    double known_ppm = NAN;                 /* what GPS has said about the oscillator, also if nothing is corrected. NAN: nothing yet */
+    int64_t known_seconds = 0;              /* that this comes from */
+};
+
+/* Whether the radio can correct its clock */
+struct correction_found {
+    std::optional<bool> there;              /* as in radio_state */
+    std::string why_not;                    /* why what was asked for is not possible, or nothing */
 };
 
 class control_socket {
@@ -76,10 +92,11 @@ public:
     control_socket &operator=(const control_socket &) = delete;
 
     /* set_gain and clock are called by the thread of the socket, as the samples do not have to stop for that. The first one returns the gain that the radio has
-     * made of it. The second one is only for a radio with a correction of the clock, and must not wait for anything. others: more requests of one word, and what
-     * makes the answers to them, each one line. That must not wait either */
+     * made of it. The second one must not wait for anything. look finds out if the correction of the clock can be switched on, with GPS or without. It is only
+     * called when somebody wants that. others: more requests of one word, and what makes the answers to them, each one line. That must not wait either */
     using requests = std::map<std::string, std::function<std::string()>>;
-    void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock, requests others = {});
+    void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock,
+               std::function<correction_found(bool with_gps)> look, requests others = {});
 
     /* For the thread that takes the samples. The first one costs nothing. The others wait for the thread of the socket, but only while it copies numbers */
     bool wants() const { return wish.load(std::memory_order_acquire); }
@@ -114,6 +131,7 @@ private:
     radio_state state;
     std::function<double(double)> gain_setter;
     std::function<clock_state()> clock_reader;
+    std::function<correction_found(bool)> correction_finder;
     requests more;
     bool busy = false;                      /* a change is on its way */
 

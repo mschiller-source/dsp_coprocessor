@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -71,6 +72,12 @@ std::string short_number(double value) {
 bool has_line(const std::string &text) {
     return text.find('\n') != std::string::npos;
 }
+
+struct named_mode {
+    const char *name;
+    correction_mode mode;
+};
+constexpr named_mode correction_modes[] = {{"off", correction_mode::off}, {"gps", correction_mode::gps}, {"fixed", correction_mode::fixed}};
 
 }  // namespace
 
@@ -138,10 +145,12 @@ void control_socket::close_all() {
             close(file);
 }
 
-void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock, requests others) {
+void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock,
+                           std::function<correction_found(bool)> look, requests others) {
     state = now;
     gain_setter = std::move(set_gain);
     clock_reader = std::move(clock);
+    correction_finder = std::move(look);
     more = std::move(others);
     thread = std::thread([this] { work(); });
 }
@@ -321,6 +330,7 @@ std::string control_socket::handle(client &from, const std::string &line) {
 std::string control_socket::set(client &from, const std::string &line) {
     radio_settings to = state;
     double ppm = NAN;
+    int64_t seconds = 0;
     std::set<std::string> given;
     std::istringstream words(line);
     for (std::string word; words >> word;) {
@@ -328,13 +338,16 @@ std::string control_socket::set(client &from, const std::string &line) {
         const std::string key = word.substr(0, equal), value = equal == std::string::npos ? "" : word.substr(equal + 1);
         const int band = key.size() == 5 && !key.compare(0, 4, "band") ? key[4] - '0' : -1;
         double *const place = key == "center" ? &to.center : key == "gain" ? &to.gain : key == "ppm" ? &ppm : band >= 0 && band < 3 ? &to.band[band] : nullptr;
-        if (!place && key != "mode")
-            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain and ppm");
-        if (place == &ppm && !(state.most_ppm > 0))
-            return error("ppm is for the correction of the clock, and the program with the radio was started without it: --correct");
+        if (!place && key != "mode" && key != "correct")
+            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain, correct and ppm");
         if (!given.insert(key).second)
             return error(key + " is there more than once");
-        if (!place) {
+        if (key == "correct") {
+            const auto *const one = std::find_if(std::begin(correction_modes), std::end(correction_modes), [&](const named_mode &each) { return value == each.name; });
+            if (one == std::end(correction_modes))
+                return error("correct is off, gps or fixed, and not " + printable(value, 40));
+            to.correct = one->mode;
+        } else if (!place) {
             if (value != "bands" && value != "wide")
                 return error("mode is bands or wide, and not " + printable(value, 40));
             to.bands = value == "bands";
@@ -354,12 +367,22 @@ std::string control_socket::set(client &from, const std::string &line) {
                      short_number(to.gain));
     if (std::fabs(ppm) > state.most_ppm)
         return error("ppm can be from " + short_number(-state.most_ppm) + " to " + short_number(state.most_ppm) + ", and not " + short_number(ppm));
+    if (given.count("ppm") && to.correct == correction_mode::off)
+        return error(given.count("correct") ? "ppm does not go together with correct=off"
+                                            : "ppm is for the correction of the clock, and that is off. correct=gps or correct=fixed in the same line switches it on");
     if (to.bands && !state.no_bands.empty())
         return error(state.no_bands);
-    bool same = to.bands == state.bands && to.center == state.center;
+    const clock_state clock = clock_reader();
+    const bool is_fast = state.correct == correction_mode::gps && clock.fast;
+    bool same = to.bands == state.bands && to.center == state.center && to.correct == state.correct;
     if (!std::isnan(ppm)) { /* The fast gear is still looking for the value */
-        const clock_state clock = clock_reader();
-        same = same && clock.ppm == ppm && clock.gear != "fast";
+        same = same && clock.ppm == ppm && !is_fast;
+    } else if (to.correct == correction_mode::fixed && state.correct != to.correct) { /* It stays as it is, or as GPS says */
+        const bool in_use = state.correct == correction_mode::gps && !is_fast;
+        ppm = in_use ? clock.ppm : clock.known_ppm;
+        seconds = in_use ? clock.seconds : clock.known_seconds;
+        if (std::isnan(ppm))
+            return error("nobody knows yet how wrong the oscillator is, so correct=fixed needs a value, such as ppm=-0.73");
     }
     for (size_t n = 0; n < radio_settings::number_of_bands; n++) {
         const std::string name = "band" + std::to_string(n);
@@ -370,10 +393,16 @@ std::string control_socket::set(client &from, const std::string &line) {
                          " Hz from the center of the radio at " + whole(to.center) + " Hz");
         same = same && (!to.bands || to.band[n] == state.band[n]);
     }
+    if (to.correct != correction_mode::off && to.correct != state.correct) { /* Before anything stops for it. The last one, as it can take some time */
+        const correction_found found = correction_finder(to.correct == correction_mode::gps);
+        state.correct_there = found.there;
+        if (!found.why_not.empty())
+            return error(found.why_not);
+    }
     if (!same) {
         {
             const std::lock_guard<std::mutex> lock(mutex);
-            change = {state, to, ppm};
+            change = {state, to, ppm, seconds};
         }
         wish.store(true, std::memory_order_release);
         busy = from.waits = true;
@@ -402,9 +431,16 @@ std::string control_socket::tell() const {
                          " antenna=" + state.antenna;
     for (size_t n = 0; n < radio_settings::number_of_bands; n++)
         result += " band" + std::to_string(n) + "=" + whole(state.band[n]);
-    if (state.most_ppm > 0) {
-        const clock_state clock = clock_reader();
-        result += " ppm=" + short_number(clock.ppm) + " gear=" + clock.gear;
-    }
+    const clock_state clock = clock_reader();
+    for (const named_mode &one : correction_modes)
+        if (one.mode == state.correct)
+            result += std::string(" correct=") + one.name;
+    if (state.correct_there)
+        result += *state.correct_there ? " correct_there=1" : " correct_there=0";
+    if (state.correct != correction_mode::off)
+        result += " ppm=" + short_number(clock.ppm) + " gear=" + (state.correct == correction_mode::fixed ? "fixed" : clock.fast ? "fast" : "slow") +
+                  " gps_seconds=" + std::to_string(clock.seconds);
+    if (!std::isnan(clock.known_ppm))
+        result += " known_ppm=" + short_number(clock.known_ppm) + " known_seconds=" + std::to_string(clock.known_seconds);
     return result + " number=" + std::to_string(state.number) + " busy=" + (busy ? "1" : "0");
 }

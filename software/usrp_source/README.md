@@ -105,26 +105,25 @@ connection. A line to it has at most 1000 bytes with its end, `\n`. An answer ca
 
 | Line | Answer |
 | --- | --- |
-| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 ppm=-0.73 gear=slow number=1 busy=0` |
+| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=120 known_ppm=-0.73 known_seconds=120 number=1 busy=0` |
 | `set KEY=VALUE`, and more of them | The same with the new settings, as soon as samples come with them. Or `error` and why, and then all is as before |
 | `sensors` | `ok opened=1 radio_there=1 radio=38.50 radio_age=2.1 fpga_there=1 fpga=47.23 ...`: [how warm the radio is](#how-warm-the-radio-is-and-which-image-it-has), and the voltages in its FPGA |
 | `version` | `ok there=1 date=07ea1c0c time=100c2238 ... text=v1.2.3%0A...`: which image the FPGA of the radio has, see there |
 | Anything else | `error` and why |
 
-- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, and `gain` in dB. All of a line happen together, or none.
-- **`ppm` and `gear`** are only there with [`--correct`](#as-if-the-oscillator-had-been-right): what the correction is now, and `fixed`, `fast` or `slow`.
-  `slow` can also be a value that GPS has not measured yet. In the mode `wide` nothing is corrected, and both are for later.
-- **`set ppm=-0.73`** is for a program that knows how wrong the oscillator is, such as a receiver with a position. With `--correct gps`, GPS goes on from there.
-  Otherwise it is the new fixed value. Once is enough: in the mode `bands` each other value begins new rings, however small the difference is.
+- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, `gain` in dB, and `correct` and `ppm` for the
+  [correction of the clock](#switched-on-and-off-over-the-socket). All of a line happen together, or none.
 - **The bands move with `center`,** but for those that are in the same line. A band has to be inside the wide stream: at most 23.04, 28.16 and 25.6 MHz from the center.
 - **`number`** counts how often there were new rings, and `busy=1` says that a change is on its way. In the mode `wide`, the bands are where they would be.
-- **The gain changes at once,** and the samples go on. So do the bands and `ppm` while the mode is `wide`, and what is as asked for already changes nothing.
-- **Anything else begins new rings.** The stream stops, the old rings end, and new ones with the same names begin with sample 0, some tenths of a second later. For all that read
-  them it is as if this program was started again, and [`--correct`](#as-if-the-oscillator-had-been-right) begins anew too. The radio stays open, and `--seconds`, the lines on the screen and the file of `--gps` go on.
+- **The gain changes at once,** and the samples go on. So do the bands, `correct` and `ppm` while the mode is `wide`, and what is as asked for already changes nothing.
+- **Anything else begins new rings.** The stream stops, the old rings end, and new ones with the same names begin with sample 0, some tenths of a second later. For
+  all that read them it is as if this program was started again, and the [correction of the clock](#as-if-the-oscillator-had-been-right) begins anew too. The radio
+  stays open, and `--seconds`, the lines on the screen and the file of `--gps` go on.
 - **If the radio refuses the new settings,** the program opens it again and gives it the old ones, also in new rings. That takes some seconds more. Without opening it again, the
   receiver in the radio could stay off after a frequency that did not work, and nothing would say so. If this does not work either, the program ends as after any other error of
   the radio.
-- **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state`, `sensors` and `version` never wait.
+- **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state`, `sensors` and `version` do not wait for it. Only the look for the
+  correction, up to four registers of the FPGA, comes before everybody's next answer.
 - **A program that says nothing, or does not read its answers,** disturbs nobody. There can be 16 connections. Then a new one takes the place of the one that was silent for the
   longest time.
 - **The mode `bands` needs** 61.44 MSPS and the channelizer in the FPGA, also here.
@@ -176,7 +175,8 @@ On the socket, an answer has these words after `ok`. Each one can be missing, an
 - **While the settings change,** the thread waits. The clock of the radio can change then, and a block RAM in the FPGA, as the one with the text, must not be read
   at that time.
 - **If the FPGA does not have the name of a block at the first look,** the program does not look again before the radio is opened again.
-- **This has not run with a real radio yet,** only with the stand-in.
+- **It works with a real radio,** a B210 clone with a Kintex-7 on a Raspberry Pi 4, for two hours without a lost sample. The FPGA had 41 to 49 °C, and its `VCCINT`
+  1.007 V with the three bands, 1.028 V with the full radio and 1.048 V without samples. The last one is more than the 1.03 V that DS182 recommends.
 
 ## On a Raspberry Pi 4
 
@@ -236,7 +236,7 @@ samples in a second of GPS, which is 0.002 ppm off. The start was tried in four 
 
 | `--correct` | |
 | --- | --- |
-| not given | Everything as without this. If a program that was killed has left the correction switched on, it is switched off |
+| not given | Everything as without this. If a program that was killed has left the correction switched on, it is switched off. With `--control` it can be [switched on later](#switched-on-and-off-over-the-socket) |
 | `-0.73` | The oscillator is 0.73 ppm too slow. A positive number is for one that is too fast, as in `$PDSPC` above. Up to 50 ppm |
 | `gps` | The FPGA measures it with the pulses of the GPS receiver on the board. No `--gps` is necessary for that, but both together work |
 | `gps:-0.73` | The same, but it begins with this value and not with 0. So the samples are right from the first one on |
@@ -292,9 +292,9 @@ The AD9361 makes 61,440,000.048 Hz in place of 61.44 MHz, also with a right osci
 - **[Other settings while samples come](#other-settings-while-samples-come)** begin the correction anew, because the new rings begin with sample 0 again. In the log that is
   the `end` of one start and the `run` of the next one. The value stays, and with `gps` so do the gear and the seconds that were measured: it goes on from
   the last value to the right one, however often somebody tunes. `set ppm=` is such a change too.
-  - **In the mode `wide` there is no correction.** The samples are as the radio takes them, and the log has nothing about them. `--correct` is not forgotten: back in the mode
-    `bands` it is on again, with the value from before, or that of `set ppm=`. So it cannot be switched off or on over the socket, and the program has to begin with
-    `--channelizer`. After more than a minute in this mode, the next measurement needs 30 good seconds again.
+  - **In the mode `wide` there is no correction.** The samples are as the radio takes them, and the log has nothing about them. The correction is not forgotten: back
+    in the mode `bands` it is on again, with the value from before, or that of `set ppm=`. With `--gps` the oscillator is measured in this mode too, and then the
+    correction begins with the newest value. Without it, the next measurement needs 30 good seconds again after more than a minute in this mode.
   - **If the radio refuses the new settings,** the correction begins anew with the old ones, also with the value from before. If the new ones had already begun, the log
     has a `run` for them too, without a line `first` if no samples came.
   - **The gain** changes nothing about it.
@@ -302,6 +302,44 @@ The AD9361 makes 61,440,000.048 Hz in place of 61.44 MHz, also with a right osci
   that is: UHD resets the FPGA then, and the channelizer and the correction are off after a reset.
 - **Leave `--clock` out** in the [program for a drive](../../docs/live_samples.md#the-program-for-a-drive): the file of `--gps` still says how wrong the oscillator
   itself is, but the samples do not have this error any more.
+
+### Switched on and off over the socket
+
+With `--control` this is possible at any time, also if the program was started without `--correct`:
+
+| Line to the [socket](#other-settings-while-samples-come) | |
+| --- | --- |
+| `set correct=off` | The samples are as the radio takes them |
+| `set correct=gps` | GPS measures the oscillator all the time. It begins with what it has said before, see below. With `ppm=-0.73` in the same line it begins with that |
+| `set correct=fixed ppm=-0.73` | This value stays |
+| `set correct=fixed` | The value that is in use stays, or it is the one that GPS has said. `error` if there is none |
+| `set ppm=-0.72` | For a program that knows how wrong the oscillator is, such as a receiver with a position. With `gps`, GPS goes on from there. With `fixed` it is the new value. `error` if the correction is off |
+
+Each of them begins new rings, also if the value is only a little different. In the mode `wide` the samples go on, and it is for the bands when they come back.
+
+| In the answer to `state` | |
+| --- | --- |
+| `correct` | `off`, `gps` or `fixed`: what is chosen, also in the mode `wide` |
+| `correct_there` | 1 if this radio can do it. 0 if `rate` is not 61440000, or if the image of its FPGA has no [clock correction](../../ip/clock_correction/docs/clock_correction_1_0.md). Missing if nobody has looked yet: the program looks when the bands are switched on, and when somebody wants the correction |
+| `ppm` | The correction now. Not there with `off`, as the next two |
+| `gear` | `fixed`, `fast` or `slow` |
+| `gps_seconds` | How many seconds of GPS the value comes from. 0 if somebody has only said it, and in the first seconds of `gps` |
+| `known_ppm`, `known_seconds` | What GPS has said about the oscillator the last time, and from how many seconds. Also there with `off`. Missing if it has not said anything yet |
+
+**What GPS has said before:**
+
+- **With [`--gps`](#the-gps-receiver-on-the-board-of-the-radio)** the program measures the oscillator all the time, also while nothing is corrected. After 30 seconds with
+  pulses, `set correct=gps` begins in the slow gear with the right value, and nothing has to move.
+- **Without `--gps`** nobody looks at the pulses while the correction is off. Then it is what an earlier `gps` has measured, or the file of `--correction-memory`.
+  Nothing says how old that is.
+- **If there is nothing,** it begins with the value that was `fixed` until then, or with 0 in the fast gear.
+
+If the FPGA has no correction or no registers for the GPS receiver, the answer is `error`, and the samples have not stopped for that. If the radio refuses the change
+later, it gets the old settings again [as always](#other-settings-while-samples-come), also with the correction off or on as it was.
+
+**It works with a real radio,** a B210 clone with a Kintex-7 on a Raspberry Pi 4. In 88 s it went from off to `gps`, off, `fixed`, the full radio, back to the bands
+and to `gps` again. Each change took 0.11 to 0.12 s, and no sample was lost. A start with a wrong value, `ppm=-0.4`, was at -0.629 after 15 s and in the slow gear
+again after 33 s. A refusal by the radio was only tried with the stand-in.
 
 ### The value for the next start
 
@@ -319,6 +357,8 @@ The file has one line, `$ppm,-0.729963,120,2026-12-29T10:03:11.250Z*5A`: the ppm
   goes off. The samples do not wait for the disk. If it does not take the file, a line on the screen says so, and the program tries it again. If the folder is
   not there, that line comes at the start.
 - **If the file is missing or damaged,** or says more than 49 ppm, the program begins without it, and says so. A value in `gps:PPM` counts more than the file.
+- **With `--control`** the file is also possible without `--correct gps`, or with a value for it. It is for a later
+  [`set correct=gps`](#switched-on-and-off-over-the-socket) then. With `--gps`, what is measured while the correction is off gets into it too.
 - **Nothing else can be in it.** The program ends at once if the file has more than 200 bytes, such as a log, or is also that of `--gps` or `--correction-log`.
 - **Each radio needs its own file.** With that of another one it begins with a wrong value, until GPS says so. An oscillator that is cold can be a bit off too.
 
@@ -367,7 +407,8 @@ log = [log for log in read_logs("clock.log") if log.begun <= datetime.fromisofor
 sample = log.sample_of_ring(15.36e6, 1000, recording["files"][0]["begin"])     # number 1000 of the first file
 ```
 
-The wide stream has no start in the log, so nothing there is for its samples.
+The wide stream has no start in the log, and neither have bands while the correction is off. So nothing there is for these samples, and the last start in it has an `end`.
+With `--control` the log is also possible without `--correct`. It is empty until somebody switches the correction on.
 
 The clock of the computer only says which second a pulse was. It must not be wrong by more than 0.4 s, or `utc()` needs the second from somewhere else.
 
@@ -424,8 +465,9 @@ It ends with the state "failed" if the radio sends nothing for a second, if UHD 
 
 ## Test
 
-`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change, `test_satellites_1_0.py`
-for the satellites, and `test_sensors_1_0.py` for the temperatures and the version of the image. `test_view_1_0.py` runs the program together with the
-[view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS
-receiver, one that receives a carrier, one with [sensors and a version](stand_in/fpga_blocks_1_0.hpp), or one with a
-[clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that: `make -C software/usrp_source UHD=stand_in`.
+`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change,
+`test_switched_correction_1_0.py` for the correction that is switched on and off, `test_satellites_1_0.py` for the satellites, and `test_sensors_1_0.py` for the
+temperatures and the version of the image. `test_view_1_0.py` runs the program together with the [view in a web browser](../../docs/radio_view.md). They use the
+stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS receiver, one that receives a carrier, one with
+[sensors and a version](stand_in/fpga_blocks_1_0.hpp), or one with a [clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that:
+`make -C software/usrp_source UHD=stand_in`.

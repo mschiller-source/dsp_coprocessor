@@ -3,7 +3,8 @@
 //
 // Recordings on the page of radio_view_1_0.py: the tabs, the bar while one runs, the panel that begins one, and the list with the downloads.
 // radio_view_1_0.js and analysis_1_0.js come after this file and use only the last lines of it. What is used from the first: $, setText, the numbers as
-// text, radio, lost, opened, connect, say, showState and send. From the other: show and take.
+// text, radio, lost, opened, connect, say, showState and send. From the other: show and take. The server can have no place for recordings, but Live and
+// Status are always there.
 "use strict";
 
 const recordings = (() => {
@@ -46,6 +47,20 @@ const recordings = (() => {
     return [`${date} ${clockText} UTC`, time.getTimezoneOffset() ? `${day === date ? "" : `${day} `}${here} local time` : ""];
   }
 
+  // Whether the samples were corrected, as a short text and a long one. Both are empty if nobody knows
+  function clockText({clock_correction: it}) {
+    if (!it) return ["", ""];
+    if (it.mode === "off") return ["clock not corrected", "The samples have the error of the oscillator in the radio"];
+    const [first, last] = [it.ppm_first, it.ppm_last].map(value => minus(givenPpm(value))), isSame = first === last;
+    if (it.settled === false) {
+      if (!it.ppm_first && !it.ppm_last) return ["clock not corrected", "GPS had not measured the oscillator yet"];
+      // With the numbers, as only a mouse shows the long text
+      return [`clock only partly corrected: ${isSame ? first : `${first} to ${last}`} ppm`, "The correction was still on its way to the value of GPS"];
+    }
+    const how = it.mode === "gps" ? "By GPS" : "With a fixed value";
+    return ["clock corrected", `${how}: ${isSame ? `${first} ppm` : `${first} ppm at the beginning, ${last} ppm at the end`}`];
+  }
+
   function make(kind, name = "", text = "") {
     const element = document.createElement(kind);
     if (name) element.className = name;
@@ -77,10 +92,15 @@ const recordings = (() => {
 
   // ---- Tabs ----
 
-  const TABS = {live: "live-view", recordings: "list-view", analysis: "analysis-view"};
+  const TABS = {live: "live-view", recordings: "list-view", analysis: "analysis-view", status: "status-view"};
   let shown = null;                      // the tab that is open, one of these names
 
-  const tabNow = () => none ? "live" : location.hash === "#recordings" ? "recordings" : /^#analysis(\/|\?|$)/.test(location.hash) ? "analysis" : "live";
+  function tabNow() {
+    if (location.hash === "#status") return "status";
+    return none ? "live" : location.hash === "#recordings" ? "recordings" : /^#analysis(\/|\?|$)/.test(location.hash) ? "analysis" : "live";
+  }
+
+  const needsList = () => shown === "recordings" || shown === "analysis";
 
   function showTab() {
     const open = tabNow(), before = shown;
@@ -93,9 +113,12 @@ const recordings = (() => {
       }
       // The server only makes spectra for Live, so a page that goes there or leaves it begins again. The list comes with the first event of the new connection
       if (before !== null && (open === "live") !== (before === "live")) connect();
-      else if (before !== null) showList();
+      else if (before !== null) {
+        showList();
+        loadIfNew();                     // Status has none
+      }
       // Its beginning, and not a place as far down as the one in the list where somebody has pressed Analyze. The way back leads there again
-      if (before !== null && open === "analysis") scrollTo(0, 0);
+      if (before !== null && (open === "analysis" || open === "status")) scrollTo(0, 0);
     }
     // Also if only what is behind the name of the tab in the address is new
     analysis.show(open === "analysis");
@@ -340,12 +363,20 @@ const recordings = (() => {
       listProblem = "";
     } catch (problem) {
       listProblem = problem.message;
-      if (shown !== "live") retry = setTimeout(load, 5000);
+      if (needsList()) retry = setTimeout(load, 5000);
+      else listOf = "";                  // so that it is asked for again when somebody comes back
     }
     loading = false;
     if (again) return load();
     showList();
     return analysis.take(list, listProblem, state);
+  }
+
+  function loadIfNew() {
+    const key = state && `${opened} ${state.list}`;
+    if (!needsList() || !state || key === listOf) return;
+    listOf = key;
+    load();
   }
 
   function stateText(it) {
@@ -446,6 +477,8 @@ const recordings = (() => {
     if (it.state !== "running") about.append(make("span", it.state === "interrupted" ? "bad" : "", stateText(it)));
     if (lossText(it)) about.append(make("span", "bad", asSentence(lossText(it))));
     if (it.problem) about.append(make("span", "bad", asSentence(it.problem)));
+    const [clockShort, clockLong] = clockText(it);
+    if (clockShort) about.append(Object.assign(make("span", "", clockShort), {title: clockLong}));
     if (!it.clock_set) about.append(make("span", "bad", "No time server had set the clock of the computer, so this time may be wrong"));
     const info = make("div", "info");
     info.append(head, about);
@@ -533,11 +566,7 @@ const recordings = (() => {
     // The server knows nothing of a recording that has ended together with the one before it
     if (ran && !state.running) say(state.last ? resultText(state.last) : "The recording has ended: see Recordings");
     if (!isAnyRunning()) closeQuestion();
-    const key = `${opened} ${state.list}`;
-    if (shown !== "live" && key !== listOf) {
-      listOf = key;
-      load();
-    }
+    loadIfNew();
     showState();
   }
 
@@ -547,7 +576,7 @@ const recordings = (() => {
       state = null;                      // also if it had one, and was started again without
     }
     showTab();
-    $("tabs").hidden = $("record").hidden = !state;
+    $("tab-recordings").hidden = $("tab-analysis").hidden = $("record").hidden = !state;
     document.body.classList.toggle("records", Boolean(state));
     showBar();
     if (!state) return;
@@ -584,5 +613,5 @@ const recordings = (() => {
   }
 
   return {take, show, askToEnd, makeWay, setUp, query: () => shown === "live" ? "" : "&spectra=0", NEVER_ANSWERED, refusal, make, timeText, lengthText, lossText,
-          isAnyRunning};
+          clockText, isAnyRunning};
 })();

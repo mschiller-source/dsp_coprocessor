@@ -198,6 +198,12 @@ uint64_t clock_registers::read(uint32_t number) {
     }
 }
 
+uint64_t clock_registers::measured() {
+    if (!correction_on)
+        pass();
+    return uint64_t{good_seconds} << 48 | (periods & 0xFFFFFFFFFFFF);
+}
+
 uint64_t clock_registers::run(bool on) {
     runs = on;
     streams += on;

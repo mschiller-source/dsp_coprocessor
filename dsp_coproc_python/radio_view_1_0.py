@@ -41,6 +41,7 @@ from dsp_coproc_python import analysis_1_0 as analysis
 from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
 from dsp_coproc_python.radio_status_1_0 import Status
+from dsp_coproc_python.radio_status_1_0 import number as said_number
 from dsp_coproc_python.recordings_1_0 import Recordings, RecordingsHandler, Refused
 from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing
 from dsp_coproc_python.zoom_1_0 import Filter, Layout, benchmark, narrowest_span, plan, prepare
@@ -49,13 +50,15 @@ PAGE = Path(__file__).resolve().parent / "radio_view"
 FILES = {"/": ("radio_view_1_0.html", "text/html"), "/radio_view_1_0.css": ("radio_view_1_0.css", "text/css"),
          "/radio_view_1_0.js": ("radio_view_1_0.js", "text/javascript"),
          "/recordings_1_0.css": ("recordings_1_0.css", "text/css"), "/recordings_1_0.js": ("recordings_1_0.js", "text/javascript"),
-         "/analysis_1_0.css": ("analysis_1_0.css", "text/css"), "/analysis_1_0.js": ("analysis_1_0.js", "text/javascript")}
+         "/analysis_1_0.css": ("analysis_1_0.css", "text/css"), "/analysis_1_0.js": ("analysis_1_0.js", "text/javascript"),
+         "/status_1_0.css": ("status_1_0.css", "text/css"), "/status_1_0.js": ("status_1_0.js", "text/javascript")}
 # Nothing on the page may come from another computer, and no other page may show this one inside itself
 HEADERS = {"Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", "X-Content-Type-Options": "nosniff",
            "Referrer-Policy": "no-referrer", "Cache-Control": "no-cache", "X-Frame-Options": "DENY"}
 
 WIDE_RATE = 61.44e6                        # of the stream that the channelizer makes the bands of
 BAND_RATES = (15.36e6, 5.12e6, 10.24e6)
+MOST_PPM = 50                              # that the correction of the clock can do
 BINS, RATES = (256, 512, 1024, 2048, 4096), (1, 2, 5, 10)
 FULL_SCALE = 32768.0
 LOW, STEP = -120.0, 0.5                    # dB: of the value 0 in a spectrum, and from one value to the next
@@ -540,6 +543,32 @@ class Zoom(Spectrum):
 
 # ------------------------------------------------------------- settings and GPS -------------------------------------------------------------
 
+CORRECTIONS, GEARS = ("off", "gps", "fixed"), ("fixed", "fast", "slow")
+
+
+class Correction(NamedTuple):
+    """Of the clock, as the program with the radio says it. None: not known, or not there"""
+    mode: str                              # off, gps or fixed. While the radio is in the mode `wide`, it is for later
+    there: Optional[bool]                  # whether this radio can do it
+    ppm: Optional[float]                   # in use
+    gear: Optional[str]
+    seconds: Optional[int]                 # of GPS that ppm stands on
+    known_ppm: Optional[float]             # what GPS has said about the oscillator, also while the correction is off
+    known_seconds: Optional[int]
+    most: int = MOST_PPM
+
+    @classmethod
+    def of(cls, values: dict) -> Optional["Correction"]:
+        """None if the program is older than this"""
+        if values.get("correct") not in CORRECTIONS:
+            return None
+        now = {} if values["correct"] == "off" else values
+        ppm, known = (said_number(words, name, -MOST_PPM, MOST_PPM) for words, name in ((now, "ppm"), (values, "known_ppm")))
+        seconds, known_seconds = (said_number(words, name, 0, 1e9, 0) for words, name in ((now, "gps_seconds"), (values, "known_seconds")))
+        return cls(values["correct"], {"1": True, "0": False}.get(values.get("correct_there")), ppm, now["gear"] if now.get("gear") in GEARS else None,
+                   None if seconds is None else int(seconds), known, None if known is None or known_seconds is None else int(known_seconds))
+
+
 class State(NamedTuple):
     """What the program with the radio says about itself"""
     mode: str
@@ -555,17 +584,18 @@ class State(NamedTuple):
     band1: int
     band2: int
     busy: int
+    correction: Optional[Correction] = None        # not from a program that is older than this
 
     @classmethod
     def of(cls, line: str) -> "State":
         """ValueError if it is not a state"""
         word, *rest = line.split()
-        values = dict(part.partition("=")[::2] for part in rest)
-        if word != "ok" or not set(cls._fields) <= set(values) or values["mode"] not in ("bands", "wide"):
+        values, names = dict(part.partition("=")[::2] for part in rest), [name for name in cls._fields if name not in cls._field_defaults]
+        if word != "ok" or not set(names) <= set(values) or values["mode"] not in ("bands", "wide"):
             raise ValueError(f"no state: {line[:200]}")
         kinds = cls.__annotations__
-        numbers = {name: values[name] if kinds[name] is str else kinds[name](float(values[name])) for name in cls._fields}
-        return cls(**numbers)
+        numbers = {name: values[name] if kinds[name] is str else kinds[name](float(values[name])) for name in names}
+        return cls(**numbers, correction=Correction.of(values))
 
     @property
     def bands(self) -> list:
@@ -660,7 +690,7 @@ class Control:
                 raise Refused(400, f"{what} can be from {least / scale:g} to {most / scale:g} {unit}, and not {value / scale:g}")
             return value
 
-        unknown = set(wanted) - {"mode", "center", "bands", "gain"}
+        unknown = set(wanted) - {"mode", "center", "bands", "gain", "correct", "ppm"}
         if unknown:
             raise Refused(400, f"there is no setting {sorted(unknown)[0][:50]!r}")
         wanted = {name: value for name, value in wanted.items() if value is not None}
@@ -681,10 +711,25 @@ class Control:
                 raise Refused(400, f"the center of subchannel {n} can be from {(center - room) / 1e6:.3f} to {(center + room) / 1e6:.3f} MHz while the "
                                    f"radio is at {center / 1e6:.3f} MHz, and not {place / 1e6:.3f}")
         gain = number(wanted.get("gain", state.gain), "the gain", state.least_gain, state.most_gain, "dB")
+        correction = []
+        if "correct" in wanted or "ppm" in wanted:
+            now, ppm = state.correction, wanted.get("ppm")
+            correct = wanted.get("correct", now and now.mode)
+            if "correct" in wanted and correct not in CORRECTIONS:
+                raise Refused(400, "the correction of the clock is off, gps or fixed")
+            if ppm is not None:
+                number(ppm, "the correction of the clock", -MOST_PPM, MOST_PPM, "ppm")
+            if now is None:
+                raise Refused(409, "the program with the radio is too old for that: it can only choose the correction of the clock when it starts")
+            if ppm is not None and correct == "off":
+                raise Refused(400, "the correction of the clock is off, so there is no value for it: choose gps or fixed too")
+            # In the fast gear the value is only on its way to another one
+            if correct != now.mode or ppm is not None and (ppm != now.ppm or now.gear == "fast"):
+                correction = [f"correct={correct}"] + ([f"ppm={ppm:.10g}"] if ppm is not None else [])
         moved = center != state.center
         return ([f"mode={mode}"] if mode != state.mode else []) + ([f"center={center}"] if moved else []) + [
             f"band{n}={place}" for n, (place, old) in enumerate(zip(places, state.bands)) if moved or place != old] + (
-            [f"gain={gain:g}"] if gain != state.gain else [])
+            [f"gain={gain:g}"] if gain != state.gain else []) + correction
 
 
 class Gps:
@@ -951,14 +996,16 @@ class View:
         mode = rings.mode if rings.runs or not state else state.mode
         channels = [{"center": ring.center, "rate": ring.rate, "level": None if ring.level is None else round(ring.level, 1),
                      "lost": round(ring.ring.missing[1] / ring.rate, 6), "gaps": ring.known + ring.ring.unlisted} for ring in rings.rings]
+        correction = state.correction._asdict() if state and state.correction else None
         settled = {
             "running": rings.runs, "mode": mode, "center": state and state.center,
             "rate": rings.rings[0].rate if rings.rings and rings.mode == "wide" else WIDE_RATE,
             "gain": state and state.gain, "gain_range": state and [state.least_gain, state.most_gain],
             "center_range": state and [state.least_center, state.most_center], "bands": state and state.bands,
             "bits": rings.rings[0].bits if rings.rings else state and state.bits, "control": state is not None and not self.view_only, "changing": changing,
+            "correction": correction and {name: correction[name] for name in ("mode", "there")},
             "problem": None if changing else problem or self.control.problem}
-        return settled, {"channels": channels, "seconds": round(rings.rings[0].written / rings.rings[0].rate, 3) if rings.rings else 0}
+        return settled, {"channels": channels, "seconds": round(rings.rings[0].written / rings.rings[0].rate, 3) if rings.rings else 0, "correction": correction}
 
 
 # ------------------------------------------------------------------- HTTP -------------------------------------------------------------------

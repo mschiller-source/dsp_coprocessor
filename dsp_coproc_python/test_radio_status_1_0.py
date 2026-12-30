@@ -285,6 +285,13 @@ class Computer(view_tests.Folder):
         self.zone(3, "cpu-thermal", "48686")
         self.assertEqual(self.read(), ("known", 48.7))
 
+    def test_when_it_makes_itself_slower(self):
+        model = self.folder / "model"
+        self.assertIsNone(radio_status.slows_down(model))
+        for text, degrees in ((b"Raspberry Pi 4 Model B Rev 1.5\0", 80), (b"ZynqMP SMK-K26 Rev1/B/A\0", None), (b"\xff\0", None), (b"", None)):
+            model.write_bytes(text)
+            self.assertEqual(radio_status.slows_down(model), degrees, text)
+
 
 class Told(unittest.TestCase):
     def test_when(self):
@@ -320,9 +327,11 @@ class Pages(view_tests.Served):
         (thermal / "thermal_zone0").mkdir(parents=True)
         (thermal / "thermal_zone0" / "type").write_text("cpu-thermal\n")
         (thermal / "thermal_zone0" / "temp").write_text("48686\n")
-        patch = mock.patch.object(radio_status, "THERMAL", thermal)
-        patch.start()
-        self.addCleanup(patch.stop)
+        (self.folder / "model").write_bytes(b"Raspberry Pi 4 Model B Rev 1.5\0")
+        for name, path in (("THERMAL", thermal), ("MODEL", self.folder / "model")):
+            patch = mock.patch.object(radio_status, name, path)
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def fake(self, board: Optional[Board]) -> FakeRadio:
         fake = FakeRadio(self.folder, 1 << 25, seed=1)
@@ -337,7 +346,8 @@ class Pages(view_tests.Served):
         self.serve("--rings", self.folder / "radio", "--wide", self.folder / "samples", "--control", self.folder / "control")
         page = self.page()
         event = page.next("status")
-        self.assertEqual((states(event), event["computer"]), (["away"] * 3, {"state": "known", "temperature": {"now": 48.7, "lowest": None, "highest": None}}))
+        self.assertEqual((states(event), event["computer"]),
+                         (["away"] * 3, {"state": "known", "temperature": {"now": 48.7, "lowest": None, "highest": None}, "slows_down": 80}))
         fake = self.fake(None)
         self.until(page, ["old_program"] * 3)
         fake.close()

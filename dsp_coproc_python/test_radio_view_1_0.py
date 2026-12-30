@@ -25,7 +25,7 @@ from dsp_coproc_python import radio_view_1_0 as radio_view
 from dsp_coproc_python.gnss.nmea_1_0 import sentence
 from dsp_coproc_python.radio_view_1_0 import (BAND_RATES, BINS, LOW, MOST_VIEWERS, WIDE_RATE, Choice, Control, Refused, Ring, Server, Spectrum, State, View,
                                               Zoom, read_arguments)
-from dsp_coproc_python.radio_view_demo_1_0 import PAIR, USUAL_BANDS, USUAL_CENTER, FakeRadio
+from dsp_coproc_python.radio_view_demo_1_0 import OSCILLATOR, PAIR, USUAL_BANDS, USUAL_CENTER, Clock, FakeRadio
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing
 from dsp_coproc_python.zoom_1_0 import Filter, Layout, plan
 
@@ -1479,6 +1479,51 @@ class Settings(Served):
         self.assertEqual((event["bands"], len(event["channels"])), ([2430000000, 2440000000, 2450000000], 1))
         self.assertEqual(page.next("spectrum", true=lambda event: event["rate"] == 61.44e6)["center"], 2440e6)
 
+    def test_correction(self):
+        """Of the clock: what is chosen gets to the radio and to the pages, and a program that is older than this has no such thing"""
+        self.fake.clock.begun -= 9          # GPS knows the oscillator in a second
+        self.serve()
+        page = self.page()
+        first = page.next("radio", true=lambda event: event["control"])["correction"]
+        self.assertEqual({name: first[name] for name in ("mode", "there", "ppm", "gear", "seconds", "most")},
+                         {"mode": "off", "there": True, "ppm": None, "gear": None, "seconds": None, "most": 50})
+        known = page.next("radio", true=lambda event: event["correction"]["known_ppm"])["correction"]
+        self.assertEqual((known["mode"], known["ppm"]), ("off", None))
+        self.assertAlmostEqual(known["known_ppm"], OSCILLATOR, delta=0.002)
+        self.assertGreaterEqual(known["known_seconds"], 10)
+        number = self.fake.number
+        self.assertEqual(self.post({"correct": "gps"}), (200, {"ok": True}))
+        self.assertEqual((self.fake.clock.mode, self.fake.number), ("gps", number + 1))
+        event = page.next("radio", true=lambda event: event["correction"]["mode"] == "gps" and event["running"])
+        self.assertEqual((event["changing"], event["correction"]["gear"]), (False, "slow"))
+        self.assertAlmostEqual(event["correction"]["ppm"], OSCILLATOR, delta=0.002)
+        # The seconds go on without anything else that is new
+        page.next("radio", true=lambda later: later["correction"]["seconds"] > event["correction"]["seconds"])
+        self.assertEqual(self.post({"correct": "fixed", "ppm": 1.5, "gain": 40})[0], 200)
+        event = page.next("radio", true=lambda event: event["correction"]["mode"] == "fixed" and event["running"])
+        self.assertEqual((event["gain"], event["correction"]["ppm"], event["correction"]["gear"], event["correction"]["seconds"]), (40, 1.5, "fixed", 0))
+        self.assertEqual(self.post({"correct": "fixed", "ppm": 1.5})[0], 200)
+        self.assertEqual(self.fake.number, number + 2)
+        self.assertIn("no value", self.post({"correct": "off", "ppm": 1.5})[1]["error"])
+        # Without the bands it is only for later
+        self.assertEqual(self.post({"mode": "wide"})[0], 200)
+        self.assertEqual(self.post({"correct": "gps", "ppm": -0.6})[0], 200)
+        self.assertEqual(self.fake.number, number + 3)
+        event = page.next("radio", true=lambda event: event["mode"] == "wide" and event["correction"]["mode"] == "gps")
+        self.assertEqual(self.post({"mode": "bands", "correct": "off"})[0], 200)
+        page.next("radio", true=lambda event: event["mode"] == "bands" and event["correction"]["mode"] == "off")
+        # Another image in the FPGA: the program says why
+        self.fake.clock = Clock(there=False)
+        self.assertFalse(page.next("radio", true=lambda event: not event["correction"]["there"])["correction"]["there"])
+        self.assertEqual(self.post({"correct": "gps"}), (409, {"error": "the image of this FPGA has no correction of the clock"}))
+        # An older program: all else works as before
+        self.fake.clock = None
+        self.assertTrue(page.next("radio", true=lambda event: event["correction"] is None)["control"])
+        self.assertEqual(self.post({"correct": "gps"})[0], 409)
+        self.assertEqual((self.post({"gain": 30})[0], self.fake.settings["gain"]), (200, 30))
+        self.fake.close()
+        self.assertIsNone(page.next("radio", true=lambda event: not event["control"])["correction"])
+
     def test_tuned_while_zoomed(self):
         """The range stays where it is as long as the subchannel has it. Else the page gets all of the subchannel"""
         self.serve("--share", "0.4")
@@ -1601,6 +1646,59 @@ class Answers(Folder):
                      self.GOOD.replace("mode=bands", "mode=x")):
             with self.assertRaises(ValueError):
                 State.of(line)
+
+    CLOCK = "correct=gps correct_there=1 ppm=-0.7312 gear=slow gps_seconds=95 known_ppm=-0.7309 known_seconds=120 "
+
+    def test_correction(self):
+        """What it says about the correction of the clock. An older program does not have the word, and nonsense is left out"""
+        def found(words: str) -> Optional[dict]:
+            state = State.of(self.GOOD.replace("number=", words + " number="))
+            json.dumps(state.correction, allow_nan=False)
+            return state.correction and state.correction._asdict()
+
+        nothing = dict.fromkeys(("there", "ppm", "gear", "seconds", "known_ppm", "known_seconds")) | {"most": 50}
+        for words, expected in (
+                ("", None), ("ppm=-0.73 gear=slow", None), ("correct=", None), ("correct=on ppm=5", None),
+                (self.CLOCK, {"mode": "gps", "there": True, "ppm": -0.7312, "gear": "slow", "seconds": 95, "known_ppm": -0.7309, "known_seconds": 120, "most": 50}),
+                ("correct=fixed correct_there=1 ppm=0 gear=fixed gps_seconds=0", nothing | {"mode": "fixed", "there": True, "ppm": 0, "gear": "fixed", "seconds": 0}),
+                ("correct=off correct_there=0", nothing | {"mode": "off", "there": False}), ("correct=off", nothing | {"mode": "off"}),
+                ("correct=off correct_there=1 ppm=5 gear=slow gps_seconds=9 known_ppm=-0.7 known_seconds=30",
+                 nothing | {"mode": "off", "there": True, "known_ppm": -0.7, "known_seconds": 30}),
+                ("correct=gps correct_there=x ppm=nan gear=third gps_seconds=-1 known_ppm=1e9 known_seconds=5", nothing | {"mode": "gps"}),
+                ("correct=gps ppm=inf gps_seconds=inf known_ppm=x known_seconds", nothing | {"mode": "gps"})):
+            with self.subTest(words=words):
+                self.assertEqual(found(words), expected)
+
+    def test_words_for_the_correction(self):
+        """Only what is another one than now gets to the program, as it begins new rings for each change"""
+        state = {name: State.of(self.GOOD + words) for name, words in {
+            "old": "", "off": " correct=off correct_there=1", "gps": " " + self.CLOCK, "fast": " " + self.CLOCK.replace("slow", "fast"),
+            "fixed": " correct=fixed correct_there=1 ppm=-0.73 gear=fixed gps_seconds=0", "none": " correct=off correct_there=0"}.items()}
+        for now, wanted, expected in (
+                ("off", {"correct": "gps"}, ["correct=gps"]), ("off", {"correct": "off"}, []), ("gps", {"correct": "gps"}, []),
+                ("gps", {"correct": "off"}, ["correct=off"]),
+                ("off", {"correct": "gps", "ppm": -0.7}, ["correct=gps", "ppm=-0.7"]), ("off", {"correct": "fixed", "ppm": 0}, ["correct=fixed", "ppm=0"]),
+                ("gps", {"correct": "fixed"}, ["correct=fixed"]), ("fixed", {"correct": "fixed", "ppm": -0.73}, []), ("fixed", {"ppm": -0.73}, []),
+                ("fixed", {"ppm": -0.74}, ["correct=fixed", "ppm=-0.74"]), ("gps", {"ppm": -0.7312}, []), ("fast", {"ppm": -0.7312}, ["correct=gps", "ppm=-0.7312"]),
+                ("gps", {"correct": None, "ppm": 50}, ["correct=gps", "ppm=50"]),
+                ("off", {"correct": "fixed", "ppm": 1.23456789e-5}, ["correct=fixed", "ppm=1.23456789e-05"]),
+                ("off", {"gain": 10, "correct": "gps", "center": 1590e6, "ppm": None},
+                 ["center=1590000000", "band0=1582920000", "band1=1568598000", "band2=1609218750", "gain=10", "correct=gps"]),
+                # Whether it is possible is for the program to say: it knows why
+                ("none", {"correct": "gps"}, ["correct=gps"]), ("old", {"gain": 10, "correct": None}, ["gain=10"])):
+            with self.subTest(now=now, wanted=wanted):
+                self.assertEqual(Control.words(wanted, state[now]), expected)
+        for now, wanted, code, text in (
+                ("off", {"correct": "on"}, 400, "is off, gps or fixed"), ("off", {"correct": True}, 400, "is off, gps or fixed"),
+                ("off", {"correct": ["gps"]}, 400, "is off, gps or fixed"), ("off", {"correct": "gps ppm=5"}, 400, "is off, gps or fixed"),
+                ("fixed", {"ppm": "1"}, 400, "has to be a number"), ("fixed", {"ppm": True}, 400, "has to be a number"),
+                ("fixed", {"ppm": float("nan")}, 400, "has to be a number"), ("gps", {"ppm": 50.1}, 400, "from -50 to 50 ppm, and not 50.1"),
+                ("off", {"ppm": 1}, 400, "is off, so there is no value"), ("gps", {"correct": "off", "ppm": 1}, 400, "is off, so there is no value"),
+                ("old", {"correct": "gps"}, 409, "too old"), ("old", {"correct": "off"}, 409, "too old"), ("old", {"ppm": 1}, 409, "too old"),
+                ("old", {"correct": "x"}, 400, "is off, gps or fixed")):
+            with self.subTest(now=now, wanted=wanted), self.assertRaisesRegex(Refused, text) as caught:
+                Control.words(wanted, state[now])
+            self.assertEqual(caught.exception.code, code)
 
     def test_what_it_says(self):
         good = self.GOOD.encode() + b"\n"
