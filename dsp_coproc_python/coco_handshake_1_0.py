@@ -14,7 +14,7 @@ UNAWARE = 5
 
 
 class StoppableClock:
-    """A clock that can stop for a while, high or low, and go on. It starts at time 0, or later with any phase. Periods in ps."""
+    """A clock that can stop for a while, high or low, and go on. It starts right after time 0, or later with any phase. Periods in ps."""
 
     def __init__(self, signal, period: int, rng: random.Random):
         self.signal, self.period = signal, period
@@ -27,8 +27,8 @@ class StoppableClock:
         cocotb.start_soon(self._run())
 
     async def _run(self):
-        if self.phase:
-            await Timer(self.phase, "ps")
+        # From undefined to 1 is no rising edge in VHDL. So there is a 0 first, and long enough that nothing else happens at its end
+        await Timer(max(self.phase, 2), "ps")
         while True:
             await self._go.wait()
             self.signal.value = 1
