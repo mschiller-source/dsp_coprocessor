@@ -170,7 +170,8 @@ python scripts/generate_timing.py             # draws the .svg files from them
 
 | Job | What it does | When |
 | --- | --- | --- |
-| `lint` | `ruff` on the Python sources, the unit tests, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, a licence in every file, analysis of all VHDL with NVC and GHDL | always |
+| `lint` | `ruff` on the Python sources, the checks above of testbenches, `vhdl_ls.toml`, register maps and documents, a licence in every file, analysis of all VHDL with NVC and GHDL | always |
+| `python` | the unit tests: one job for `dsp_coproc_python`, one for `software` | always, after `lint` |
 | `nvc_sim` | all testbenches with NVC | always, after `lint` |
 | `ghdl_sim` | the same with GHDL | started by hand |
 | `questa_sim` | all testbenches with Questa | started by hand |
@@ -184,7 +185,7 @@ All other jobs have the `fpga` tag. The runners with this tag have the tool inst
 
 **A bitstream for a board comes from a tag** such as `v1.2.3`, on a commit whose pipeline on `main` has passed. Before that, start its `questa_sim` and `ghdl_sim` too, because each simulator can find a mistake that the others do not show. Then `git tag -a v1.2.3 -m "..." && git push origin v1.2.3`. The version is in the bitstream then. GitLab keeps every archive with a bitstream for good, but only the one of a tag is easy to find again.
 
-On GitHub, `.github/workflows/ci.yml` runs the same `lint` and `nvc_sim` for every push to `main` and every pull request. GHDL runs there when the workflow is started by hand with "Also run GHDL". GitHub's runners have no Questa and no Vivado, so those jobs are only on GitLab.
+On GitHub, `.github/workflows/ci.yml` runs the same `lint`, `python` and `nvc_sim` for every push to `main` and every pull request. GHDL runs there when the workflow is started by hand with "Also run GHDL". GitHub's runners have no Questa and no Vivado, so those jobs are only on GitLab.
 
 ## Blocks
 

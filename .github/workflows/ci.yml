@@ -6,6 +6,7 @@
 #
 # lint          Python checks, no file left out of run.py, vhdl_ls.toml and register maps up to date, documents of all
 #               blocks complete, a licence in every file, all VHDL analyzed by NVC and GHDL
+# python        the unit tests, one job for dsp_coproc_python and one for software, after lint
 # sim (nvc)     every testbench with NVC, after lint
 # sim (ghdl)    the same with GHDL, only when asked for: Actions > CI > Run workflow, with "Also run GHDL"
 #
@@ -58,8 +59,6 @@ jobs:
           persist-credentials: false
       - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
       - run: ruff check .
-      - run: python -m unittest discover -s dsp_coproc_python -t . -p "test_*.py"
-      - run: find software -name "test_*.py" -print0 | xargs -0 -r python -m unittest
       - run: python scripts/check_testbenches.py
       - run: python scripts/generate_vhdl_ls.py --check
       - run: python scripts/generate_registers.py --check
@@ -70,6 +69,24 @@ jobs:
       - run: python scripts/ci_image.py
       - run: VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
       - run: VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl
+
+  python:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [dsp_coproc_python, software]
+    container:
+      image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
+      options: --user root --shm-size 512m  # the checkout belongs to another user than the one of the image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install --quiet --root-user-action ignore -r requirements_ci.txt
+      - run: find ${{ matrix.folder }} -name "test_*.py" -print0 | sort -z | xargs -0 python -m unittest
 
   sim:
     needs: lint

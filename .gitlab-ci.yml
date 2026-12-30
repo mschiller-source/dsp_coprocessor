@@ -3,6 +3,7 @@
 #
 # lint          Python checks, no file left out of run.py, vhdl_ls.toml and register maps up to date, documents of all
 #               blocks complete, a licence in every file, all VHDL analyzed by NVC and GHDL
+# python        the unit tests, one job for dsp_coproc_python and one for software, after lint
 # nvc_sim       every testbench with NVC, after lint
 # ghdl_sim      the same with GHDL, started by hand
 # questa_sim    the same with Questa, started by hand
@@ -14,7 +15,7 @@
 # nvc_sim, ghdl_sim and questa_sim are several jobs each, one for each of the PARTS in run.py. They run at the same time on
 # all runners that are free, and a faster one takes more of them.
 #
-# .github/workflows/ci.yml has lint, nvc_sim and ghdl_sim for GitHub: keep the two in step.
+# .github/workflows/ci.yml has lint, python, nvc_sim and ghdl_sim for GitHub: keep the two in step.
 #
 # To run only some tests, start a pipeline or a manual job with the variable TEST_PATTERN set, for
 # example TEST_PATTERN="*skidbuffer*".
@@ -48,8 +49,6 @@ lint:
   stage: lint
   script:
     - ruff check .
-    - python -m unittest discover -s dsp_coproc_python -t . -p "test_*.py"
-    - find software -name "test_*.py" -print0 | xargs -0 -r python -m unittest
     - python scripts/check_testbenches.py
     - python scripts/generate_vhdl_ls.py --check
     - python scripts/generate_registers.py --check
@@ -60,6 +59,14 @@ lint:
     - python scripts/ci_image.py
     - VUNIT_SIMULATOR=nvc python run.py --compile --output-path vunit_out/lint_nvc
     - VUNIT_SIMULATOR=ghdl python run.py --compile --output-path vunit_out/lint_ghdl
+
+python:
+  stage: sim
+  parallel:
+    matrix:
+      - FOLDER: [dsp_coproc_python, software]
+  script:
+    - find "$FOLDER" -name "test_*.py" -print0 | sort -z | xargs -0 python -m unittest
 
 .sim:
   stage: sim
