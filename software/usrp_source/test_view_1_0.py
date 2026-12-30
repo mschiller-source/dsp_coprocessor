@@ -160,9 +160,9 @@ class Together(unittest.TestCase):
         self.assertEqual([event["fpga"][name]["now"] for name in ("vccint", "vccaux", "vccbram")], [1.0, 1.8, 1.0])
         self.set(center=1585e6)
         self.assertIn("set_rx_freq was refused", self.set(409, center=1586e6))      # So the radio is opened again, and has another image then
-        event = page.next("status", true=lambda event: (event["version"]["text"] or "").startswith("v7"))
-        self.assertEqual((states(event)[2], event["version"]["changed"]), ("known", False))
-        page.next("status", true=lambda event: states(event) == ["known"] * 3)
+        # In one event: there is no other one before something changes, and a computer without a temperature of its own has nothing that does
+        event = page.next("status", true=lambda event: (event["version"]["text"] or "").startswith("v7") and states(event) == ["known"] * 3)
+        self.assertFalse(event["version"]["changed"])
         for number, environment, expected in ((signal.SIGKILL, {"STAND_IN_SENSORS": "38.5"}, ["known", "none", "none"]),     # An image from before there was this
                                               (signal.SIGTERM, {}, ["none"] * 3),
                                               (signal.SIGTERM, {"STAND_IN_SENSORS": "38.5 47.25 ones", "STAND_IN_VERSION": first}, ["known", "waiting", "known"])):
