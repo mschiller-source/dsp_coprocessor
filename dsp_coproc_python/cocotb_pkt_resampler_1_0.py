@@ -71,19 +71,33 @@ class Bench(BlockBench):
         enough = resampler.samples(number + 1)  # with one less this result is not there
         return rng.choice((min(enough, 900), min(enough, 900), min(enough, 900) - 1, rng.randint(1, 300)))
 
+    def with_results(self, number) -> tuple:
+        """(a random resampler, a number of samples that gives exactly this many results with it)"""
+        while True:
+            resampler = self.random_resampler()
+            count = resampler.samples(number) if number else resampler.samples(1) - 1
+            if count <= 900 and resampler.count(count) == number:
+                return resampler, count
+
 
 async def random_packets(dut, source_pause, sink_pause):
     """Good packets, and all that can be wrong with them"""
     bench = await Bench(dut).start(source_pause, sink_pause)
     rng = bench.rng
     results, limited = [], {False: 0, True: 0}  # packets with the number of results given, that are long enough and too short
+    # Anywhere among the others, so that none of them depends on luck: (results that there are, how many of them the settings want)
+    forced = dict(zip(rng.sample(range(120), 6), ((0, 0), (1, 0), (2, 0), (50, 0), (20, 20), (20, 21))))
     for round_number in range(12):
         expected = []
-        for _ in range(10):
+        for number in range(10 * round_number, 10 * round_number + 10):
             kind = rng.choice(["good"] * 10 + ["step", "results", "bad gain", "few settings", "many settings", "no settings", "empty"])
             resampler, gain = bench.random_resampler(), random_gain(rng)
             count = 0 if kind == "empty" else bench.random_count(resampler)
-            if rng.random() < 0.4:  # exactly this many results: often as many as there are, or one more or less
+            if number in forced:
+                there, wanted_results = forced[number]
+                kind, (resampler, count) = "good", bench.with_results(there)
+                resampler = replace(resampler, results=wanted_results)
+            elif rng.random() < 0.4:  # exactly this many results: often as many as there are, or one more or less
                 there = resampler.count(count)
                 resampler = replace(resampler, results=max(1, rng.choice((there - 1, there, there + 1, rng.randint(1, 300), (1 << 32) - 1))))
             samples = random_samples(rng, count)

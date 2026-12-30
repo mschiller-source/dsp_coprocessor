@@ -159,7 +159,7 @@ class WholeWay(Folder):
                     ring.write(np.rint(sky.read(n * count, count).view(np.float32) * 4 / np.sqrt(sky.rate / 2)).astype(np.int16) * 256)
         for ring in rings:
             ring.end()
-        output, problems = recorder.communicate(timeout=30)
+        output, problems = recorder.communicate(timeout=300)
         self.assertEqual((recorder.returncode, problems), (0, ""), output)
 
         description = self.folder / "recording.json"

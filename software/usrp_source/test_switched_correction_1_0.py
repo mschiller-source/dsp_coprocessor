@@ -3,6 +3,7 @@
 """The correction of the clock, switched on and off over the control socket while samples come. The radio is the stand-in for UHD"""
 import random
 import re
+import select
 import signal
 import subprocess
 import threading
@@ -28,10 +29,11 @@ class Switched(control.WithLog):
         """Without --correct. 0.9 s pass in each round of the correction, or in each question of --gps while it is off"""
         return super().start(*options, **{"STAND_IN_CLOCK": clock} | environment)
 
-    def with_receiver(self, *options, clock: str = "-0.73 0.9", **environment) -> subprocess.Popen:
-        """With --gps, which looks at the seconds of GPS all the time"""
+    def with_receiver(self, *options, clock: str = "-0.73 0.9", pace: int = 150, **environment) -> subprocess.Popen:
+        """With --gps, which looks at the seconds of GPS all the time. pace: characters that the receiver says in 30 ms. For each 140 of them, the clock goes on by
+        what `clock` says"""
         (self.folder / "sent").write_text(nmea(points()) * 60)
-        return self.start("--gps", str(self.folder / "drive.nmea"), *options, clock=clock, STAND_IN_GPS=f"150 {self.folder / 'sent'}", **environment)
+        return self.start("--gps", str(self.folder / "drive.nmea"), *options, clock=clock, STAND_IN_GPS=f"{pace} {self.folder / 'sent'}", **environment)
 
     def look(self, state: dict, *names) -> list:
         """What an answer says about the correction. None if it does not"""
@@ -138,6 +140,7 @@ class Switched(control.WithLog):
         state = client.state("set correct=off center=1590e6")
         self.assertEqual((state["number"], *self.look(state)), ("4", "off", None, None, None))
         self.assertIn("nobody knows yet", client.ask("set correct=fixed"))      # Somebody has said it, but it was not measured
+        self.until(lambda text: text.count("$end") == 2)
         written = self.log.read_text()
         time.sleep(0.3)
         self.assertEqual(self.log.read_text(), written)
@@ -245,6 +248,7 @@ class Switched(control.WithLog):
                 self.assertIn("set_rx_freq was refused", client.ask("set mode=bands"))
                 self.assertEqual(client.state()["ppm"], state["ppm"])
                 self.assertEqual(client.state("set mode=bands")["ppm"], state["ppm"])
+                self.until(lambda _: len(read_logs(self.log)) > 1)      # Another thread writes it
                 self.assertEqual(read_logs(self.log)[1].changes[0].ppm, float(state["ppm"]))
                 self.stop(program, problems="set_rx_freq was refused")
 
@@ -288,16 +292,17 @@ class Switched(control.WithLog):
 
     def test_wide_and_a_slow_radio(self):
         """The samples do not wait for the question whether the radio has the block, and neither does the next packet for its answer"""
-        program = self.start(bands=False, STAND_IN_SLOW="peek64 700", STAND_IN_CARRIER="1577e6 -30")
+        program = self.start(bands=False, STAND_IN_SLOW=f"peek64 {self.hold}", STAND_IN_CARRIER="1577e6 -30")
         client = self.client(program)
         ring = self.open("ring")
-        client.state()
-        written = ring.written
+        self.hold.touch()
         client.send("set correct=fixed ppm=1")
-        time.sleep(0.5)
-        self.assertGreater(ring.written, written + 1e6)
+        said = self.hear(program, "peek64 takes long")
+        ring.wait(ring.written + 1000000, PATIENCE)
+        self.assertEqual(select.select([client.socket], [], [], 0)[0], [])
+        self.hold.unlink()
         self.assertRegex(client.hear(), "^ok .* correct=fixed correct_there=1 ppm=1 ")
-        self.stop(program)
+        self.stop(program, said=said)
 
     # ------------------------------------------------------------ what goes wrong
 
@@ -454,7 +459,7 @@ class Switched(control.WithLog):
     def test_wrong_memory(self):
         """Of another radio. GPS says so soon, also while the correction is off"""
         self.kept.write_text(sentence("ppm,0.6,120,2026-12-29T10:03:11.250Z"))
-        program = self.with_receiver("--correction-memory", str(self.kept))
+        program = self.with_receiver("--correction-memory", str(self.kept), pace=50)
         state = self.wait(self.client(program), lambda state: float(state["known_ppm"]) < 0)
         self.assertLess(int(state["known_seconds"]), 30)
         self.assertAlmostEqual(float(state["known_ppm"]), -0.73, delta=0.004)
@@ -510,14 +515,16 @@ class Switched(control.WithLog):
         for before, line in (("state", "set correct=fixed ppm=1"), ("set correct=fixed ppm=1", "set correct=off")):
             with self.subTest(line=line):
                 self.log.unlink(missing_ok=True)
-                program = self.start("--correction-log", str(self.log), STAND_IN_SLOW="get_rx_stream 500")
+                program = self.start("--correction-log", str(self.log), STAND_IN_SLOW=f"get_rx_stream {self.hold}")
                 client = self.client(program)
                 client.state(before)
+                self.hold.touch()
                 client.send(line)
-                time.sleep(0.2)
+                said = self.hear(program, "takes long")
                 program.send_signal(signal.SIGTERM)
+                self.hold.unlink()
                 self.assertEqual(client.hear(), "error the program with the radio ends")
-                output = self.finish(program)
+                output = self.finish(program, said=said)
                 self.assertEqual([log.end for log in read_logs(self.log)], ["stopped"])
                 self.assertEqual(re.findall(r"stand-in for UHD: correction (\w+)\n", output), ["on", "off"])
 

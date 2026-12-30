@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """What the view of the radio says about temperatures, voltages and the version of the FPGA: with programs that know it, that are older, end, or talk nonsense"""
 import json
+import math
 import socket
 import threading
 import time
@@ -11,6 +12,7 @@ from typing import Callable, Optional
 from unittest import mock
 
 from dsp_coproc_python import radio_status_1_0 as radio_status
+from dsp_coproc_python import radio_view_demo_1_0 as radio_view_demo
 from dsp_coproc_python import test_radio_view_1_0 as view_tests
 from dsp_coproc_python.radio_status_1_0 import Status
 from dsp_coproc_python.radio_view_demo_1_0 import Board, FakeRadio
@@ -53,8 +55,8 @@ class Talker:
     def _talk(self, connection: socket.socket) -> None:
         try:
             for line in connection.makefile("r", encoding="utf-8"):
-                self.heard.append(line.strip())
                 answer = self.answers(line.strip()) if callable(self.answers) else self.answers.get(line.strip(), OLD_PROGRAM)
+                self.heard.append(line.strip())         # Now, as a test may change the answers when it sees this
                 if answer is not None:
                     connection.sendall(answer.encode("latin-1") + b"\n")
         except (OSError, ValueError):
@@ -105,7 +107,7 @@ class Asking(view_tests.Folder):
         return content
 
     def test_all(self):
-        talker = self.talker({"sensors": SENSORS, "version": VERSION})
+        talker, begin = self.talker({"sensors": SENSORS, "version": VERSION}), time.monotonic()
         content = self.content()
         self.assertEqual(content["radio"], {"state": "known", "temperature": {"now": 38.5, "lowest": None, "highest": None}})
         self.assertEqual(content["fpga"], {"state": "known", "temperature": {"now": 47.3, "lowest": 0.0, "highest": 52.9},
@@ -118,7 +120,7 @@ class Asking(view_tests.Folder):
         for _ in range(3):
             self.content()
         self.assertEqual(talker.heard, ["sensors", "version"])
-        self.assertGreater(self.status.due, time.monotonic() + 4)
+        self.assertGreater(self.status.due, begin + 4)
         self.content(True)
         self.assertEqual((talker.heard, len(talker.connections)), (["sensors", "version", "sensors"], 1))
         # But if the radio was opened again, there can be another image in it
@@ -138,11 +140,11 @@ class Asking(view_tests.Folder):
         self.assertEqual(states(self.content()), ["known"] * 3)
 
     def test_image_that_is_older(self):
-        talker = self.talker({"sensors": "ok opened=1 radio_there=1 radio=38.5 radio_age=0.1 fpga_there=0", "version": "ok there=0"})
+        talker, begin = self.talker({"sensors": "ok opened=1 radio_there=1 radio=38.5 radio_age=0.1 fpga_there=0", "version": "ok there=0"}), time.monotonic()
         content = self.content()
         self.assertEqual(states(content), ["known", "none", "none"])
         self.assertEqual((content["fpga"]["vccint"], content["version"]["text"]), (NOTHING, None))
-        self.assertGreater(self.status.due, time.monotonic() + 4)
+        self.assertGreater(self.status.due, begin + 4)
         self.content(True)
         self.assertEqual(talker.heard, ["sensors", "version", "sensors"])
 
@@ -192,8 +194,15 @@ class Asking(view_tests.Folder):
         def answer(line: str) -> str:
             threading.Timer(0.02, talker.close).start()
             return "error the program with the radio ends"
-        talker = self.talker(answer)
-        self.assertEqual(states(self.content()), ["away"] * 3)
+        talker, ended, waits = self.talker(answer), Status._ended, []
+
+        def patient(status: Status, milliseconds: int) -> bool:
+            """A computer that is busy may need more than these to end the connection"""
+            waits.append(milliseconds)
+            return ended(status, 200 * milliseconds)
+        with mock.patch.object(Status, "_ended", patient):
+            self.assertEqual(states(self.content()), ["away"] * 3)
+        self.assertGreaterEqual(max(waits), 100)
 
     def test_long_answers(self):
         """No answer, one that never ends, and one that comes byte by byte: that costs 3 s at most, and is as if nobody was there"""
@@ -207,13 +216,13 @@ class Asking(view_tests.Folder):
 
             def slowly(line: str) -> Optional[str]:
                 connection = talker.connections[-1]
-                for _ in range(20):
+                for _ in range(400):
                     time.sleep(0.05)
                     connection.sendall(b"o")
                 return None
             talker, begin = self.talker(slowly), time.monotonic()
             self.assertEqual(states(self.content()), ["away"] * 3)
-            self.assertLess(time.monotonic() - begin, 0.9)
+            self.assertLess(time.monotonic() - begin, 5)        # 20 s if each byte had its own time
 
     def test_nonsense(self):
         """What cannot be is not known, and never breaks the event"""
@@ -247,10 +256,12 @@ class Asking(view_tests.Folder):
         """If nobody brings new ones, for example because the radio does not answer, they go away by themselves"""
         self.talker({"sensors": SENSORS, "version": VERSION})
         self.content()
-        self.status.said = self.status.said._replace(at=time.monotonic() - radio_status.OLD + 2)      # They were 2.4 and 1 s old
-        self.assertEqual(states(self.status.content()), ["waiting", "known", "known"])
-        self.status.said = self.status.said._replace(at=time.monotonic() - radio_status.OLD)
-        content = self.status.content()
+        now = time.monotonic()
+        with mock.patch.object(radio_status.time, "monotonic", lambda: now):
+            self.status.said = self.status.said._replace(at=now - radio_status.OLD + 2)     # They were 2.4 and 1 s old
+            self.assertEqual(states(self.status.content()), ["waiting", "known", "known"])
+            self.status.said = self.status.said._replace(at=now - radio_status.OLD)
+            content = self.status.content()
         self.assertEqual((states(content), values(content["fpga"])), (["waiting", "waiting", "known"], {None}))
 
     def test_without_a_socket(self):
@@ -334,8 +345,8 @@ class Pages(view_tests.Served):
             self.addCleanup(patch.stop)
 
     def fake(self, board: Optional[Board]) -> FakeRadio:
-        fake = FakeRadio(self.folder, 1 << 25, seed=1)
-        fake.board = board
+        with mock.patch.object(radio_view_demo, "Board", lambda: board):    # From the beginning, as the version is asked for only once
+            fake = FakeRadio(self.folder, 1 << 25, seed=1)
         self.addCleanup(lambda: fake.ends.is_set() or fake.close())
         return fake
 
@@ -369,16 +380,18 @@ class Pages(view_tests.Served):
     def test_first_event(self):
         """Has the values already, if the radio says them soon. If it says nothing, the page does not wait for that"""
         fake = self.fake(Board())
-        self.serve("--rings", self.folder / "radio", "--wide", self.folder / "samples", "--control", self.folder / "control")
-        self.assertEqual(states(self.page().next("status")), ["known"] * 3)
+        with mock.patch.object(radio_status, "FIRST", view_tests.LONG):     # What is soon for a computer that is busy
+            self.serve("--rings", self.folder / "radio", "--wide", self.folder / "samples", "--control", self.folder / "control")
+            self.assertEqual(states(self.page().next("status")), ["known"] * 3)
         fake.close()
         talker = Talker(self.folder / "control", lambda line: None)
         self.addCleanup(talker.close)
-        view = self.serve("--control", self.folder / "control")
-        begin = time.monotonic()
-        page = self.page()
-        event = page.next("status")
-        self.assertLess(time.monotonic() - begin, 2)
+        with mock.patch.object(radio_status, "PATIENCE", view_tests.LONG):
+            view = self.serve("--control", self.folder / "control")
+            page = self.page()
+            event = page.next("status")
+            self.assertEqual(view.status.asked, -math.inf)      # It still waits for the first answer
+        talker.drop()
         end = time.monotonic() + 5      # It is given up and asked again after 3 s, and all the time it is as if nobody was there
         while time.monotonic() < end:
             self.assertEqual(states(event), ["away"] * 3)
@@ -392,8 +405,9 @@ class Pages(view_tests.Served):
         view = self.serve("--control", self.folder / "control")
         time.sleep(0.3)
         self.assertEqual(talker.heard, [])
-        page = self.page()
-        self.assertEqual(states(page.next("status")), ["known"] * 3)
+        with mock.patch.object(radio_status, "FIRST", view_tests.LONG):
+            page = self.page()
+            self.assertEqual(states(page.next("status")), ["known"] * 3)
         page.close()
         view_tests.until(lambda: not view.viewers)
         time.sleep(0.3)

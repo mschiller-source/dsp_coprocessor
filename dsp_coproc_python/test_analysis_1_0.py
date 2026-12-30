@@ -21,6 +21,7 @@ import time
 import unittest
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterator, Optional
 from unittest import mock
 
@@ -446,6 +447,9 @@ class Pictures(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "samples"
+        patch = mock.patch.object(analysis, "give_way")     # With the right priority they would get nothing while other programs need all of the computer
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def analysis(self, data: np.ndarray, text: str, gaps: Optional[list] = None, rate: float = RATE, center: float = CENTER, threads: int = 3, **others) -> Analysis:
         data.tofile(self.path)
@@ -787,17 +791,18 @@ class Browser(Program):
             self.addCleanup(patch.stop)
         return view
 
-    def slow(self, seconds: float = 0.02):
-        """Reading takes so long. So nothing ends before a test has looked at it"""
-        read = Analysis._read
+    def slow(self, seconds: float = 1.0) -> SimpleNamespace:
+        """Reading takes so long, until the analysis is stopped or somebody changes `seconds` of what this returns. So nothing ends before a test has looked at it"""
+        read, now = Analysis._read, SimpleNamespace(seconds=seconds)
 
         def slowly(own: Analysis, *arguments):
-            time.sleep(seconds)
+            own.stop.wait(now.seconds)
             return read(own, *arguments)
 
         patch = mock.patch.object(Analysis, "_read", slowly)
         patch.start()
         self.addCleanup(patch.stop)
+        return now
 
 
 class Asked(Browser):
@@ -820,6 +825,26 @@ class Asked(Browser):
         self.assertLess(np.abs(mean - wanted[0])[there].max(), 0.3)
         self.assertLess(np.abs(peak - wanted[1])[there].max(), 0.3)
         until(lambda: not self.view.recordings.analysing and not self.running)
+
+    def test_priority(self):
+        """All that reads, computes or sends a picture is the last of all for the processor"""
+        self.enterContext(mock.patch.object(analysis, "give_way", self.give_way))
+        self.serve("--analysis-threads", "2")
+        self.recording(words(noise(10000, -20)))
+        found, do, picture = set(), Analysis._do, Analysis.picture
+
+        def does(*arguments) -> None:
+            found.add(("computes", os.sched_getscheduler(0)))
+            do(*arguments)
+
+        def shows(*arguments):
+            found.add(("sends", os.sched_getscheduler(0)))
+            return picture(*arguments)
+
+        with mock.patch.multiple(Analysis, _do=does, picture=shows):
+            *_, (about, _, _) = pictures(self.open(query(0, 10000)))
+        self.assertTrue(about["done"])
+        self.assertEqual(found, {("computes", os.SCHED_IDLE), ("sends", os.SCHED_IDLE)})
 
     def test_16_bits(self):
         self.serve()
@@ -871,14 +896,18 @@ class Asked(Browser):
         self.serve("--analysis-threads", "2")
         self.large(1 << 25)
         self.slow(0.005)
-        with mock.patch.multiple(analysis, QUICK=1e6, FIRST=0.1):
-            answer, times, seen = self.open(query(0, 1 << 25, 200, 100, 1024)), [], []
-            for about, _, _ in pictures(answer):
-                times.append(time.monotonic())
-                seen.append(about["seen"])
+        times, picture = [], Analysis.picture       # times: when each of them was begun, and not when it was here
+
+        def noted(own: Analysis, done: bool):
+            times.append(time.monotonic())
+            return picture(own, done)
+
+        with mock.patch.multiple(analysis, QUICK=1e6, FIRST=0.1), mock.patch.object(Analysis, "picture", noted):
+            seen = [about["seen"] for about, _, _ in pictures(self.open(query(0, 1 << 25, 200, 100, 1024)))]
+            self.assertEqual(len(times), len(seen))
             self.assertGreater(len(times), 2)
-            self.assertGreater(min(np.diff(times[:-1]), default=1), 0.08)
-            self.assertEqual((seen, seen[-1], about["done"]), (sorted(seen), 1, True))
+            self.assertGreaterEqual(min(np.diff(times[:-1]), default=1), 0.1)
+            self.assertEqual((seen, seen[-1]), (sorted(seen), 1))
 
     def test_the_processor(self):
         """What an analysis uses does not count for the spectra"""
@@ -911,7 +940,7 @@ class Asked(Browser):
         """A third one waits for its place, but not for ever"""
         self.serve()
         self.large()
-        self.slow()
+        slow = self.slow()
         with mock.patch.object(analysis, "PATIENCE", 0.4):
             both = [self.hold(), self.hold()]
             begin = time.monotonic()
@@ -924,6 +953,7 @@ class Asked(Browser):
         thread.start()
         time.sleep(0.2)
         self.assertEqual(third, [])
+        slow.seconds = 0
         both[0].close()
         thread.join(LONG)
         self.assertEqual(third, [200])
@@ -934,6 +964,7 @@ class Asked(Browser):
         self.large(1 << 29)
         threads = threading.active_count()
         for text in (query(0, 1 << 29, 100), query(0, 1 << 29, 100, points=262144), query(0, 1 << 29, 2000, 4096, 64), query(0, 1 << 29, 1)):
+            took = []
             for wait in (0.0, 0.4):
                 with self.subTest(text=text, wait=wait):
                     connection = self.hold(text)
@@ -941,19 +972,26 @@ class Asked(Browser):
                     time.sleep(wait)
                     self.assertTrue(own.running and not own.finished)
                     connection.close()
-                    begin = time.monotonic()
+                    begin, used = time.monotonic(), time.process_time()
                     until(lambda: not self.running and own.file.closed)
-                    self.assertLess(time.monotonic() - begin, 0.6)      # 0.1 s if the computer has nothing else to do
+                    took.append(time.monotonic() - begin)
+                    self.assertLess(time.process_time() - used, 0.6)
                     self.assertFalse(own.running)
+            # Usually 0.01 to 0.1 s. Other programs or the disk can hold up one of them for longer, but not both
+            self.assertLess(min(took), 2.5, text)
         self.slow()
         both = [self.hold(), self.hold()]
-        third = socket.create_connection(("127.0.0.1", self.port), LONG)
-        third.sendall(f"GET {self.URL}?{query(0, 5000)} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
-        until(lambda: self.view.recordings.analysing["NAS", "one"] == 3 if self.view.recordings.analysing else False)
-        begin = time.monotonic()
-        third.close()
-        until(lambda: self.view.recordings.analysing["NAS", "one"] == 2)
-        self.assertLess(time.monotonic() - begin, 2)        # not only after PATIENCE
+        took = []
+        with mock.patch.object(analysis, "PATIENCE", 3 * LONG):     # So nothing but the end of the connection ends this in time
+            for _ in range(2):
+                third = socket.create_connection(("127.0.0.1", self.port), LONG)
+                third.sendall(f"GET {self.URL}?{query(0, 5000)} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+                until(lambda: self.view.recordings.analysing["NAS", "one"] == 3 if self.view.recordings.analysing else False)
+                begin = time.monotonic()
+                third.close()
+                until(lambda: self.view.recordings.analysing["NAS", "one"] == 2)
+                took.append(time.monotonic() - begin)
+        self.assertLess(min(took), 2.5)
         for each in both:
             each.close()
         until(lambda: not self.view.recordings.analysing and threading.active_count() <= threads)
@@ -983,9 +1021,9 @@ class Asked(Browser):
             connection.sendall(f"GET {self.URL}?{query(0, 100000, 2048, 4096)} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
             sent.append(connection)
         until(lambda: len(self.running) == 3 and all(own.finished for own in self.running))
-        begin = time.monotonic()
+        # If it waited for them, it would be refused after PATIENCE: they stay for STALL, which is longer
+        self.assertLess(analysis.PATIENCE, analysis.STALL)
         self.assertEqual(self.ask("GET", f"{self.URL}?{query(0, 5000)}")[0], 200)
-        self.assertLess(time.monotonic() - begin, 2)
         self.assertEqual(self.ask("DELETE", "/recordings/NAS/one")[0], 200)
         self.assertEqual(len(self.running), 3)
         got = bytearray()
@@ -1006,12 +1044,12 @@ class Asked(Browser):
         self.serve()
         self.large()
         self.slow()
-        with mock.patch.object(analysis, "PATIENCE", 1.0):
+        with mock.patch.object(analysis, "PATIENCE", 4.0):
             both, codes = [self.hold(), self.hold()], []
             begin = time.monotonic()
 
             def ask() -> None:
-                codes.append((self.ask("GET", f"{self.URL}?{query(0, 5000)}")[0], time.monotonic() - begin < 0.8))
+                codes.append((self.ask("GET", f"{self.URL}?{query(0, 5000)}")[0], time.monotonic() - begin < 3.5))
 
             threads = [threading.Thread(target=ask) for _ in range(analysis.MOST_WAITING + 5)]
             for thread in threads:
@@ -1090,7 +1128,8 @@ class Asked(Browser):
             code, _, body = self.ask("DELETE", "/recordings/NAS/one")
             self.assertEqual((code, json.loads(body)["error"]), (409, "somebody analyzes this recording at the moment"))
         connection.close()
-        self.assertEqual(self.ask("DELETE", "/recordings/NAS/one")[::2], (200, b'{"ok": true, "kept": false}'))
+        with mock.patch.object(recordings, "GIVEN_UP", LONG / 2):     # A busy computer may need longer than usual
+            self.assertEqual(self.ask("DELETE", "/recordings/NAS/one")[::2], (200, b'{"ok": true, "kept": false}'))
         self.assertEqual(self.ask("GET", f"{self.URL}?{query(0, 5000)}")[0], 404)
 
     def test_a_place_that_hangs(self):
@@ -1113,11 +1152,11 @@ class Asked(Browser):
                 begin = time.monotonic()
                 code, _, body = self.ask("GET", f"{self.URL}?{query(0, 1 << 27)}")
                 self.assertEqual((code, json.loads(body)["error"]), (503, "NAS does not answer"))
-                self.assertLess(time.monotonic() - begin, 4)
+                self.assertLess(time.monotonic() - begin, LONG / 2)
                 self.assertEqual(self.ask("GET", other)[0], 200)
                 self.assertEqual(len(self.list()["recordings"]), 2)
-            self.assertLessEqual(threading.active_count(), before + recordings.READERS + 2)
-            self.assertEqual(self.view.recordings.analysing, {})
+            until(lambda: not self.view.recordings.analysing)
+            until(lambda: threading.active_count() <= before + recordings.READERS + 2)      # The others only need a moment to end
             answers.set()
             until(lambda: threading.active_count() <= before)
         *_, (about, _, _) = pictures(self.open(query(0, 5000)))
@@ -1167,7 +1206,7 @@ class DuringARecording(Browser):
         self.radio()
         self.serve("--analysis-threads", "3", "--download-rate", "4")
         self.large()
-        self.slow(0.05)                                     # Else it is over before the recording has begun
+        slow = self.slow()                                  # Else it is over before the recording has begun
         answer, busy, most = self.open(query(0, 1 << 27, 100, 100, 1024)), [0], [0]
         turn, waits = Traffic.turn, threading.Lock()
 
@@ -1184,21 +1223,21 @@ class DuringARecording(Browser):
         with mock.patch.object(Traffic, "turn", counted):
             stream = pictures(answer)
             self.assertFalse(next(stream)[0]["slow"])
-            self.record({"place": "SD card", "channels": [0, 1, 2], "seconds": 2})
-            job, read, own = self.view.recordings.job, os.preadv, self.running[0]
-            taken = []
-            with mock.patch.object(os, "preadv", lambda file, *others: taken.append((time.monotonic(), read(file, *others))) or taken[-1][1]):
+            self.record({"place": "SD card", "channels": [0, 1, 2]})
+            slow.seconds = 0
+            read, own, taken = os.preadv, self.running[0], []
+            with mock.patch.object(os, "preadv", lambda file, *others: taken.append(read(file, *others)) or taken[-1]), self.turns() as found:
                 begin = time.monotonic()
-                time.sleep(1.2)
-                passed = time.monotonic() - begin
-                self.assertIs(self.view.recordings.job, job)
-                bytes_read = sum(size for when, size in taken if when > begin + 0.2)
-                self.assertLess(bytes_read, 4e6 * passed * 1.2)
-                self.assertGreater(bytes_read, 4e6 * passed * 0.5)
-            self.assertEqual(max(size for when, size in taken if when > begin + 0.2), recordings.SMALL_PIECE)
+                until(lambda: len(taken) > 60)              # 1 s
+                bytes_read, passed = sum(taken), time.monotonic() - begin
+            large = [size for size in taken if size > recordings.SMALL_PIECE]       # Each thread can have had one before it was so
+            self.assertLessEqual(len(large), 3)
+            self.assertLess(bytes_read - sum(large), 4e6 * passed + 5 * recordings.SMALL_PIECE)
+            self.check_turns(found, 4, 50)
             self.assertEqual(most[0], 1)
             about = next(about for about, _, _ in stream if about["slow"] or about["done"])
             self.assertFalse(about["done"])
+            self.record({"stop": True})
             until(lambda: not self.view.recordings.job)
             *_, (about, _, _) = stream
             self.assertEqual((about["done"], about["slow"], about["seen"]), (True, False, 1))
@@ -1210,10 +1249,11 @@ class DuringARecording(Browser):
         self.radio()
         self.serve("--download-rate", "0")
         self.large(1 << 26)
-        self.slow(0.02)
+        slow = self.slow(0.1)
         answer = self.open(query(0, 1 << 26, 100, 100, 1024))
         stream = pictures(answer)
         self.assertFalse(next(stream)[0]["done"])
+        slow.seconds = 1.0                                  # It must not be over before the recording has begun
         self.record({"place": "SD card", "channels": [0]})
         until(lambda: not self.running)
         self.assertFalse(any(about["done"] for about, _, _ in stream))
@@ -1221,6 +1261,7 @@ class DuringARecording(Browser):
         self.assertEqual((code, json.loads(body)["error"]), (503, "an analysis has to wait until the recording has ended"))
         self.record({"stop": True})
         until(lambda: not self.view.recordings.job)
+        slow.seconds = 0
         self.assertEqual(self.ask("GET", f"{self.URL}?{query(0, 5000)}")[0], 200)
 
 

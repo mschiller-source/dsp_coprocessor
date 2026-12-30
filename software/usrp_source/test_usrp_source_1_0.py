@@ -32,6 +32,7 @@ from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing
 FOLDER = Path(__file__).resolve().parent
 RATE = 1e6
 CAPACITY, REPEAT = 1 << 18, 8192
+LINES = "0.2"   # seconds of samples from one line to the next: some milliseconds, so that a state which lasts a second is in one, also if the computer is busy
 
 
 def samples(first: int, count: int) -> np.ndarray:
@@ -50,14 +51,58 @@ class Source(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(dir="/dev/shm")
         self.addCleanup(folder.cleanup)
         self.file, self.memory = str(Path(folder.name) / "ring"), str(Path(folder.name) / "memory")
+        self.readers = {}
 
     def start(self, *options, **environment) -> subprocess.Popen:
         command = [self.program, "--ring", self.file, "--memory", self.memory, "--bytes", str(4 * (CAPACITY + REPEAT)), "--repeat", str(REPEAT),
                    "--rate", str(RATE), *options]
+        return self.begin(command, environment)
+
+    def begin(self, command: list, environment: dict) -> subprocess.Popen:
+        """It ends after some time, so that no test waits forever for a line that does not come"""
         program = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ | environment)
         self.addCleanup(program.communicate)
         self.addCleanup(program.kill)
+        end = threading.Timer(60, program.kill)
+        end.start()
+        self.addCleanup(end.cancel)
         return program
+
+    def lines(self, program: subprocess.Popen) -> list:
+        """What it has said until now. A thread reads that from here on, because somebody has to: the faster the computer, the more samples the stand-in sends in a
+        second, and the more lines about them there are. If nobody takes them, the program stands still after 64 KB"""
+        if program not in self.readers:
+            lines = []
+
+            def read() -> None:
+                for line in program.stdout:
+                    lines.append(line)
+            self.readers[program] = threading.Thread(target=read, daemon=True), lines
+            self.readers[program][0].start()
+        return self.readers[program][1]
+
+    def says(self, program: subprocess.Popen, *patterns, seconds: float = 40) -> None:
+        """Waits until a line has the first one of these, a later line the second one, and so on"""
+        lines, place, end = self.lines(program), 0, time.monotonic() + seconds
+        for pattern in patterns:
+            while place == len(lines) or not re.search(pattern, lines[place]):
+                if place < len(lines):
+                    place += 1
+                    continue
+                self.assertIsNone(program.poll())
+                self.assertLess(time.monotonic(), end, f"no line with {pattern}")
+                time.sleep(0.01)
+            place += 1
+
+    def rest(self, program: subprocess.Popen) -> tuple:
+        """What it has said, when it has ended"""
+        if program not in self.readers:
+            return program.communicate(timeout=20)
+        thread, lines = self.readers[program]
+        problems = program.stderr.read()
+        thread.join(20)
+        program.wait(20)
+        return "".join(lines), problems
 
     def run_it(self, *options, code: int = 0, **environment) -> tuple:
         program = self.start(*options, **environment)
@@ -252,13 +297,14 @@ class Source(unittest.TestCase):
         for name, environment, message in ((log, dict(STAND_IN_GPS_GONE="4"), "cannot read a register of the radio: the radio does not answer"),
                                            ("/dev/full", {}, "cannot write its file: No space")):
             with self.subTest(message=message):
-                program = self.start("--gps", str(name), "--report", "1000", STAND_IN_GPS=f"200 {sent}", **environment)
+                program = self.start("--gps", str(name), "--report", "100", STAND_IN_GPS=f"200 {sent}", **environment)
                 self.assertRegex(program.stderr.readline(), f"^usrp_source: (nothing more from the GPS receiver|GPS): {message}")
+                self.says(program, f"dB; GPS: {message}")
                 with SampleRing.open(self.file, self.memory) as ring:
                     ring.wait(ring.written + 1, 20)
                 self.assertIsNone(program.poll())
                 program.send_signal(signal.SIGTERM)
-                output, more = program.communicate(timeout=20)
+                output, more = self.rest(program)
                 self.assertEqual((program.returncode, more), (0, ""))   # It has said that only once
                 self.assertRegex(output, f"dB; GPS: {message}.*\n")
                 self.check([])
@@ -297,8 +343,10 @@ class Source(unittest.TestCase):
 
     def test_too_little_memory(self):
         """It says so at once, before it uses the radio, and leaves no file"""
-        bytes_ = shutil.disk_usage("/dev/shm").free + (1 << 26)
-        program = self.start("--bytes", str(bytes_))
+        with open(self.file, "wb") as other:       # Whatever other programs do meanwhile, there is less room than this
+            os.posix_fallocate(other.fileno(), 0, 1 << 25)
+            program = self.start("--bytes", str(shutil.disk_usage("/dev/shm").total - (1 << 24)))
+            program.wait(20)
         output, problems = program.communicate(timeout=20)
         self.assertEqual((program.returncode, output), (1, ""))
         self.assertRegex(problems, f"^usrp_source: {self.memory} with \\d+ MB: No space left on device\n$")
@@ -326,10 +374,16 @@ class Source(unittest.TestCase):
     def test_lines_that_are_left_out(self):
         """If somebody reads again, a line says how many are missing"""
         program = self.start("--report", "0.0005")
-        time.sleep(2)
-        while not (found := re.match(r"(\d+) lines are left out here, because nobody has taken them\n", program.stdout.readline())):
+        while not Path(self.file).exists():
             self.assertIsNone(program.poll())
-        self.assertGreater(int(found[1]), 100)
+        with SampleRing.open(self.file, self.memory) as ring:
+            ring.wait(int(1e7), 20)     # A line for each packet, and the pipe has room for 800 of them
+        left_out = 0
+        while left_out <= 100:          # If this computer was busy when the program began, there may be some already before the pipe was full
+            line = program.stdout.readline()
+            self.assertIsNone(program.poll())
+            if found := re.match(r"(\d+) lines are left out here, because nobody has taken them\n", line):
+                left_out = int(found[1])
         program.send_signal(signal.SIGTERM)
         output, problems = program.communicate(timeout=20)
         self.assertEqual((program.returncode, problems), (0, ""))
@@ -361,10 +415,7 @@ class Bands(Source):
 
     def start(self, *options, **environment) -> subprocess.Popen:
         command = [self.program, "--channelizer", "--ring", self.file, "--memory", self.memory, "--bytes", str(1 << 24), *options]
-        program = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ | environment)
-        self.addCleanup(program.communicate)
-        self.addCleanup(program.kill)
-        return program
+        return self.begin(command, environment)
 
     def check(self, gaps: list, blocks: int = None, state: int = ENDED) -> list:
         """gaps: (first, count) of samples of the stream over USB. All samples of every ring that are still there are right"""
@@ -401,7 +452,8 @@ class Bands(Source):
         self.assertIn("stand-in for UHD: oscillator in the FPGA at 0.0 Hz\n", output)
         self.assertIn("stand-in for UHD: sc8 to sc16, spp=3840\n", output)
         self.assertIn("61.440000 MSPS around 1582.500000 MHz, three bands of it, sc8 over USB, gain 50.0 dB, 3840 samples in a packet\n", output)
-        self.assertRegex(output, "0.1 s: 0 gaps with 0 samples, .* levels -4.. dB -4.. dB .too large!. -4.. dB\n")
+        # The second line says it if the thread with the sensors had the registers at the time of the first one
+        self.assertRegex(output, "0.[12] s: 0 gaps with 0 samples, .* levels -4.. dB -4.. dB .too large!. -4.. dB\n")
         # The frequencies are those of the model, and it is on before the stream begins
         for number, step in enumerate(self.CHANNELIZER.steps):
             self.assertIn(f"stand-in for UHD: register {98 + 2 * number} is {step:012x}\n", output)
@@ -513,15 +565,6 @@ class Corrected(Bands):
         super().setUp()
         self.log = Path(self.memory).with_name("clock.log")
         self.remembered = Path(self.memory).with_name("ppm")
-        self.readers = {}
-
-    def start(self, *options, **environment) -> subprocess.Popen:
-        """It ends after some time, so that no test waits forever for a line that does not come"""
-        program = super().start(*options, **environment)
-        end = threading.Timer(60, program.kill)
-        end.start()
-        self.addCleanup(end.cancel)
-        return program
 
     def logged(self) -> ClockLog:
         """Its positions fit each other to the bit, and the steps are those of the errors"""
@@ -532,28 +575,14 @@ class Corrected(Bands):
         return log
 
     def until(self, program: subprocess.Popen, done, seconds: float = 40) -> None:
-        """Until something is in the log. Meanwhile somebody has to read what the program says: the faster the computer, the more samples the stand-in sends in a
-        second, and the more lines about them there are. If nobody takes them, the program stands still after 64 KB"""
-        if program not in self.readers:
-            lines = []
-            self.readers[program] = threading.Thread(target=lines.extend, args=(program.stdout,), daemon=True), lines
-            self.readers[program][0].start()
+        """Until something is in the log"""
+        self.lines(program)
         end = time.monotonic() + seconds
         while not self.log.exists() or not done(self.log.read_text()):
             self.assertIsNone(program.poll())
             if time.monotonic() > end:
                 self.fail(self.log.read_text() if self.log.exists() else "there is no log")
             time.sleep(0.02)
-
-    def rest(self, program: subprocess.Popen) -> tuple:
-        """What it has said, when it has ended"""
-        if program not in self.readers:
-            return program.communicate(timeout=20)
-        thread, lines = self.readers[program]
-        problems = program.stderr.read()
-        thread.join(20)
-        program.wait(20)
-        return "".join(lines), problems
 
     def stop(self, program: subprocess.Popen, code: int = 0) -> tuple:
         program.send_signal(signal.SIGTERM)
@@ -571,7 +600,7 @@ class Corrected(Bands):
     def with_gps(self, clock: str, pulses: int, *options, correct: str = "gps", said: str = "") -> tuple:
         """The changes until so many pulses are in the log, how many were there before each of them, and what the program has said. said: on stderr"""
         self.log.unlink(missing_ok=True)
-        program = self.start("--correct", correct, "--correction-log", str(self.log), "--report", "2", *options, STAND_IN_CLOCK=clock)
+        program = self.start("--correct", correct, "--correction-log", str(self.log), "--report", LINES, *options, STAND_IN_CLOCK=clock)
         self.until(program, lambda text: text.count("$pps") >= pulses)
         output, problems = self.stop(program)
         self.assertEqual(problems, said)
@@ -629,7 +658,7 @@ class Corrected(Bands):
         # At first there are a pulse that is a bit wrong, one that is very wrong and has none behind it that would make up for it, and one second that is much
         # too long
         clock = f"{ppm} 0.9 4 shift 0.5,8 shift 30,9.1 lost 0,11.5 found 0,15 shift 120,24 slow 4,30 refuse 0,40 busy 0,50 ignore 0,60 saturated 0"
-        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", "4", STAND_IN_CLOCK=clock)
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", LINES, STAND_IN_CLOCK=clock)
         self.until(program, lambda text: ",-0.048" in text)
         settled = self.log.read_text().count("$pps")
         self.until(program, lambda text: text.count("$pps") > settled + 45)     # 30 s of them, and the last small steps in the slow gear
@@ -822,9 +851,9 @@ class Corrected(Bands):
 
     def test_gps_lost(self):
         """It still goes to the last value, and stays there. And without any pulse it stays at 0"""
-        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", "4", STAND_IN_CLOCK="0.0245 0.9 26 lost 0,27 error 3")
+        program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", LINES, STAND_IN_CLOCK="0.0245 0.9 26 lost 0,27 error 3")
         self.until(program, lambda text: text.count("$change") >= 14)
-        time.sleep(3.5)
+        self.says(program, "no pulses from GPS")        # after 3 s
         output, problems = self.stop(program)
         self.assertEqual(problems, "")
         errors = [change.ppm for change in self.logged().changes]
@@ -841,15 +870,18 @@ class Corrected(Bands):
     def test_with_the_file_of_the_receiver(self):
         """Both threads want the same registers. The file still says how wrong the oscillator itself is"""
         sent, nmea_log = Path(self.memory).with_name("sent"), Path(self.memory).with_name("drive.nmea")
-        sent.write_text(nmea(points()[:60]))
-        program = self.start("--correct", "gps", "--gps", str(nmea_log), "--correction-log", str(self.log), STAND_IN_CLOCK="-0.0021 0.9", STAND_IN_GPS=f"200 {sent}")
+        sent.write_text(nmea(points()))
+        program = self.start("--correct", "gps", "--gps", str(nmea_log), "--correction-log", str(self.log), "--report", LINES, STAND_IN_CLOCK="-0.0021 0.9",
+                             STAND_IN_GPS=f"200 {sent}")
         self.until(program, lambda text: text.count("$pps") >= 50)
+        self.says(program, r"; GPS: 12 satellites, oscillator -0\.00\d ppm; correction -0\.00[12]\d ppm, slow, from \d+ s of GPS\n")
         output, problems = self.stop(program)
         self.assertEqual(problems, "")
         self.check([])
-        self.assertEqual(len(read_positions(nmea_log)), 60)
+        there = read_positions(nmea_log)
+        self.assertGreater(len(there), 60)
+        self.assertEqual(there, read_positions(sent)[:len(there)])
         self.assertAlmostEqual(clock_error(nmea_log), -0.0021e-6, delta=0.0011e-6)
-        self.assertRegex(output, r"; GPS: 12 satellites, oscillator -0\.00\d ppm; correction -0\.00[12]\d ppm, slow, from \d+ s of GPS\n")
 
     def test_lost_blocks(self):
         """The time is the number of the corrected sample, and says how many are missing"""
@@ -880,32 +912,34 @@ class Corrected(Bands):
                         self.assertGreater(ring.written, 0)
 
     def test_slow_registers(self):
-        """An answer that takes 2 s holds up neither the samples nor the lines about them"""
-        program = self.start("--correct", "0.2", "--report", "1", "--correction-log", str(self.log), STAND_IN_CLOCK="0.2 0.9 12 hang 2000")
+        """An answer that takes 4 s holds up neither the samples nor the lines about them"""
+        program = self.start("--correct", "0.2", "--report", LINES, "--correction-log", str(self.log), STAND_IN_CLOCK="0.2 0.9 12 hang 4000")
         while "hang at" not in program.stdout.readline():
             self.assertIsNone(program.poll())
-        begin, times, written = time.monotonic(), [], []
+        begin, times, seconds = time.monotonic(), [], []
         with SampleRing.open(f"{self.file}-0", self.memory) as ring:
             pulses = self.log.read_text().count("$pps")
             while time.monotonic() < begin + 1.5:
-                self.assertRegex(program.stdout.readline(), r"^\d.* s: 0 gaps .*; correction \+0\.2000 ppm\n")
+                line = program.stdout.readline()
+                self.assertRegex(line, r"^\d.* s: 0 gaps .*; correction \+0\.2000 ppm\n")
                 times.append(time.monotonic())
-                written.append(ring.written)
+                seconds.append(float(line.partition(" s:")[0]))     # of samples, to a tenth. If this computer was busy, some lines are here at once
+                self.assertGreater(ring.written, (seconds[-1] - 0.06) * ring.rate)
             self.assertLessEqual(self.log.read_text().count("$pps"), pulses + 1)  # It really did not get an answer
-        self.assertLess(max(np.diff([begin, *times])), 1)
-        self.assertGreater(min(np.diff(written)), 0)
+        self.assertLess(max(np.diff([begin, *times])), 2)       # Whoever waits for the answer waits for 4 s
+        self.assertGreater(min(np.diff(seconds)), 0)
         self.until(program, lambda text: text.count("$pps") > pulses + 4)
         self.assertEqual(self.stop(program)[1], "")
         self.check([])
 
     def test_registers_fail(self):
         """The radio goes on with the correction that it has"""
-        program = self.start("--correct", "0.2", "--correction-log", str(self.log), STAND_IN_CLOCK="0.2 0.9 12 gone 5,20 gone 1000000")
+        program = self.start("--correct", "0.2", "--correction-log", str(self.log), "--report", LINES, STAND_IN_CLOCK="0.2 0.9 12 gone 5,20 gone 1000000")
+        self.lines(program)
         silent = "the correction of the clock stays as it is until the radio answers: cannot read a register of the radio: the radio does not answer"
         for message in (silent, "the radio answers again", silent):
             self.assertIn(message, program.stderr.readline())
-        time.sleep(0.3)
-        self.assertIsNone(program.poll())
+        self.says(program, "it stays as it is", r"\+0\.2000 ppm\n", "it stays as it is")
         self.assertGreater(self.log.read_text().count("$pps"), 10)  # There were 6 before it was silent for the first time
         output, problems = self.stop(program)
         self.assertIn("cannot stop" if "cannot stop" in problems else "is still on: cannot write a register", problems)
@@ -917,10 +951,10 @@ class Corrected(Bands):
         """Five times one after the other, and then it takes the step after all"""
         refuse = ",".join(f"{second} refuse 0" for second in range(5, 60))
         program = self.start("--correct", "gps", "--correction-log", str(self.log), "--report", "1", STAND_IN_CLOCK=f"0.0035 0.9 {refuse}")
+        self.lines(program)
         for _ in range(5):
             self.assertIn("has refused a correction of +0.0020 ppm: it is too large", program.stderr.readline())
         self.until(program, lambda text: text.count("$change") >= 3)
-        time.sleep(0.3)
         output, problems = self.stop(program)
         self.assertEqual((problems, [change.ppm for change in self.logged().changes[:2]]), ("", [0, 0.002]))
         self.assertRegex(output, r"; correction \+0\.0000 ppm, fast, from \d+ s of GPS; it stays as it is: the radio refuses to change it\n")
@@ -948,9 +982,9 @@ class Corrected(Bands):
         self.assertAlmostEqual(self.logged().changes[-1].ppm, 0.0283, delta=0.0009)
 
     def test_file_fails(self):
-        program = self.start("--correct", "0.2", "--correction-log", "/dev/full", STAND_IN_CLOCK="0.2 0.9")
+        program = self.start("--correct", "0.2", "--correction-log", "/dev/full", "--report", LINES, STAND_IN_CLOCK="0.2 0.9")
         self.assertIn("nothing more about the correction of the clock in its file: No space", program.stderr.readline())
-        time.sleep(0.5)
+        self.says(program, "its file has ended")
         output, problems = self.stop(program)
         self.assertEqual(problems, "")
         self.assertIn("; correction +0.2000 ppm; its file has ended: No space left on device\n", output)
@@ -1075,9 +1109,10 @@ class Registers(unittest.TestCase):
         program = subprocess.Popen([self.program, "0 0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         program.stdin.write("read 113 read 123 read 113 read 123\n")
         program.stdin.flush()
+        before = [int(program.stdout.readline()) % 2 ** 32 for _ in range(4)][3]
         time.sleep(2.5)
-        numbers = [int(line) % 2 ** 32 for line in program.communicate("read 113 read 123\n", timeout=20)[0].split()[1::2]]
-        self.assertGreaterEqual(numbers[2] - numbers[0], 2)
+        after = [int(line) % 2 ** 32 for line in program.communicate("read 113 read 123\n", timeout=20)[0].split()][1]
+        self.assertGreaterEqual(after - before, 2)
 
     def test_without_the_correction(self):
         """Step 1 and zeros. The steps of the oscillators are used as ever"""

@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Optional
 from unittest import mock
 
@@ -256,28 +257,28 @@ class Spectra(Folder):
 
     def test_the_first_picture(self):
         """Is out of samples that are there already, if the processor may work in advance. Else it takes some time"""
-        writer, ring = self.make()
+        (writer, ring), clock = self.make(), 1000.0
         writer.write(words(tone(self.RATE, 100e3, -10, 400000)))
         ring.look()
         for spare, now in ((0.2, True), (0.19, False)):
-            with self.subTest(spare=spare):
+            with self.subTest(spare=spare), mock.patch.object(radio_view, "time", SimpleNamespace(time=time.time, thread_time=time.thread_time, monotonic=lambda: clock)):
                 spectrum = Spectrum(Choice(0, 1024, 1))
                 used = spectrum.take(ring, 1.0, 1.0, spare)
                 self.assertEqual(spectrum.borrowed, used)
-                data = spectrum.event(time.monotonic())
+                data = spectrum.event(clock)
                 self.assertEqual(data is not None, now)
                 if now:
                     event = json.loads(data.partition(b"data: ")[2])
                     self.assertAlmostEqual(levels(event)[612], -10, delta=0.3)
                     self.assertGreater(event["seconds"], 0)
                     self.assertLessEqual(event["seconds"], 0.2)
-                    self.assertIsNone(spectrum.event(time.monotonic() + 0.8))
+                    self.assertIsNone(spectrum.event(clock + 0.8))
                 else:
-                    self.assertAlmostEqual(spectrum.begun + 1, time.monotonic() + 0.2, delta=0.1)
+                    self.assertAlmostEqual(spectrum.begun + 1, clock + 0.2)
                     writer.write(words(tone(self.RATE, 100e3, -10, 4096, 400000)))
                     ring.look()
                     spectrum.take(ring, 1.0, 1.0, spare)
-                    self.assertAlmostEqual(levels(json.loads(spectrum.event(time.monotonic() + 0.3).partition(b"data: ")[2]))[612], -10, delta=0.3)
+                    self.assertAlmostEqual(levels(json.loads(spectrum.event(clock + 0.3).partition(b"data: ")[2]))[612], -10, delta=0.3)
                 spectrum.take(ring, 1.0, 1.0, spare)
                 self.assertEqual(spectrum.borrowed, 0.0)
 
@@ -955,7 +956,7 @@ class Requests(Served):
                 self.addCleanup(connection.close)
             for connection in silent:
                 self.assertEqual(connection.recv(100), b"")   # the end
-            self.assertEqual(self.ask("GET", "/other")[0], 404)
+        self.assertEqual(self.ask("GET", "/other")[0], 404)
 
     def test_who_never_comes_to_an_end(self):
         """The time is for all of a request, and not for each byte"""
@@ -969,7 +970,7 @@ class Requests(Served):
                         while time.monotonic() < end:
                             connection.sendall(b"x")
                             time.sleep(0.05)
-            self.assertEqual(self.ask("GET", "/other")[0], 404)
+        self.assertEqual(self.ask("GET", "/other")[0], 404)
 
 
 class Events(Served):
@@ -981,8 +982,12 @@ class Events(Served):
         self.assertAlmostEqual(found.max(), -10 * (channel + 1), delta=0.3)
 
     def test_what_a_page_gets(self):
-        radio = self.radio()
+        radio, wait = self.radio(), SampleRing.wait
         until(lambda: radio.rings[2].written > 20000)
+        # It waits a moment for new samples, to know whether somebody writes them. On a busy computer that moment is longer
+        patch = mock.patch.object(SampleRing, "wait", lambda ring, written, _: wait(ring, written, LONG))
+        patch.start()
+        self.addCleanup(patch.stop)
         self.serve()
         page = self.page("channel=1&bins=256&rate=10")
         self.assertEqual(page.answer.headers["Content-Type"], "text/event-stream; charset=utf-8")
@@ -1002,7 +1007,7 @@ class Events(Served):
             self.check(event, 1)
             self.assertGreater(event["seconds"], 0.001)
         radio.lose = 20
-        later = page.next("radio", true=lambda event: event["channels"][0]["gaps"])
+        later = page.next("radio", true=lambda event: all(each["gaps"] for each in event["channels"]))      # They get them one after the other
         self.assertEqual([(each["lost"], each["gaps"]) for each in later["channels"]], [(0.2, 1)] * 3)
         self.check(page.next("spectrum"), 1)
         self.assertNotIn("gps", page.kinds)     # there is no --gps
@@ -1012,25 +1017,26 @@ class Events(Served):
         self.radio()
         self.serve()
         pages = [self.page(f"rate={rate}") for rate in (1, 2, 5, 10)]
-        counts, longest = [0] * len(pages), [0.0] * len(pages)
+        times, longest = [[] for _ in pages], [0.0] * len(pages)
 
         def read(n: int, page: Page) -> None:
-            page.next("spectrum")
-            page.kinds.clear()
+            times[n].append(page.next("spectrum")["time"])
             begin = last = time.monotonic()
             while time.monotonic() - begin < 5:
-                page.next("radio", "spectrum")
+                event = page.next("radio", "spectrum")
                 if page.kinds[-1] == "radio":
                     longest[n], last = max(longest[n], time.monotonic() - last), time.monotonic()
-            counts[n] = page.kinds.count("spectrum")
+                else:
+                    times[n].append(event["time"])
         readers = [threading.Thread(target=read, args=each) for each in enumerate(pages)]
         for reader in readers:
             reader.start()
         for reader in readers:
             reader.join()
-        for rate, count, pause in zip((1, 2, 5, 10), counts, longest):
-            self.assertLessEqual(count, 5 * rate + 2)
-            self.assertGreater(count, 2.5 * rate)     # on a busy computer some are missing
+        for rate, made, pause in zip((1, 2, 5, 10), times, longest):
+            # By the time in them, as they can be on their way for a while. One can be late, and the next one comes in time then
+            self.assertLessEqual(len(made) - 1, (made[-1] - made[0] + radio_view.TICK / 4 + 0.002) * rate + 0.5)
+            self.assertGreater(len(made) - 1, 2.5 * rate)       # on a busy computer some are missing
             self.assertLess(pause, 2.5)
 
     def test_all_channels_at_once_and_the_same_work_only_once(self):
@@ -1041,12 +1047,15 @@ class Events(Served):
         for n, event in enumerate(events):
             self.check(event, n % 3)
         self.assertEqual(len(view.spectra), 3)
-        times = [{page.next("spectrum")["time"] for _ in range(5)} for page in pages[::3]]
-        self.assertGreaterEqual(len(times[0] & times[1]), 2)
+        times, both = [set(), set()], pages[::3]
+        while len(times[0] & times[1]) < 2:
+            self.assertLess(len(times[0]), 100)
+            for own, page in zip(times, both):
+                own.add(page.next("spectrum")["time"])
 
     def test_the_program_comes_and_goes(self):
         self.serve("--share", "0.5")
-        with mock.patch.object(radio_view, "STANDSTILL", 0.5):
+        with mock.patch.object(radio_view, "STANDSTILL", LONG):     # A busy computer may write nothing for a while
             page = self.page()
             waits = page.next("radio")
             self.assertEqual((waits["running"], waits["channels"], waits["seconds"]), (False, [], 0))
@@ -1059,7 +1068,8 @@ class Events(Served):
                 self.assertEqual((event["channels"][2]["center"], event["problem"]), (USUAL_BANDS[2] + center, None))
                 self.check(page.next("spectrum", true=lambda event: event["center"] == USUAL_BANDS[0] + center), 0, center)
                 radio.stop(state)
-                event = page.next("radio", true=lambda event: not event["running"])
+                with mock.patch.object(radio_view, "STANDSTILL", 0.5 if state is None else LONG):
+                    event = page.next("radio", true=lambda event: not event["running"])
                 self.assertIn(text, event["problem"])
                 self.assertEqual(event["channels"][0]["center"], USUAL_BANDS[0] + center)
             for path in self.folder.iterdir():
@@ -1071,8 +1081,7 @@ class Events(Served):
         until(lambda: radio.rings[2].written > 20000)
         rings = radio_view.RingSet("bands", [str(self.folder / f"bands-{n}") for n in range(3)], self.memory)
         self.addCleanup(rings.close)
-        rings.look()
-        self.assertTrue(rings.runs)
+        until(lambda: rings.look() or rings.runs)
         with mock.patch.object(radio_view, "STANDSTILL", 0):
             self.assertEqual((rings.runs, rings.trouble), (True, None))
             rings.look()
@@ -1100,7 +1109,8 @@ class Events(Served):
         radio = self.radio(memory="other")
         self.assertIn("there is no", page.next("radio", true=lambda event: event["problem"] and "waiting" not in event["problem"])["problem"])
         radio.stop()
-        Path(self.memory).write_bytes(bytes(1000))
+        Path(self.memory + ".new").write_bytes(bytes(1000))
+        os.replace(self.memory + ".new", self.memory)       # The view looks at it as soon as it is there, so it has to be complete
         radio = self.radio(memory="other")
         self.assertIn("are not in", page.next("radio", true=lambda event: event["problem"] and "there is no" not in event["problem"])["problem"])
         radio.stop()
@@ -1127,7 +1137,7 @@ class Events(Served):
     def test_who_does_not_read(self):
         """Others get their events in the meantime, nothing piles up, and after a while its place is free"""
         self.radio()
-        with mock.patch.object(radio_view, "WAITING", 4096), mock.patch.object(radio_view.Handler, "timeout", 2.0):
+        with mock.patch.object(radio_view, "WAITING", 4096), mock.patch.object(radio_view.Handler, "timeout", 5.0):
             view = self.serve()
             lazy = []
             for _ in range(MOST_VIEWERS - 1):
@@ -1147,7 +1157,7 @@ class Events(Served):
                 page.next("spectrum")
                 longest = max(longest, time.monotonic() - last)
                 most = max([most, *(sum(map(len, viewer.events.values())) for viewer in list(view.viewers))])
-            self.assertLess(longest, 1.5)
+            self.assertLess(longest, 4.5)   # If it waited for one of them, that would be 5 s
             self.assertLess(most, 20000)    # one spectrum and one event about the radio
             self.assertGreater(most, 10000)
 
@@ -1173,8 +1183,9 @@ class Events(Served):
         self.assertTrue(view.sets[0].rings)
         page.close()
         until(lambda: not view.sets[0].rings and not view.viewers)
-        with mock.patch.object(radio_view.RingSet, "look", side_effect=AssertionError):
+        with mock.patch.object(radio_view.RingSet, "look") as look:
             time.sleep(0.3)
+        look.assert_not_called()
         self.page().next("spectrum")
 
     def test_after_an_error_of_its_own(self):
@@ -1328,8 +1339,9 @@ class ZoomedPages(Served):
         self.assertEqual(self.ask("GET", "/events")[0], 503)
         self.assertGreater(time.monotonic() - begin, 0.29)
         timer = threading.Timer(0.1, pages[0].close)
-        timer.start()
-        self.page(self.query(0, 0.05, 0.08)).next("spectrum")
+        with mock.patch.object(radio_view, "PLACE_TIME", LONG):
+            timer.start()
+            self.page(self.query(0, 0.05, 0.08)).next("spectrum")
         timer.join()
         self.assertEqual(len(view.viewers), MOST_VIEWERS)
 
@@ -1444,6 +1456,17 @@ class Settings(Served):
     def serve(self, *options) -> View:
         return super().serve("--rings", self.fake.rings_file, "--wide", self.fake.wide_file, "--control", self.fake.control, *options)
 
+    def hold(self) -> Callable:
+        """From now on, the radio needs for a change until somebody calls this. So a page sees what happens meanwhile also if the computer is busy"""
+        goes = threading.Event()
+
+        class Pauses:
+            def __getitem__(self, _) -> float:
+                return 0.0 if goes.wait(LONG) else LONG
+
+        self.fake.pauses = Pauses()
+        return goes.set
+
     def settings(self) -> list:
         return [self.fake.settings[name] for name in ("mode", "center", "band0", "band1", "band2", "gain")]
 
@@ -1455,9 +1478,14 @@ class Settings(Served):
         self.assertEqual([event[name] for name in names],
                          [True, "bands", 1582500000, 61440000, 50, [0, 76], [70000000, 6000000000], 8, list(USUAL_BANDS), False, None])
         # The center alone: the bands move with it
-        self.assertEqual(self.post({"center": 1590e6}), (200, {"ok": True}))
-        self.assertEqual(self.settings(), ["bands", 1590e6, *(band + 7.5e6 for band in USUAL_BANDS), 50])
+        go_on, first = self.hold(), []
+        thread = threading.Thread(target=lambda: first.append(self.post({"center": 1590e6})))
+        thread.start()
         self.assertTrue(page.next("radio", true=lambda event: event["changing"])["changing"])
+        go_on()
+        thread.join()
+        self.assertEqual(first, [(200, {"ok": True})])
+        self.assertEqual(self.settings(), ["bands", 1590e6, *(band + 7.5e6 for band in USUAL_BANDS), 50])
         event = page.next("radio", true=lambda event: event["running"] and not event["changing"])
         self.assertEqual((event["center"], event["channels"][1]["center"], event["problem"]), (1590000000, 1568598000, None))
         page.next("spectrum", true=lambda event: event["center"] == 1568598000)
@@ -1576,11 +1604,12 @@ class Settings(Served):
         self.serve()
         page, first = self.page(), []
         page.next("radio", true=lambda event: event["control"])
-        self.fake.pauses = (1.5, 1.5)
+        go_on = self.hold()
         thread = threading.Thread(target=lambda: first.append(self.post({"center": 1590e6})))
         thread.start()
         page.next("radio", true=lambda event: event["changing"])
         self.assertEqual(self.post({"gain": 10}), (409, {"error": "another change is on its way"}))
+        go_on()
         thread.join()
         self.assertEqual((first, self.fake.settings["gain"]), ([(200, {"ok": True})], 50))
         self.assertEqual(self.post({"gain": 10})[0], 200)
@@ -1702,23 +1731,28 @@ class Answers(Folder):
 
     def test_what_it_says(self):
         good = self.GOOD.encode() + b"\n"
-        with mock.patch.object(radio_view, "CHANGE_TIME", 0.3), mock.patch.object(radio_view, "STATE_TIME", 0.3):
-            for answers, text in (((good, b"error the radio does not like it\n"), "^the radio does not like it$"),
-                                  ((good, b""), "has ended before it answered"), ((good, b"ok mode"), "has ended before it answered"),
-                                  ((good, None), "has not answered for"), ((None,), "no program with a radio answers"),
-                                  ((b"",), "no program with a radio answers"), ((b"x" * 9999,), "no program with a radio answers"),
-                                  ((good, b"error\n"), "has refused it"), ((good, b"what?\n"), "has refused it")):
-                with self.subTest(answers=answers):
-                    control = self.control(*answers)
-                    with self.assertRaisesRegex(Refused, text) as caught:
-                        control.change({"gain": 10})
-                    self.assertEqual((caught.exception.code, control.changing), (409, False))
-            control = self.control(good, None)
+
+        def patience(*answers):
+            """Little for the one that never comes"""
+            return mock.patch.multiple(radio_view, STATE_TIME=0.3 if answers[0] is None else LONG, CHANGE_TIME=0.3 if None in answers[1:] else LONG)
+
+        for answers, text in (((good, b"error the radio does not like it\n"), "^the radio does not like it$"),
+                              ((good, b""), "has ended before it answered"), ((good, b"ok mode"), "has ended before it answered"),
+                              ((good, None), "has not answered for"), ((None,), "no program with a radio answers"),
+                              ((b"",), "no program with a radio answers"), ((b"x" * 9999,), "no program with a radio answers"),
+                              ((good, b"error\n"), "has refused it"), ((good, b"what?\n"), "has refused it")):
+            with self.subTest(answers=answers), patience(*answers):
+                control = self.control(*answers)
+                with self.assertRaisesRegex(Refused, text) as caught:
+                    control.change({"gain": 10})
+                self.assertEqual((caught.exception.code, control.changing), (409, False))
+        control = self.control(good, None)
+        control.look()
+        self.assertEqual((control.state.center, control.problem), (1582500000, None))
+        with patience(None):
             control.look()
-            self.assertEqual((control.state.center, control.problem), (1582500000, None))
-            control.look()
-            self.assertIsNone(control.state)
-            self.assertIn("no program with a radio answers", control.problem)
+        self.assertIsNone(control.state)
+        self.assertIn("no program with a radio answers", control.problem)
 
     @unittest.skipIf(os.geteuid() == 0, "root may do everything")
     def test_socket_of_another_user(self):

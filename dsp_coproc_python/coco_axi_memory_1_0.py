@@ -5,6 +5,7 @@
 It checks what a master must keep to, and that the hardware touches only what it was allowed to.
 """
 import random
+import threading
 from collections import deque
 
 from cocotb.triggers import RisingEdge
@@ -38,7 +39,8 @@ class AxiMemory:
         self.writes = 0
         self.max_open_reads = 0
         self.next_free = 0
-        self.on_their_way = []     # what software has written to shared memory since the last barrier: (address, data)
+        self.on_their_way = deque()  # what software has written to shared memory since the last barrier: (address, data)
+        self.one_at_a_time = threading.Lock()
         for signal in ("awready", "wready", "bvalid", "bresp", "arready", "rvalid", "rlast", "rresp", "rdata"):
             getattr(dut, f"m_axi_{signal}").value = 0
 
@@ -65,9 +67,9 @@ class AxiMemory:
 
     def barrier(self) -> None:
         """The hardware sees all that software has written to shared memory. On the board it can also see it before that."""
-        for address, data in self.on_their_way:
-            self.write(address, data)
-        self.on_their_way.clear()
+        with self.one_at_a_time:  # another thread can write more at any time, and none of it may get lost
+            while self.on_their_way:
+                self.write(*self.on_their_way.popleft())
 
     def write(self, address: int, data: bytes) -> None:
         self.data[address - self.base:address - self.base + len(data)] = data

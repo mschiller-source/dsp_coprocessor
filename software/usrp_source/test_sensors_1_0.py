@@ -89,12 +89,15 @@ class Sensors(Program):
                 self.assertEqual(self.until(client, "sensors", lambda answer: "fpga_there" in answer)["fpga_there"], there)
                 self.assertEqual(self.ask(client, "version")["there"], there)
                 self.stop(program)
-        program = subprocess.Popen([self.program, "--ring", str(self.ring), "--memory", str(self.memory), "--bytes", str(1 << 20), "--rate", "1e6"], text=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={"STAND_IN_SENSORS": "38.5 47.25", "STAND_IN_VERSION": file})
-        time.sleep(0.5)
+        program = subprocess.Popen([self.program, "--ring", str(self.ring), "--memory", str(self.memory), "--bytes", str(1 << 20), "--rate", "1e6", "--report", "0.1"],
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={"STAND_IN_SENSORS": "38.5 47.25", "STAND_IN_VERSION": file})
+        self.addCleanup(program.communicate)
+        self.addCleanup(program.kill)
+        said = self.hear(program, "radio chip")
         program.send_signal(signal.SIGTERM)
         output, problems = program.communicate(timeout=PATIENCE)
         self.assertEqual((program.returncode, problems), (0, ""))
+        output = said + output
         self.assertRegex(output, r"dB; radio chip 38\.5 C\n")
         self.assertNotIn("FPGA", output)
 
@@ -120,18 +123,17 @@ class Sensors(Program):
             with self.subTest(sensors=sensors):
                 program = self.start(STAND_IN_SENSORS=sensors)
                 client = self.client(program)
-                self.assertIn("\n" if sensors[0] == "3" else "how warm the radio chip is: it says", program.stderr.readline())
-                time.sleep(0.5)
+                if sensors[0] != "3":
+                    self.assertIn("how warm the radio chip is: it says", program.stderr.readline())
+                self.assertIn(f"what the sensors in the FPGA of the radio say: {message}\n", program.stderr.readline())     # That comes behind it
                 answer = self.ask(client, "sensors")
                 self.assertEqual(answer.get("radio"), "38.50" if sensors[0] == "3" else None)
                 self.assertEqual((answer["fpga_there"], [name for name in answer if name in FPGA or name.endswith("_age")]),
                                  ("1", ["radio_age"] if sensors[0] == "3" else []))
                 program.send_signal(signal.SIGTERM)
                 output, problems = program.communicate(timeout=PATIENCE)
-                self.assertEqual(program.returncode, 0)
-                if sensors[0] != "3":
-                    self.assertIn(f"what the sensors in the FPGA of the radio say: {message}\n", problems)
-                    self.assertNotRegex(output, "radio chip|FPGA [0-9]")
+                self.assertEqual((program.returncode, problems), (0, ""))
+                self.assertNotRegex(output, "FPGA [0-9]" if sensors[0] == "3" else "radio chip|FPGA [0-9]")
 
     def test_it_stops_measuring(self):
         """What does not change any more is old, and nobody gets it. The temperature of the radio chip goes on"""
@@ -192,13 +194,16 @@ class Sensors(Program):
     def test_radio_is_opened_again(self):
         """After settings that it has refused. There can be another image in it, or one that says nothing"""
         first, second = self.contents(), self.contents("v7\n", name="second.mem")
-        for then, slow in ((second, "x"), (second, "read_version 20"), ("/nowhere", "x")):
+        for then, slow in ((second, "x"), (second, f"read_version {self.hold}"), ("/nowhere", "x")):
             with self.subTest(then=then, slow=slow):
+                self.hold.write_text("")
                 program = self.start(STAND_IN_SENSORS="38.5 47.25", STAND_IN_VERSION=f"{first};{then}", STAND_IN_REFUSE="set_rx_freq 2 2", STAND_IN_SLOW=slow)
                 client = self.client(program)
                 if slow == "x":
                     self.until(client, "version", lambda answer: "text" in answer)
-                self.assertIn("set_rx_freq was refused", client.ask("set center=1e9"))
+                client.send("set center=1e9")
+                self.hold.write_text("50")      # The first version needs 2 s from now on, which is too long for it
+                self.assertIn("set_rx_freq was refused", client.hear())
                 self.until(client, "sensors", lambda answer: answer["opened"] == "2" and "radio" in answer and "fpga" in answer)
                 self.assertEqual(FpgaVersion.from_answer(client.ask("version")), FpgaVersion.from_file(second) if then == second else None)
                 output = self.stop(program, problems="the old settings again", opened=2)
@@ -220,15 +225,16 @@ class Sensors(Program):
         need a register too"""
         for name in ("read_version", "get_rx_sensor", "read_sensors"):
             with self.subTest(name=name):
-                program = self.start("--report", "0.05", STAND_IN_SENSORS="38.5 47.25", STAND_IN_VERSION=self.contents(), STAND_IN_SLOW=f"{name} 1500")
+                self.hold.write_text("")
+                program = self.start("--report", "0.05", STAND_IN_SENSORS="38.5 47.25", STAND_IN_VERSION=self.contents(), STAND_IN_SLOW=f"{name} {self.hold}")
                 client = self.client(program)
-                while f"{name} takes long" not in program.stdout.readline():
-                    self.assertIsNone(program.poll())
-                begin, ring = time.monotonic(), self.open("ring-0")
+                self.hear(program, f"{name} takes long")
+                ring = self.open("ring-0")
                 for line in ("sensors", "version", "state", "set gain=20"):
                     self.assertRegex(client.ask(line), "^ok ")
                 ring.wait(ring.written + 1000000, PATIENCE)
-                self.assertLess(time.monotonic() - begin, 1)
+                self.hold.write_text("1500")        # Only now it goes on, and not with all of the words that are left
+                begin = time.monotonic()
                 self.stop(program, opened=0)
                 self.assertLess(time.monotonic() - begin, 5)
 
@@ -244,8 +250,8 @@ class Sensors(Program):
         program = self.start(stderr=writer, STAND_IN_SENSORS="38.5 47.25", STAND_IN_REFUSE="get_rx_sensor 1 1")
         os.close(writer)
         client = self.client(program)
-        self.until(client, "sensors", lambda answer: "fpga" in answer, 3)
-        self.assertNotIn("radio", self.ask(client, "sensors"))
+        self.until(client, "sensors", lambda answer: "fpga" in answer)
+        self.assertNotIn("radio", self.ask(client, "sensors"))      # So this was the first round, and not one 5 s later
         program.send_signal(signal.SIGTERM)
         self.assertEqual(program.wait(10), 0)
 

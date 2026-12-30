@@ -49,6 +49,12 @@ class Radio:
         for ring in self.rings:
             ring.close()
 
+    def move(self, folder: Path) -> None:
+        """All of it into this one. A program that waits there looks for the memory first, which comes last here. So it never sees a part of the files"""
+        for old in (*self.names, self.memory):
+            os.rename(old, folder / Path(old).name)
+        self.names, self.memory = [f"{folder}/ring-{n}" for n in range(3)], f"{folder}/memory"
+
     def write(self, batches: int = 1) -> None:
         with self.lock:
             for ring, batch in zip(self.rings, BATCH):
@@ -62,6 +68,12 @@ class Radio:
     def end(self, state: int = ENDED) -> None:
         for ring in self.rings:
             ring.end(state)
+
+    def passes(self, seconds: float) -> None:
+        """While it is running(): until it has written so much more. On a busy computer that takes longer than on others"""
+        ring = self.rings[-1]       # the last one that it writes each time
+        if not ring.wait(ring.written + round(seconds * ring.rate), 20 + seconds):
+            raise AssertionError("the radio has ended")
 
     @contextmanager
     def running(self, pause: float = PAUSE, step: Optional[Callable] = None):
@@ -82,6 +94,12 @@ class Radio:
         finally:
             stop.set()
             thread.join()
+
+
+def stands_still(program: subprocess.Popen) -> None:
+    """Until it gets SIGCONT. A signal is only on its way when kill() returns, but here none of its threads does anything any more afterwards"""
+    program.send_signal(signal.SIGSTOP)
+    os.waitid(os.P_PID, program.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
 
 
 def build(folder: str) -> tuple:
@@ -132,6 +150,29 @@ class Case(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
             time.sleep(0.005)
             size = next((path.stat().st_size for path in self.folder.glob("samples-0.*")), 0)
+
+    def until(self, true: Callable, seconds: float = 20) -> None:
+        end = time.monotonic() + seconds
+        while not true():
+            self.assertLess(time.monotonic(), end, "it takes too long")
+            time.sleep(0.002)
+
+    def in_files(self) -> int:
+        """Bytes of samples"""
+        return sum(path.stat().st_size for path in self.folder.glob("samples-*"))
+
+    def caught_up(self, radio: Radio, but: float = 0.0) -> None:
+        """Until all that the radio has written now is in the files, but for so many seconds. For 8 bits"""
+        begin = self.description()["files"][0]["begin"]
+        for n, ring in enumerate(radio.rings):
+            count, path = ring.written - round((begin - ring.begin) * ring.rate) - but * ring.rate, self.folder / f"samples-{n}.sc8"
+            self.until(lambda path=path, count=count: path.stat().st_size >= 2 * count)
+
+    def counts(self) -> bool:
+        """Whether the program has chosen its first sample: right after that it writes the first recording.json"""
+        with contextlib.suppress(FileNotFoundError):
+            return (self.folder / "recording.json.new").stat().st_size > 0 or (self.folder / "recording.json").exists()
+        return (self.folder / "recording.json").exists()
 
     def ended(self, program: subprocess.Popen, code: int = 0) -> tuple:
         output, problems = program.communicate(timeout=30)
@@ -253,7 +294,7 @@ class Losses(Case):
             self.begun(program, 0.1)
             for batches in (1, 2, 5):
                 radio.lost(batches)
-                time.sleep(0.02)
+                radio.passes(0.01)      # else two of them would be one
             for ring in radio.rings:  # two that are really one, in the middle of a unit
                 with radio.lock:
                     ring.write(samples(ring.written, 5, 8))
@@ -288,7 +329,7 @@ class Losses(Case):
         with radio.running():
             program = self.start()
             self.begun(program, 0.1)
-        program.send_signal(signal.SIGSTOP)
+        stands_still(program)
         for _ in range(KNOWN_GAPS + 44):
             for ring, unit in zip(radio.rings, UNIT):
                 ring.write(samples(ring.written, unit, 8))
@@ -306,7 +347,7 @@ class Losses(Case):
         end = time.monotonic() + 20
         left = 5
         while left and time.monotonic() < end:
-            left -= (self.folder / "samples-0.sc8").exists()
+            left -= self.counts()
             radio.lost()  # all of it is one
             time.sleep(PAUSE)
         with radio.running():
@@ -318,14 +359,14 @@ class Losses(Case):
     def test_gap_over_the_end(self):
         """Only the part of it that is in the files counts"""
         radio = self.radio()
-        program = self.start("--seconds", 0.2)
+        program = self.start("--seconds", 0.4)
         end = time.monotonic() + 20
-        while not (self.folder / "samples-0.sc8").exists() and time.monotonic() < end:
+        while not self.counts() and time.monotonic() < end:
             radio.write()
             time.sleep(PAUSE)
         for _ in range(5):
             radio.write()
-        radio.lost(100)
+        radio.lost(200)
         self.ended(program)
         for entry in self.check(radio)["files"]:
             (first, count), = entry["lost_by_radio"]
@@ -334,15 +375,19 @@ class Losses(Case):
 
     def test_too_slow(self):
         """The program stands still for longer than the rings hold. It goes on behind that, and nothing wrong is in the files"""
-        radio = self.radio(size=1 << 22)  # 0.34 s
+        radio, still, latest = self.radio(size=1 << 24), 0, []
+        holds = radio.rings[0].capacity / RATES[0]      # 1.4 s: more than a busy computer lets the program wait
         with radio.running():
             program = self.start()
             self.begun(program, 0.2)
             for _ in range(2):
-                program.send_signal(signal.SIGSTOP)
-                time.sleep(0.8)
+                stands_still(program)
+                before = radio.rings[0].written
+                radio.passes(holds + 0.6)
+                still += (radio.rings[0].written - before) / RATES[0]
                 program.send_signal(signal.SIGCONT)
-                time.sleep(0.4)
+                self.caught_up(radio)
+                latest.append(max((ring.written - 3 * ring.capacity / 4) / ring.rate for ring in radio.rings))
             program.send_signal(signal.SIGINT)
             output, problems = self.ended(program, 3)
         found = self.check(radio)
@@ -350,7 +395,9 @@ class Losses(Case):
         for entry in found["files"]:
             lost = sum(count for _, count in entry["lost_by_recorder"]) / entry["rate"]
             self.assertEqual(len(entry["lost_by_recorder"]), 2)
-            self.assertTrue(0.8 < lost < 1.8, lost)  # 0.46 s or more each time, and a quarter of the ring
+            self.assertTrue(still - 2 * holds < lost < still, (still, lost))    # What the rings do not hold any more, and a quarter of what they do
+            for (start, count), most in zip(entry["lost_by_recorder"], latest):
+                self.assertLess(entry["begin"] + (start + count) / entry["rate"], most + 0.001)     # It takes the rest of what is still there
             self.assertEqual(entry["lost_by_radio"], [])
         self.assertIn("record_samples: LOST ", problems)
         self.assertGreater(len(self.check_messages(problems)), 1)
@@ -431,7 +478,7 @@ class Losses(Case):
         with radio.running():
             program = self.start()
             self.begun(program, 0.1)
-        time.sleep(0.1)
+        self.caught_up(radio, but=0.09)     # The rest comes less than a step later: the program may have it or not
         radio.lost(1000)
         with radio.running():
             time.sleep(0.1)
@@ -452,8 +499,8 @@ class Losses(Case):
         with radio.running():
             program = self.start()
             self.begun(program, 0.2)
-        program.send_signal(signal.SIGSTOP)
-        time.sleep(0.05)
+        self.caught_up(radio, but=0.09)
+        stands_still(program)
         radio.write(100)  # 0.25 s
         count = 3 * radio.rings[0].capacity // (2 * BATCH[0])
         radio.rings[0].lost(count * BATCH[0])
@@ -473,12 +520,10 @@ class Losses(Case):
         """The files take nothing for a while. What is lost in that time is on the screen before they go on"""
         radio = self.radio(size=1 << 22)  # 0.34 s
         with radio.running():
-            program = self.start("--report", 0.1, buffer=0, DISK_STALL="1000000 2.5")
-            self.begun(program)
-            begin = time.monotonic()
+            program = self.start("--report", 0.1, buffer=0, DISK_STALL="1000000 4")
             first = program.stderr.readline()
-            self.assertLess(time.monotonic() - begin, 1.5)
-            time.sleep(2.5)
+            self.assertLessEqual(self.in_files(), 1000000)      # The write behind that is not over yet
+            time.sleep(4)
             program.send_signal(signal.SIGINT)
             output, problems = self.ended(program, 3)
         self.assertIn("LOST", first)
@@ -491,9 +536,9 @@ class Losses(Case):
         """It is longer than the ring, so nothing of it is in the ring any more. But the program does not say that this was its fault"""
         radio = self.radio()
         with radio.running():
-            program = self.start(buffer=0, DISK_STALL="600000 1.2")
+            program = self.start(buffer=0, DISK_STALL="600000 3")
             self.begun(program)
-            time.sleep(0.4)
+            radio.passes(0.4)
         radio.lost(1000)
         time.sleep(0.2)
         radio.write(10)
@@ -507,7 +552,7 @@ class Losses(Case):
         radio = self.radio(size=1 << 24)
         with radio.running():
             output, _ = self.ended(self.start("--seconds", 1.5, "--report", 1.3, DISK_STALL="1000000 0.5"))
-        line, = [line for line in output.splitlines() if " behind" in line]
+        line = next(line for line in output.splitlines() if " behind" in line)      # There is a second one if this computer is slow
         self.assertGreater(float(line.split()[4]), 0.4)
 
     def test_file_server_stalls(self):
@@ -518,7 +563,7 @@ class Losses(Case):
         self.assertEqual([entry["lost_by_recorder"] for entry in self.check(radio)["files"]], [[]] * 3)
         behind = [float(line.split()[4]) for line in output.splitlines() if " behind" in line]
         self.assertGreater(max(behind), 0.5)
-        self.assertLess(behind[-1], 0.4)
+        self.assertLess(min(behind[behind.index(max(behind)):]), 0.4)       # Afterwards. In another line a busy computer may hold it up again
 
 
 class Buffer(Case):
@@ -562,10 +607,8 @@ class Buffer(Case):
         radio = self.radio()
         with radio.running():
             program = self.start(buffer=6, DISK_STALL="1000000 4")  # 1 s
-            self.begun(program)
-            begin = time.monotonic()
             first = program.stderr.readline()
-            self.assertLess(time.monotonic() - begin, 3.5)
+            self.assertLessEqual(self.in_files(), 1000000)      # The write behind that is not over yet
             time.sleep(4)
             program.send_signal(signal.SIGINT)
             _, problems = self.ended(program, 3)
@@ -602,7 +645,7 @@ class Buffer(Case):
         for how, reason in (("signal", "stopped by a signal"), ("end", "the program that writes the samples has ended")):
             with self.subTest(how=how):
                 self.folder = self.folder.with_name(how)
-                radio = self.radio(size=1 << 24)  # 1.4 s
+                radio = self.radio(size=1 << 25)  # 2.7 s, so there is time enough between the line that says 1.3 s and the end
                 with radio.running():
                     program = self.start("--report", 0.1, buffer=6, DISK_STALL="1000000 5")
                     self.behind(program, 1.3)
@@ -653,7 +696,7 @@ class Buffer(Case):
         for buffer in ("0", "0.0"):
             with self.subTest(buffer=buffer):
                 self.folder = self.folder.with_name(buffer)
-                radio = self.radio()
+                radio = self.radio(size=1 << 25)        # 2.7 s, as a busy computer can hold up the program too
                 with radio.running():
                     output, _ = self.ended(self.start("--seconds", 0.5, buffer=buffer))
                 self.assertRegex(output, r"\. The buffer has 0\.\d MB, for 0\.0\d s\n")
@@ -742,7 +785,7 @@ class Ends(Case):
         for state, options, code, expected, reason in ((ENDED, (), 0, "complete", "the program that writes the samples has ended"),
                                                        (ENDED, ("--seconds", 100), 1, "stopped", "the program that writes the samples has ended"),
                                                        (FAILED, (), 1, "stopped", "the program that writes the samples has ended with an error"),
-                                                       (None, ("--silence", 0.3), 1, "stopped", "no new samples for 0.3 s")):
+                                                       (None, ("--silence", 2), 1, "stopped", "no new samples for 2.0 s")):
             with self.subTest(state=state, options=options):
                 self.folder = self.folder.with_name(f"{state}-{code}")
                 radio = self.radio()
@@ -806,13 +849,15 @@ class Ends(Case):
         """They are in the files long before the program gives up waiting. Because then another one, with rings of other names, may be writing there"""
         radio = self.radio(size=1 << 24)
         with radio.running():
-            program = self.start("--silence", 1)
+            program = self.start("--silence", 5)
             self.begun(program, 0.1)
-        time.sleep(0.5)
+        begin = time.monotonic()
+        self.caught_up(radio)
+        self.assertLess(time.monotonic() - begin, 4)
         np.memmap(radio.memory, np.int16, "r+")[:] = 0x5500
         self.ended(program, 1)
         found = self.check(radio)
-        self.assertEqual((found["state"], found["reason"]), ("stopped", "no new samples for 1.0 s"))
+        self.assertEqual((found["state"], found["reason"]), ("stopped", "no new samples for 5.0 s"))
         for entry, ring in zip(found["files"], radio.rings):
             self.assertEqual(round(entry["begin"] * ring.rate) + entry["samples"], ring.written)
 
@@ -900,15 +945,18 @@ class Corrected(Case):
     """What the program with the radio says about the correction of its clock"""
     STATE = "ok mode={} center=1582500000 rate=61440000 gain=50 {}number=1 busy=0"
 
-    def says(self, words: str = "", mode: str = "bands") -> Talker:
-        """As usrp_source. Without words it is an old one. {}: the seconds since the first question, so that a value tells when it was asked for"""
-        self.asked = None
+    def says(self, words: str = "", mode: str = "bands", radio: Optional[Radio] = None) -> Talker:
+        """As usrp_source. Without words it is an old one. {}: the seconds since the first question, so that a value tells when it was asked for. radio: for check_last()"""
+        self.asked, self.given = None, []
 
         def answer(line: str) -> str:
             self.assertEqual(line, "state")
             now = time.monotonic()
             self.asked = self.asked or now
-            return self.STATE.format(talker.mode, talker.words.replace("{}", f"{now - self.asked:.3f}"))
+            value = f"{now - self.asked:.3f}"
+            if radio:
+                self.given.append((min(ring.written / ring.rate for ring in radio.rings), float(value)))
+            return self.STATE.format(talker.mode, talker.words.replace("{}", value))
 
         path = self.shared / "control"
         path.unlink(missing_ok=True)
@@ -917,6 +965,14 @@ class Corrected(Case):
         self.addCleanup(talker.close)
         return talker
 
+    def check_last(self, found: dict) -> None:
+        """ppm_last is what was said last before the last sample of the files, whenever this computer had the time for that. An answer counts from the moment on when
+        it has arrived. So if the last question before the end came right before it, the answer may have been too late"""
+        end = found["files"][0]["begin"] + found["seconds"]
+        before = [(at, value) for at, value in self.given if at < end]
+        good = [value for _, value in before[-2 if end - before[-1][0] < 0.3 else -1:]]
+        self.assertIn(-found["clock_correction"]["ppm_last"], good, (end, self.given))
+
     def record(self, *options, code: int = 0, name: str = "", **environment) -> tuple:
         """(recording.json, the lines on the screen)"""
         self.folder = self.folder.with_name(name or "recording")
@@ -924,12 +980,13 @@ class Corrected(Case):
         return self.description(), output
 
     def test_at_the_beginning_and_at_the_end(self):
-        with self.radio().running():
-            self.says("correct=gps correct_there=1 ppm=-{} gear=slow gps_seconds=30")
+        with (radio := self.radio()).running():
+            self.says("correct=gps correct_there=1 ppm=-{} gear=slow gps_seconds=30", radio=radio)
             found, output = self.record("--seconds", 2.6, "--report", 0.5)
             clock = found["clock_correction"]
             self.assertEqual((list(clock), clock["mode"], clock["ppm_first"]), (["mode", "ppm_first", "ppm_last"], "gps", 0))
-            self.assertTrue(1.5 < -clock["ppm_last"] < 2.7, clock)
+            self.assertGreater(-clock["ppm_last"], 0.9)
+            self.check_last(found)
             self.assertLess(list(found).index("clock_correction"), list(found).index("files"))      # The view reads only the beginning of a long one
             lines = re.findall(r"^\d s: up to .* by the recorder 0.0000 s; clock correction gps, 0 to (\S+) ppm$", output, re.M)
             self.assertGreaterEqual(len(lines), 4)
@@ -1008,8 +1065,9 @@ class Corrected(Case):
             self.folder = self.folder.with_name("later")
             program = self.start("--control", self.shared / "control")
             self.begun(program, 0.3)
-            talker.answers = good
-            time.sleep(2.5)
+            talker.answers, heard = good, len(talker.heard)
+            self.until(lambda: len(talker.heard) >= heard + 2)      # One question may have been on its way
+            radio.passes(0.5)
             program.send_signal(signal.SIGINT)
             self.ended(program)
         self.assertEqual(self.check(radio)["clock_correction"], {"mode": "gps", "ppm_first": -0.5, "ppm_last": -0.5})
@@ -1021,13 +1079,12 @@ class Corrected(Case):
             with self.subTest(how=how):
                 self.folder = self.folder.with_name(how)
                 radio, talker = self.radio(), self.says("correct=gps ppm=-0.5")
-                program = self.start("--control", self.shared / "control", "--silence", 2.5)
+                program = self.start("--control", self.shared / "control", "--silence", 6)      # Until then it asks a few times
                 with radio.running():
                     self.begun(program, 1.2)
                 talker.words = "correct=fixed ppm=0.9 " if how == "killed" else "correct=off "
                 heard = len(talker.heard)
-                while len(talker.heard) < heard + 2:
-                    time.sleep(0.01)
+                self.until(lambda talker=talker, heard=heard: len(talker.heard) >= heard + 2)
                 if how == "other settings":
                     radio.end()
                 output, _ = self.ended(program, 1 if how == "killed" else 0)
@@ -1036,24 +1093,25 @@ class Corrected(Case):
 
     def test_the_program_goes_away(self):
         """The last that it has said stays"""
-        radio, talker = self.radio(), self.says("correct=gps ppm=-{}")
+        radio = self.radio()
+        talker = self.says("correct=gps ppm=-{}", radio=radio)
         with radio.running():
             program = self.start("--control", self.shared / "control")
-            while len(talker.heard) < 3:
-                time.sleep(0.01)
-            time.sleep(0.2)
+            self.until(lambda: len(talker.heard) >= 3)
+            radio.passes(0.5)
         talker.close(killed=True)
         radio.end(FAILED)
         self.ended(program, 1)
         found = self.check(radio)
         self.assertEqual((found["reason"], found["clock_correction"]["ppm_first"]), ("the program that writes the samples has ended with an error", 0))
-        self.assertAlmostEqual(-found["clock_correction"]["ppm_last"], 2, delta=0.4)
+        self.assertGreater(-found["clock_correction"]["ppm_last"], 0.9)
+        self.check_last(found)
 
     def test_killed(self):
         """Or the power goes off. What was written the last time is right"""
         radio = self.radio()
         with radio.running():
-            self.says("correct=gps ppm=-{}")
+            self.says("correct=gps ppm=-{}", radio=radio)
             program = self.start("--control", self.shared / "control")
             self.begun(program)
             self.assertNotIn("clock_correction", self.description())        # There is no sample yet
@@ -1065,18 +1123,18 @@ class Corrected(Case):
             program.wait()
         clock = found["clock_correction"]
         self.assertEqual((found["state"], clock["mode"], clock["ppm_first"]), ("running", "gps", 0))
-        self.assertTrue(found["seconds"] - 1.3 < -clock["ppm_last"] < found["seconds"] + 0.1, found)
+        self.check_last(found)
 
     def test_files_that_are_behind(self):
         """What was said when the last sample of the files came, and not what was said later. The files stand still for a while, and then have no more room"""
         radio = self.radio(size=1 << 24)
         with radio.running():
-            self.says("correct=gps ppm=-{}")
+            self.says("correct=gps ppm=-{}", radio=radio)
             found, output = self.record(code=1, DISK_STALL="12000000 3.5", DISK_ROOM="13000000")
         clock = self.check(radio)["clock_correction"]
         self.assertLess(found["seconds"], 2.5)
         self.assertGreater(time.monotonic() - self.asked, 4)
-        self.assertTrue(found["seconds"] - 1.3 < -clock["ppm_last"] < found["seconds"] + 0.1, found)
+        self.check_last(found)
         self.assertIn(f"to {clock['ppm_last']} ppm\n", output)
 
     def test_no_room_for_the_description(self):
@@ -1085,12 +1143,12 @@ class Corrected(Case):
         with radio.running():
             for seconds in (1.04, 1.06, 1.08, 1.1):
                 with self.subTest(seconds=seconds):
-                    self.says("correct=gps ppm=-{}")
+                    self.says("correct=gps ppm=-{}", radio=radio)
                     found, _ = self.record("--seconds", seconds, name=str(seconds), code=1, DISK_ROOM=str(round(2 * seconds * sum(RATES)) + 10))
                     self.assertEqual(found["reason"], "cannot write recording.json: No space left on device")
                     self.assertLess(found["seconds"], seconds)
                     lasts.append(-found["clock_correction"]["ppm_last"])
-                    self.assertLess(lasts[-1], found["seconds"] + 0.05, found)
+                    self.check_last(found)
         self.assertEqual(lasts[0], 0)
 
 
@@ -1132,7 +1190,10 @@ class Begins(Case):
         """The rings of an earlier run are not taken: neither those that have ended, nor those of a program that was killed"""
         program = self.start("--seconds", 0.1)
         self.assertRegex(program.stdout.readline(), "^waiting for samples: .*memory: No such file or directory\n")
-        old = self.radio()
+        (hidden := self.shared / "hidden").mkdir()
+        old = Radio(hidden)
+        self.addCleanup(old.close)
+        old.move(self.shared)       # All at once: the program looks at any time
         self.assertRegex(program.stdout.readline(), "ring-0: no new samples\n")
         old.end()
         self.assertRegex(program.stdout.readline(), "ring-0: the program that has written it has ended\n")

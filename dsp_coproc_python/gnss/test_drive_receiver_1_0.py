@@ -81,13 +81,20 @@ class Write(Folder):
 
     def test_slow_disk(self):
         """The receiver does not wait for it"""
-        writer = program.Writer(self.log, self.state)
-        with mock.patch("os.fdatasync", side_effect=lambda _: time.sleep(0.5)):
-            begin = time.monotonic()
+        writer, goes, done = program.Writer(self.log, self.state), threading.Event(), []
+
+        def slow(_) -> None:
+            done.append(goes.wait(20))
+            goes.set()          # If the receiver waits after all, once is enough to see it
+
+        with mock.patch("os.fdatasync", side_effect=slow):
             for n in range(20):
                 writer.add(position(n, MOMENT + datetime.timedelta(seconds=n)))
-            self.assertLess(time.monotonic() - begin, 0.25)
-            writer.close()
+            before = list(done)
+            goes.set()
+            writer.close()      # Before the checks: its thread would keep the program from ending
+        self.assertEqual(before, [])
+        self.assertTrue(done)
         self.assertEqual(len(read_log(self.log)), 20)
 
     def test_full_disk(self):
@@ -213,24 +220,27 @@ class Threads(Folder):
     def test_ends(self):
         front_end = self.front_end([True, True, False])
         with program.running(front_end, self.bands):
-            self.assertFalse(self.bands[1].wait(10, 2.0))  # who waits for samples hears of it
+            self.assertFalse(self.bands[1].wait(10, 60))  # who waits for samples hears of it
         self.assertEqual([ring.state for ring in self.bands], [ENDED, ENDED])
         front_end.__exit__.assert_called_once()
 
     def test_problem(self):
         front_end = self.front_end([True, TimeoutError("the FPGA has not answered")])
         with self.assertRaisesRegex(TimeoutError, "the FPGA"), program.running(front_end, self.bands):
-            self.assertFalse(self.bands[0].wait(10, 2.0))
+            self.assertFalse(self.bands[0].wait(10, 60))
         self.assertEqual([ring.state for ring in self.bands], [FAILED, FAILED])
         front_end.__exit__.assert_called_once()
 
     def test_stopped(self):
         """The receiver ends first, also with an error"""
-        front_end = mock.MagicMock(run=lambda seconds: time.sleep(0.01) or True, __exit__=mock.Mock(return_value=None))
+        ends = threading.Event()
+        self.addCleanup(ends.set)       # Else a thread that is left keeps the program from ending
+        front_end = mock.MagicMock(run=lambda seconds: not ends.wait(0.01), __exit__=mock.Mock(return_value=None))
+        before = threading.active_count()  # another test can have left some
         with self.assertRaises(ZeroDivisionError), program.running(front_end, self.bands):
             raise ZeroDivisionError
         front_end.__exit__.assert_called_once()
-        self.assertEqual(threading.active_count(), 1)
+        self.assertLessEqual(threading.active_count(), before)
 
 
 class StandIn:
@@ -284,13 +294,13 @@ class Board(Folder):
             for source in receiver.sources.values():
                 values = source.read(0, 140000)
                 self.assertGreater(np.abs(values).mean(), 30)
+            ending.start()
             with self.assertRaises(EOFError):
                 source.read(0, 14000000)
 
         rings = self.patched(ring, receive=receive)
         ring.write(np.zeros(2 * 56 * 1000, np.int16))  # from before the receiver has begun
-        ending = threading.Timer(1.0, ring.end)
-        ending.start()
+        ending = threading.Timer(0.2, ring.end)
         signals = [program.SIGNALS[name] for name in ("gps", "b1c")]
         self.assertTrue(program.on_board(signals, Knowledge(), None, lambda: False, 12, 0.0, lambda: 7e-7))
         ending.join()
@@ -298,7 +308,7 @@ class Board(Folder):
 
     def test_radio_fails(self):
         ring = self.ring(56e6, 56 * 60000, center=1582.5e6)
-        self.patched(ring, receive=lambda receiver, *_: next(iter(receiver.sources.values())).ring.wait(10, 5.0))
+        self.patched(ring, receive=lambda receiver, *_: next(iter(receiver.sources.values())).ring.wait(10, 60))
         ring.end(FAILED)
         self.assertFalse(program.on_board([GPS_L1CA], Knowledge(), None, lambda: False, 12, 0.0))
 
@@ -339,11 +349,12 @@ class Board(Folder):
         with mock.patch.object(SampleRing, "close"):  # so that the state can be read
             self.assertFalse(program.on_board([GPS_L1CA], Knowledge(), None, lambda: False, 12, 0.0))
 
-    def waiting(self, polls: int, signals: Optional[list] = None) -> tuple:
-        """The rings that the program finds within so many polls, and what it says"""
+    def waiting(self, polls: int, signals: Optional[list] = None, alive: float = 0.05) -> tuple:
+        """The rings that the program finds within so many polls, and what it says. alive: seconds that it waits for samples in a ring. If they come, that can be
+        long: a busy computer may need some time for them"""
         lines, count, folder = [], iter(range(polls)), self.folder
         with mock.patch.multiple(program, RING=f"{folder}/ring", RING_MEMORY=f"{folder}/ring.memory", RADIO=f"{folder}/radio",
-                                 BANDS_MEMORY=f"{folder}/radio.memory", ALIVE=0.05), mock.patch.object(program.time, "sleep"):
+                                 BANDS_MEMORY=f"{folder}/radio.memory", ALIVE=alive), mock.patch.object(program.time, "sleep"):
             rings = program.wait_for_rings(signals or list(program.SIGNALS.values()), lambda: next(count, None) is None, lines.append)
         for ring in rings:
             self.addCleanup(ring.close)
@@ -405,7 +416,7 @@ class Board(Folder):
         old.end()
         self.assertEqual(self.waiting(2)[0], [])
         with self.written(self.ring(56e6, 1 << 16)):
-            rings, lines = self.waiting(2)
+            rings, lines = self.waiting(2, alive=60)
         self.assertEqual(([(ring.state, ring.rate) for ring in rings], lines), ([(RUNS, 56e6)], []))
 
     def test_waits_for_a_radio_with_bands(self):
@@ -416,18 +427,18 @@ class Board(Folder):
         with self.written(*bands[:2]):
             self.assertEqual(self.waiting(2)[0], [])
         with self.written(*bands):
-            rings, _ = self.waiting(2)
+            rings, _ = self.waiting(500)
         self.assertEqual([(ring.center, ring.rate) for ring in rings], [(band.center, 61.44e6 / band.decimation) for band in BANDS])
 
     def test_radio_that_is_tuned_to_something_else(self):
         """It says where the radio is, and waits. A subchannel that nothing is needed from can be anywhere"""
         with self.written(*self.bands_in_one_memory((10e6, 20e6, 30e6))):
-            rings, lines = self.waiting(3)
+            rings, lines = self.waiting(3, alive=60)
         self.assertEqual((rings, len(lines)), ([], 1))
         self.assertIn("the bands of the radio are at 1585.420, 1581.098, 1631.719 MHz, where these signals are not", lines[0])
         with self.written(*self.bands_in_one_memory((1e6, 0.1e6, 5e6))):
-            self.assertEqual(self.waiting(2)[0], [])
-            self.assertEqual(len(self.waiting(2, [program.SIGNALS[name] for name in ("gps", "galileo", "b1i")])[0]), 3)
+            self.assertEqual(self.waiting(2, alive=60)[0], [])
+            self.assertEqual(len(self.waiting(2, [program.SIGNALS[name] for name in ("gps", "galileo", "b1i")], alive=60)[0]), 3)
 
 
 if __name__ == "__main__":

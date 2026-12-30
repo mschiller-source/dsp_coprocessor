@@ -139,7 +139,7 @@ class Bench:
             await FallingEdge(self.dut.i_radio_clk)
 
     async def periods(self, count: float):
-        await Timer(round(count * self.xadc.period), "ps")
+        await Timer(max(1, round(count * self.xadc.period)), "ps")  # a random count can be so small that this would be 0, which Timer does not take
 
     async def read(self, address: int) -> int:
         """All that comes is checked, but for the values of the words: returns the number of the round, or of the count"""

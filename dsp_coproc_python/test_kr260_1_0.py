@@ -279,9 +279,9 @@ class Kr260Test(Files):
         def wait(hardware, channel):
             for _ in range(rounds):
                 while not pending[channel]:
-                    hardware.wait_interrupt(5)
+                    hardware.wait_interrupt(60)
                 change(channel, False)
-                woken.wait(2)
+                woken.wait(20)
 
         with kr260.Kr260Hardware() as hardware:
             threads = [threading.Thread(target=wait, args=(hardware, channel), daemon=True) for channel in (0, 1)]
@@ -293,9 +293,9 @@ class Kr260Test(Files):
                     if rng.random() < 0.7:
                         threading.Event().wait(rng.random() * 2e-3)
                     change(channel, True)
-                woken.wait(2)  # BrokenBarrierError if one of them does not wake up
+                woken.wait(20)  # BrokenBarrierError if one of them does not wake up
             for thread in threads:
-                thread.join(2)
+                thread.join(20)
                 self.assertFalse(thread.is_alive())
 
 

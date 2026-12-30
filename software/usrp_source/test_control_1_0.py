@@ -5,6 +5,7 @@ import datetime
 import fcntl
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -88,6 +89,7 @@ class Program(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.ring, self.memory, self.path = self.folder / "ring", self.folder / "memory", self.folder / "control"
+        self.hold = self.folder / "hold"        # For STAND_IN_SLOW: something takes as long as this file is there
 
     def start(self, *options, bands: bool = True, stderr=subprocess.PIPE, **environment) -> subprocess.Popen:
         command = [self.program, "--ring", str(self.ring), "--memory", str(self.memory), "--bytes", str(1 << 24), "--control", str(self.path),
@@ -113,15 +115,15 @@ class Program(unittest.TestCase):
         result.state()
         return result
 
-    def stop(self, program: subprocess.Popen, code: int = 0, problems: str = "") -> str:
+    def stop(self, program: subprocess.Popen, code: int = 0, problems: str = "", said: str = "") -> str:
         """What it said. A real radio would not say it, but give wrong samples, if something was done too early"""
         program.send_signal(signal.SIGTERM)
-        return self.finish(program, code, problems)
+        return self.finish(program, code, problems, said)
 
-    def finish(self, program: subprocess.Popen, code: int = 0, problems: str = "") -> str:
-        """problems: a part of what is on stderr, if a change was refused. Only then the radio was opened again"""
+    def finish(self, program: subprocess.Popen, code: int = 0, problems: str = "", said: str = "") -> str:
+        """problems: a part of what is on stderr, if a change was refused. Only then the radio was opened again. said: what hear() has read before"""
         output, errors = program.communicate(timeout=PATIENCE)
-        return self.check_end(program, output, errors, code, problems)
+        return self.check_end(program, said + output, errors, code, problems)
 
     def check_end(self, program: subprocess.Popen, output: str, errors: str, code: int, problems: str) -> str:
         self.assertEqual(program.returncode, code, output + errors)
@@ -132,6 +134,15 @@ class Program(unittest.TestCase):
         self.assertEqual(output.count("master_clock_rate"), 2 if problems else 1)
         self.assertFalse(self.path.exists())
         return output
+
+    def hear(self, program: subprocess.Popen, words: str) -> str:
+        """What it says until a line has these words, together with that line"""
+        said, end = "", time.monotonic() + PATIENCE
+        while words not in (line := program.stdout.readline()):
+            said += line
+            self.assertIsNone(program.poll())
+            self.assertLess(time.monotonic(), end, f"no line with {words}")
+        return said + line
 
     def open(self, name: str) -> SampleRing:
         ring = SampleRing.open(str(self.folder / name), str(self.memory))
@@ -444,7 +455,8 @@ class Control(Program):
 
     def test_others_do_not_wait(self):
         """For one that changes something, or says nothing, or does not read, or has gone"""
-        program = self.start(STAND_IN_SLOW="set_rx_freq 1500")
+        self.hold.touch()
+        program = self.start(STAND_IN_SLOW=f"set_rx_freq {self.hold}")
         silent, deaf, first, second, gone = (self.client(program) for _ in range(5))
         self.assertEqual(second.state()["busy"], "0")
         silent.socket.sendall(b"sta")
@@ -458,9 +470,10 @@ class Control(Program):
             self.assertLess(time.monotonic(), begin + PATIENCE)
         self.assertEqual((state["center"], state["number"]), ("1582500000", "1"))   # what still counts
         gone.send("set center=3e9", "state")
-        while second.ask("set gain=100") == "":     # waits for both, and is refused then
-            self.fail("no answer")
-        self.assertGreater(time.monotonic() - begin, 1.4)
+        second.send("set gain=100")     # waits, and is refused then
+        self.assertEqual(select.select([first.socket, second.socket], [], [], 0.5)[0], [])
+        self.hold.unlink()
+        self.assertRegex(second.hear(), "^error ")
         self.assertEqual([word for word in first.hear().split() if word.startswith(("center", "number", "busy"))], ["center=1000000000", "number=2", "busy=0"])
         self.assertIn("center=", first.hear())
         gone.close()
@@ -489,18 +502,20 @@ class Control(Program):
     def test_stopped_while_it_changes(self):
         for name in ("set_rx_freq", "get_rx_stream", "issue_stream_cmd"):
             with self.subTest(name=name):
-                program = self.start(STAND_IN_SLOW=f"{name} 700")
+                self.hold.touch()
+                program = self.start(STAND_IN_SLOW=f"{name} {self.hold}")
                 client, other = self.client(program), self.client(program)
                 client.state()
                 client.send("set center=1e9")
-                while "takes long" not in program.stdout.readline():
-                    self.assertIsNone(program.poll())
+                said = self.hear(program, "takes long")
                 other.send("set center=2e9")
+                self.client(program)        # It gets an answer, so the program has the line of the other one too
                 program.send_signal(signal.SIGTERM)
+                self.hold.unlink()
                 self.assertEqual([client.hear(), other.hear()], ["error the program with the radio ends"] * 2)
                 output, problems = program.communicate(timeout=PATIENCE)
                 self.assertEqual((program.returncode, problems, self.path.exists()), (0, "", False))
-                self.assertNotIn("too early", output)
+                self.assertNotIn("too early", said + output)
                 self.assertEqual([self.open(f"ring-{n}").state for n in range(3)], [ENDED] * 3)
 
     # ------------------------------------------------------------ the lines
@@ -532,19 +547,22 @@ class Control(Program):
 
     def test_many_clients(self):
         """The newest one always gets an answer, and one that waits for its change is not thrown out"""
-        program = self.start(STAND_IN_SLOW="set_rx_freq 500")
+        self.hold.touch()
+        program = self.start(STAND_IN_SLOW=f"set_rx_freq {self.hold}")
         changes = self.client(program)
         changes.state()
         changes.send("set center=1e9")
         clients = [self.client(program) for _ in range(50)]
-        self.assertRegex(clients[-1].ask("state"), "^ok ")
+        self.assertRegex(clients[-1].ask("state"), "^ok .* busy=1$")
+        self.hold.unlink()
         self.assertRegex(changes.hear(), "^ok ")
         self.assertEqual(clients[0].hear(), "")
         self.stop(program)
 
     def test_idle(self):
         """A client that has gone while its change is on its way costs no time of the processor"""
-        program = self.start("--rate", "1e6", bands=False, STAND_IN_SLOW="set_rx_freq 1500")
+        self.hold.touch()
+        program = self.start("--rate", "1e6", bands=False, STAND_IN_SLOW=f"set_rx_freq {self.hold}")
         first, second = self.client(program), self.client(program)
         first.state()
         first.send("set center=1e9")
@@ -558,6 +576,7 @@ class Control(Program):
         before = used()
         time.sleep(0.7)     # Everything sleeps now
         self.assertLess(used() - before, 0.2)
+        self.hold.unlink()
         self.assertEqual(second.state("set gain=10")["center"], "1000000000")
         self.stop(program)
 
@@ -635,10 +654,10 @@ class WithLog(Program):
         self.log = self.folder / "clock.log"
 
     def until(self, done) -> None:
-        """Until something is in the log"""
+        """Until something is in the log. If its file was gone, a thread of the program makes it again, and nobody waits for that"""
         end = time.monotonic() + PATIENCE
-        while not done(self.log.read_text()):
-            self.assertLess(time.monotonic(), end, self.log.read_text())
+        while not (self.log.exists() and done(self.log.read_text())):
+            self.assertLess(time.monotonic(), end)
             time.sleep(0.01)
 
     def events(self, output: str) -> list:
@@ -742,18 +761,13 @@ class Corrected(WithLog):
         """The radio has taken it, but its answer got lost, and then the settings change. It is in the log, and the next start begins with it"""
         program = self.start(correct="gps", clock="-0.0243 0.9 25 unsure 0")
         client = self.client(program)
-        output = ""
-        while "unsure at" not in output:
-            output += program.stdout.readline()
-            self.assertIsNone(program.poll())
-        time.sleep(0.25)     # Before that round, the APPLY of the one before may have been the last
-        before = self.log.read_text().count("$change")
-        client.state("set center=1590e6")
+        output = self.hear(program, "without an answer")
+        client.state("set center=1590e6")       # The next round would come after 0.5 s
         program.send_signal(signal.SIGTERM)
         rest, errors = program.communicate(timeout=PATIENCE)
         self.assertEqual((program.returncode, errors), (0, ""))
         first, second = self.check_log(output + rest, [(1582.5e6, CENTERS), (1590e6, [center + 7500000 for center in CENTERS])])
-        self.assertGreater(len(first.changes), before)
+        self.assertIn(int(re.search(r"step (\w+) without", output)[1], 16), [change.step for change in first.changes])
         self.assertEqual(second.changes[0].ppm, first.changes[-1].ppm)
 
     def test_slow_disk(self):
@@ -797,20 +811,22 @@ class Corrected(WithLog):
         self.stop(program)
         folder.mkdir()
         self.log.symlink_to("/dev/full")
-        program = self.start()
+        program = self.start("--report", "2")
         client = self.client(program)
         self.assertIn("nothing more about the correction of the clock in its file: No space left on device", program.stderr.readline())
+        output = self.hear(program, "-0.7300 ppm; its file has ended: No space left on device\n")
         shutil.rmtree(folder)
         client.state("set center=1590e6")
         self.assertIn("nothing more about the correction of the clock in its file: No such file or directory", program.stderr.readline())
+        output += self.hear(program, "-0.7300 ppm; its file has ended: No such file or directory\n")
         folder.mkdir()
         client.state("set center=1582.5e6")
         self.until(lambda text: text.count("$pps") >= 3)
-        output = self.stop(program)
+        lines = self.lines(self.stop(program, said=output))
         log, = read_logs(self.log)
         self.assertEqual((log.center, log.end), (1582.5e6, "stopped"))
-        self.assertEqual(self.lines(output), ["-0.7300 ppm; its file has ended: No space left on device",
-                                              "-0.7300 ppm; its file has ended: No such file or directory", "-0.7300 ppm"])
+        self.assertEqual([line for line, before in zip(lines, ["", *lines]) if line != before][-3:], [      # Before that the file may still have been good
+            "-0.7300 ppm; its file has ended: No space left on device", "-0.7300 ppm; its file has ended: No such file or directory", "-0.7300 ppm"])
 
     def test_mode(self):
         """The wide stream is as the radio takes it, and nothing is written about it. Then it is on again, with the same value"""
@@ -818,6 +834,7 @@ class Corrected(WithLog):
         client = self.client(program)
         self.assertEqual(client.state("set mode=wide")["mode"], "wide")
         self.assertEqual(self.open("ring").state, RUNS)
+        self.until(lambda text: "$end" in text)
         written = self.log.read_text()
         self.assertEqual((written.count("$run"), written.count("$end")), (1, 1))
         time.sleep(0.4)     # Some rounds of the thread that writes it

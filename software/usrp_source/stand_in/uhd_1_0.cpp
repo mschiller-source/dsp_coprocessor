@@ -6,7 +6,8 @@
  *     STAND_IN_REFUSE   the name of a function that fails, such as set_rx_rate. Behind it can be which calls fail: "set_rx_freq 2 3" is the second and
  *                       the third one. switch_correction_off: the register that does that, when it is on. read_pulse_7: the number of the pulse, after
  *                       start 7 of the correction
- *     STAND_IN_SLOW     "set_rx_freq 500": from the second call on, this function takes 500 ms
+ *     STAND_IN_SLOW     "set_rx_freq 500": from the second call on, this function takes 500 ms. With the name of a file in place of the number it takes as long as
+ *                       this file is there. So a test decides when that is over, however slow the computer is. A number in it is how many ms it takes
  *     STAND_IN_CHANGE   what the radio makes of a setting: "rate 1.5" or "freq -200", in Hz, is added
  *     STAND_IN_CARRIER  "1577e6 -30": in place of the numbers below, the samples come as fast as those of a radio, and have what it would receive from a
  *                       carrier at this frequency, with -30 dB of full scale if the gain is 50 dB, and noise of -41 dB. Also through the channelizer, if
@@ -40,6 +41,9 @@
  *
  * If it refuses set_rx_freq, all samples are 0 until it is opened again, as with an AD9361 whose PLL has not locked. It can only be opened once at a time
  */
+#include <poll.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -48,6 +52,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -94,22 +99,38 @@ const char *environment(const char *name) {
 std::mutex counting;
 std::map<std::string, int> calls;
 
+/* time: of STAND_IN_SLOW */
+void take_long(const char *name, const char *time) {
+    const bool is_file = *time == '/';
+    int ms = std::atoi(time);
+    if (is_file && access(time, F_OK) != 0)
+        return;
+    std::printf("stand-in for UHD: %s takes long\n", name);
+    std::fflush(stdout);
+    while (is_file && !(std::ifstream(time) >> ms) && !access(time, F_OK))
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
 void answer(const char *name) {
-    char refused[64] = "", slow[64] = "";
-    int first = 1, last = INT32_MAX, ms = 0, call;
+    char refused[64] = "", slow[64] = "", time[256] = "";
+    int first = 1, last = INT32_MAX, call;
     std::sscanf(environment("STAND_IN_REFUSE"), "%63s %d %d", refused, &first, &last);
-    std::sscanf(environment("STAND_IN_SLOW"), "%63s %d", slow, &ms);
+    std::sscanf(environment("STAND_IN_SLOW"), "%63s %255s", slow, time);
     {
         const std::lock_guard<std::mutex> lock(counting);
         call = ++calls[name];
     }
-    if (!std::strcmp(slow, name) && call > 1) {
-        std::printf("stand-in for UHD: %s takes long\n", name);
-        std::fflush(stdout);
-        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-    }
+    if (!std::strcmp(slow, name) && call > 1)
+        take_long(name, time);
     if (!std::strcmp(refused, name) && call >= first && call <= last)
         throw uhd::exception(std::string(name) + " was refused");
+}
+
+/* At the end. If nobody takes the lines, these two would have no room either, and the program could not end. Like the program, this waits for a second */
+bool somebody_listens() {
+    pollfd output = {STDOUT_FILENO, POLLOUT, 0};
+    return poll(&output, 1, 1000) > 0;
 }
 
 /* What would get into the samples of another setting */
@@ -346,7 +367,8 @@ void rx_streamer::issue_stream_cmd(const stream_cmd_t &command) {
             radio.thread = std::thread::id();
         }
     }
-    std::printf("stand-in for UHD: %s\n", streams ? "streams" : "stopped");
+    if (streams || somebody_listens())
+        std::printf("stand-in for UHD: %s\n", streams ? "streams" : "stopped");
     std::fflush(stdout);
     answer("issue_stream_cmd");
 }
@@ -480,7 +502,8 @@ multi_usrp::sptr multi_usrp::make(const device_addr_t &arguments) {
 
 multi_usrp::~multi_usrp() {
     radio.open = false;
-    std::puts("stand-in for UHD: closed");
+    if (somebody_listens())
+        std::puts("stand-in for UHD: closed");
 }
 
 void multi_usrp::set_clock_source(const std::string &, size_t) {

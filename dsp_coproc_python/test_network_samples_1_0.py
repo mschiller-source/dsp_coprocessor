@@ -27,7 +27,7 @@ from dsp_coproc_python.c_library_1_0 import SOFTWARE
 from dsp_coproc_python.gnss import drive_receiver_1_0
 from dsp_coproc_python.gnss.front_end_1_0 import BANDS
 from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, KNOWN_GAPS, RUNS, SampleRing
-from dsp_coproc_python.test_record_samples_1_0 import BATCH, CENTERS, UNIT, Radio, samples
+from dsp_coproc_python.test_record_samples_1_0 import BATCH, CENTERS, UNIT, Radio, samples, stands_still
 
 # An 80th of the rates of a radio. So the rings hold seconds, and it does not matter if a test has to wait for a processor
 RATES, PAUSE = (192e3, 64e3, 128e3), 0.02
@@ -520,7 +520,7 @@ class Way(Asks):
                                   *(self.down / f"ring-{n}" for n in range(3)))
             until(recording.exists)
         self.arrived(radio, rings)
-        sender.send_signal(signal.SIGSTOP)
+        stands_still(sender)
         for _ in range(KNOWN_GAPS + 44):
             for n, unit in enumerate(UNIT):
                 radio.rings[n].write(samples(radio.rings[n].written, unit, 8))
@@ -585,7 +585,7 @@ class Way(Asks):
             until(lambda: "samples in " in sender.stdout.readline())
         places = [ring.written for ring in radio.rings]
         connection = self.ask(port, places)
-        sender.send_signal(signal.SIGSTOP)
+        stands_still(sender)
         self.many_gaps(radio, 44)
         radio.write(400)  # 6.1 MB. Linux keeps 4 MB of a connection, so the sender gets stuck in the middle of this
         self.many_gaps(radio, KNOWN_GAPS)
@@ -1184,6 +1184,7 @@ class Strangers(Case):
             self.assertEqual(struct.unpack("<3Q", take(connection)[4]), tuple(asked))
             gaps = 0
             while min(asked) < radio.rings[1].written:
+                connection.sendall(message(ALIVE))      # All this takes some time, and after 2 s without a word the sender takes the receiver for dead
                 kind, ring, first, count, data, _, by_radio = take(connection)
                 if kind == ALIVE:
                     continue
@@ -1396,11 +1397,18 @@ class Users(Case):
                                      closed=closed))
             until((recording / "samples-2.sc8").exists)
             for program in others:
-                self.assertEqual([os.readlink(f"/proc/{program.pid}/fd/{n}") for n in range(3)], ["/dev/null"] * 3)
+                until(lambda program=program: self.standard_files(program) == ["/dev/null"] * 3)     # The first thing that it does, but it may not run yet
         self.arrived(radio, rings)
         self.check(radio, rings)
         for program in (*others[1:], sender):
             self.stopped(program)
+
+    @staticmethod
+    def standard_files(program: subprocess.Popen) -> list:
+        """Nothing as long as one of them is not open"""
+        with contextlib.suppress(FileNotFoundError):
+            return [os.readlink(f"/proc/{program.pid}/fd/{n}") for n in range(3)]
+        return []
 
     def test_drive_receiver(self):
         """It finds the rings by the names that it has for those of a radio, and takes all of them from the same instant on"""
@@ -1436,7 +1444,10 @@ class Users(Case):
         self.assertRegex(sender.stdout.readline(), "^waiting for samples: .*memory: No such file or directory\n")
         receiver = self.receive(port)
         self.assertEqual(receiver.stdout.readline(), "no connection: the sender has no samples yet\n")
-        old = self.radio()
+        (hidden := self.up / "hidden").mkdir()
+        old = Upstairs(hidden)
+        self.addCleanup(old.close)
+        old.move(self.up)       # All at once: the sender looks at any time
         self.assertRegex(sender.stdout.readline(), "ring-0: no new samples\n")
         old.end()
         self.assertRegex(sender.stdout.readline(), "ring-0: the program that has written it has ended\n")

@@ -75,7 +75,7 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
     before = int(rng.integers(3 * new))  # what the radio has sent before the front end begins
     total = before + packets * new + front_end.longest + int(rng.integers(new))
     stream = np.clip(np.rint(rng.normal(0, 15, 2 * total)), -128, 127).astype(np.int16) << 8
-    readers = []
+    readers, too_late = [], [[] for _ in front_end.bands]  # the numbers of the packets of each band that have to be lost
 
     def write(source, position, end):
         for start in range(position, end, new):
@@ -91,13 +91,22 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
                                22000 * new // 1280, milliseconds=1e3 * PIECE / 5.6e6)
             readers.extend(Reader(ring) for ring in rings)
             with LiveFrontEnd(bench.dma, front_end, source, rings, first, packets=on_their_way) as live:
+                def runs(seconds):
+                    """The source gets nothing meanwhile. So a packet that is done afterwards has to be lost if its samples are written over now"""
+                    done = [ring.written for ring in rings]
+                    goes_on = live.run(seconds)
+                    for band, start, ring, written, lost in zip(front_end.bands, front_end.starts, rings, done, too_late):
+                        ended = range(written * band.decimation // new, ring.written * band.decimation // new)
+                        lost.extend(packet for packet in ended if (first + packet) * new + start + source.capacity < source.written)
+                    return goes_on
+
                 position, overtaken = before, False
                 while position < total:
                     choice = rng.random()
                     if late and (choice < 0.08 or not overtaken and position > total // 2):  # so many that the oldest ones go, also of the packets that are on their way
                         write(source, position, position := min(position + 3 * new, total))
-                        assert live.run(1e-7)
-                        assert live.run(1e-7)
+                        assert runs(1e-7)
+                        assert runs(1e-7)
                         count, overtaken = capacity, True
                     elif late and choice < 0.12:
                         count = int(rng.integers(capacity // 2, 2 * capacity))
@@ -108,15 +117,15 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
                         count = int(rng.integers(1, new))
                     write(source, position, position := min(position + count, total))
                     for _ in range(int(rng.integers(1, 4))):
-                        assert live.run(float(rng.uniform(1e-6, 5e-6)))
+                        assert runs(float(rng.uniform(1e-6, 5e-6)))
                     # Without this it would be late nearly all the time
                     while (not late or choice > 0.4) and rings[-1].written < ((position - front_end.longest) // new - first) * front_end.new // 5:
-                        assert live.run(2e-6)
+                        assert runs(2e-6)
                 assert all(ring.state == RUNS for ring in rings)
                 source.end()
-                while live.run(2e-6):
+                while runs(2e-6):
                     pass
-                assert not live.run(1e-6)
+                assert not runs(1e-6)
                 counts = live.counts
             for reader in readers:
                 reader.read()
@@ -130,16 +139,18 @@ async def ring_to_bands(dut, packets, packet=1280, late=False):
         done = (total - front_end.longest) // new - first
         assert counts.packets == done and not counts.saturated
         lost = 0
-        for band, begin, reader, right in zip(front_end.bands, front_end.times, readers, expected):
+        for band, begin, reader, right, numbers in zip(front_end.bands, front_end.times, readers, expected, too_late):
             ring, results = reader.ring, new // band.decimation
             assert (ring.rate, ring.center) == (RATE / band.decimation, band.center)
             assert abs(ring.begin - (0.25 + begin + first * new / RATE)) < 1e-15
-            right = right[:done * results].copy()
-            for gap in ring.gaps():
+            right, gaps = right[:done * results].copy(), ring.gaps()
+            for gap in gaps:
                 assert gap.first % results == 0 and gap.count == results
                 right[gap.first:gap.first + gap.count] = 0
-                lost += 1
-            assert np.count_nonzero(right) > len(right) / 10
+            lost += len(gaps)
+            assert [gap.first // results for gap in gaps] == numbers, f"{band.signals[0].name}: packets {numbers} came too late"
+            # Never all of them: the last ones stay in the ring until they are done
+            assert np.count_nonzero(right) > (done - len(gaps)) * results / 2 > 0
             assert np.array_equal(reader.samples, right), f"{band.signals[0].name}: {np.flatnonzero(reader.samples != right)[:5]}"
         dut._log.info(f"{done} packets, {lost} of {3 * done} for one band were too late")
         assert counts.lost == lost and bool(lost) == late

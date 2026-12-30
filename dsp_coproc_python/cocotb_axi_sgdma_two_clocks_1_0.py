@@ -89,7 +89,7 @@ async def each_drop_counts(dut, stops):
             for _ in range(rng.randint(1, 60)):
                 if rng.random() < 0.1:
                     packet = bench.packet(0, samples=rng.randint(1, 30))
-                    good[bench.tag] = packet
+                    good[PacketHeader.from_bytes(packet).tag] = packet  # bench.tag can be that of another sender already
                 else:
                     reason, packet = bad_packet()
                     count += 1
@@ -233,15 +233,18 @@ async def restarted_to_software(dut):
     """What a channel to software writes after a restart begins with the start of a packet, and nothing in it is old"""
     bench = await Bench(dut).start(latency=6, stall=0.1)
     rng = bench.rng
-    sent = short_packets(rng, 580)
+    # One round takes 160 of them at most: 114 of the shortest can go by in the 1.6 us of register accesses in which it discards them, and
+    # 45 get into its buffers
+    behind = 200
+    sent = short_packets(rng, 520 + behind)
 
     def run():
-        from_software = bench.dma.from_software(0, descriptors=600, buffer_bytes=1024)
+        from_software = bench.dma.from_software(0, descriptors=len(sent) + 1, buffer_bytes=1024)
         to_software = bench.dma.to_software(0, descriptors=12, buffer_bytes=256, max_wait=rng.choice((0, 20e-9, 1e-6)))
         from_software.start()
         queue(from_software, sent)
         last_tag, whole = -1, 0
-        while last_tag < len(sent) - 60:
+        while last_tag < len(sent) - behind:
             to_software.start()
             restart(to_software, rng)
             end = bench.hardware.now() + 200e-6
@@ -574,12 +577,16 @@ async def software_reset_meets_others(dut):
     pairs = await bridge(both_ways)(bench)
     channels = [channel for pair in pairs for channel in pair]
     stopped = 0
-    for _ in range(40):
+    for number in range(40):
         channel = rng.choice(channels)
         actions = [bridge(channel.start), lambda: bench.registers.write_dword(register, 1)]
-        rng.shuffle(actions)
+        if number:
+            rng.shuffle(actions)
         tasks = [cocotb.start_soon(actions[0]())]
-        await ClockCycles(dut.i_clk, rng.randint(1, 200))
+        if number:
+            await ClockCycles(dut.i_clk, rng.randint(1, 200))
+        else:
+            await tasks[0]  # this channel runs for sure, so the reset has to stop it
         tasks.append(cocotb.start_soon(actions[1]()))
         for task in tasks:
             await task
@@ -587,13 +594,13 @@ async def software_reset_meets_others(dut):
             pass
         # It has the error, or runs because it came later. It is never one that is enabled and does nothing.
         stopped += await bridge(lambda: channel.error)() == ChannelError.RESET
+        assert stopped, "the reset has not stopped a channel that ran"
         if await bridge(lambda: channel.error)() == ChannelError.NONE:
             await bridge(channel.stop)(timeout=10e-6)
         await bridge(channel.stop)(timeout=0)
         await bridge(pass_through)(bench, pairs)
         for channel in channels:
             await bridge(channel.stop)(timeout=10e-6)
-    assert stopped
     dut._log.info(f"{stopped} of 40 channels that started close to a reset were stopped by it")
 
     for _ in range(20):

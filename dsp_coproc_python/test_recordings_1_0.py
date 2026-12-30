@@ -7,6 +7,7 @@ import ctypes
 import datetime
 import http.client
 import json
+import math
 import os
 import platform
 import re
@@ -25,6 +26,7 @@ from unittest import mock
 
 import numpy as np
 
+from dsp_coproc_python import analysis_1_0 as analysis
 from dsp_coproc_python import recordings_1_0 as recordings
 from dsp_coproc_python.c_library_1_0 import SOFTWARE
 from dsp_coproc_python.gnss.recorded_rings_1_0 import RecordedRings
@@ -62,6 +64,11 @@ def make(folder: Path, *files, written: float = OLD, **others) -> list:
     (folder / "recording.json").write_text(json.dumps(described(*files, **others)))
     os.utime(folder / "recording.json", (written, written))
     return contents
+
+
+def times(**others) -> SimpleNamespace:
+    """In the place of the module `time`, with other functions for some of its own"""
+    return SimpleNamespace(**vars(time) | others)
 
 
 class Words(unittest.TestCase):
@@ -114,7 +121,16 @@ class Words(unittest.TestCase):
                 Place.of(text)
 
     def test_whose_turn_it_is(self):
-        """Without a recording always. With one, the first of them, as fast as it may be"""
+        """Without a recording always. With one, the first of them, as fast as it may be. The seconds are made up"""
+        now = 1000.0
+
+        def sleep(seconds: float) -> None:
+            nonlocal now
+            now += seconds
+
+        patch = mock.patch.object(recordings, "time", times(monotonic=lambda: now))
+        patch.start()
+        self.addCleanup(patch.stop)
         nas, card = Place("NAS", "/x", 40.0), Place("SD card", "/y", 33.0)
         job, traffic = Job(card, "F", [0], None, 30.72, []), Traffic(4.0)
         first, second = (Download(nas, None, b"", False, "", 0, "", "") for _ in range(2))
@@ -126,12 +142,12 @@ class Words(unittest.TestCase):
 
         def sent(each: Download, place: Place, seconds: float = 0.4, job: Optional[Job] = job, others: bool = False) -> float:
             """MB a second"""
-            begin, count, each.place = time.monotonic(), 0, place
-            while time.monotonic() < begin + seconds:
+            begin, count, each.place = now, 0, place
+            while now < begin + seconds:
                 size, pause = traffic.turn(each, job, others)
                 self.assertTrue(size or 0 < pause <= recordings.ASK)
                 count += size
-                time.sleep(min(pause, 0.02))
+                sleep(0.0002 if size else min(pause, 0.02))
             return count / seconds / 1e6
 
         job.take(line.format(0.02, 0, 0, 0))
@@ -143,7 +159,7 @@ class Words(unittest.TestCase):
         self.assertAlmostEqual(sent(first, card, job=None, others=True), 4, delta=0.8)
         nas.others = 0.0
         with mock.patch.object(recordings, "MISSING", 0.2):                     # The first one waits for something else than its turn
-            time.sleep(0.25)
+            sleep(0.25)
             self.assertAlmostEqual(sent(second, nas), 4, delta=0.8)
             sent(first, nas, 0.1)
             self.assertEqual(sent(second, nas, 0.1), 0)
@@ -153,7 +169,7 @@ class Words(unittest.TestCase):
                     job.take(line.format(*trouble))
                     self.assertEqual(sent(first, nas, 0.1), 0)
                     job.take(line.format(0.3, *trouble[1:]))                    # What was lost before does not count again
-                    time.sleep(0.15)
+                    sleep(0.15)
                     self.assertGreater(sent(first, nas, 0.1), 0)
         traffic.rate = 0.0
         self.assertEqual(sent(first, nas, 0.1), 0)
@@ -216,10 +232,12 @@ class Program(Served):
         for path in self.places.values():
             path.mkdir()
         self.nas = self.places["NAS"]
-        # What the computer with the tests has room for does not matter
-        patch = mock.patch.object(recordings, "KEEP", 1)
-        patch.start()
-        self.addCleanup(patch.stop)
+        # What the computer with the tests has room for does not matter. And while other programs need all of it, the threads that give way would get nothing, so here
+        # they have the usual priority. Two tests look at the right one: test_priority_of_downloads(), and test_priority() of the analyses
+        self.give_way = recordings.give_way
+        for patch in (mock.patch.object(recordings, "KEEP", 1), mock.patch.object(recordings, "give_way"), mock.patch.object(analysis, "give_way")):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def words(self, *options, rate: str = "") -> list:
         """Of the command"""
@@ -236,6 +254,40 @@ class Program(Served):
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(self.server.shutdown)
         return self.view
+
+    def ask(self, method: str, path: str, *arguments, **headers) -> tuple:
+        """The last byte is here a little before the download is over there, and a few of them would be too many. So this waits until there are no more than before"""
+        loading = getattr(self.view.recordings, "loading", {}) if hasattr(self, "view") else {}
+        before = sum(loading.values())
+        answer = super().ask(method, path, *arguments, **headers)
+        until(lambda: sum(loading.values()) <= before)
+        return answer
+
+    @contextlib.contextmanager
+    def turns(self):
+        """A list of all that Traffic.turn() lets the downloads send meanwhile: (bytes, least, most), and between these two is the speed for that, in MB/s. How long a
+        download really takes also depends on what else the computer has to do, but this does not"""
+        found, turn = [], Traffic.turn
+
+        def look(traffic: Traffic, *arguments) -> tuple:
+            next_before, begin = traffic.next, time.monotonic()
+            size, pause = turn(traffic, *arguments)
+            if size == recordings.PIECE:                    # All that it wants
+                found.append((size, math.inf, math.inf))
+            elif size:
+                # That is when the next one may be sent. It counts from the last time on, but not from more than 0.05 s ago
+                least, most = (size / 1e6 / max(traffic.next - max(next_before, at - 0.05), 1e-9) for at in (begin, time.monotonic()))
+                found.append((size, least, most))
+            return size, pause
+
+        with mock.patch.object(Traffic, "turn", look):
+            yield found
+
+    def check_turns(self, found: list, speed: float, count: int = 1) -> None:
+        """All of them had this speed, and there were so many at least"""
+        self.assertGreaterEqual(len(found), count)
+        for _, least, most in found:
+            self.assertTrue(least <= speed * 1.000001 and speed <= most * 1.000001, (least, speed, most))
 
     def list(self) -> dict:
         code, headers, body = self.ask("GET", "/recordings")
@@ -514,6 +566,7 @@ class Files(Program):
                 with mock.patch.object(Traffic, "turn", cut), self.assertRaises(http.client.IncompleteRead) as problem:
                     self.ask("GET", f"/recordings/NAS/{form}/samples-0.{form}")
                 self.assertLessEqual(len(problem.exception.partial), 1000000)
+                until(lambda: not self.view.recordings.loading)
                 self.assertEqual(self.list()["recordings"][0]["problem"], f"samples-0.{form} is too short")
                 self.assertEqual(self.ask("DELETE", f"/recordings/NAS/{form}")[0], 200)
 
@@ -545,8 +598,7 @@ class Files(Program):
             make(self.nas / "two", entry(count=20000000, form="sc16"))
             for url in ("/recordings/NAS/one/samples-0.sc8", "/recordings/NAS/two/samples-0.sc16", "/recordings/NAS/one/samples-0.sc8"):
                 self.begin(url)
-            until(lambda: not self.view.recordings.traffic.line)
-            self.assertEqual(self.view.recordings.loading, {})
+            until(lambda: not self.view.recordings.traffic.line and not self.view.recordings.loading)
 
     def test_deleting(self):
         self.serve()
@@ -641,7 +693,7 @@ class Files(Program):
         make(self.places["SD card"] / "two", entry())
         self.assertEqual(len(self.list()["recordings"]), 2)
         with mock.patch.multiple(os, **{name: slow(name) for name in real}), \
-                mock.patch.multiple(recordings, HANGS=0.5, LIST=0.5, ANSWER=0.5, DELETE=0.5):
+                mock.patch.multiple(recordings, HANGS=2, LIST=3, ANSWER=3, DELETE=3):
             begin = time.monotonic()
             found = self.list()                 # nobody has the page open: it only finds out now
             self.assertEqual([each["place"] for each in found["recordings"]], ["SD card"])
@@ -649,14 +701,16 @@ class Files(Program):
             page = self.page()
             event = page.next("recording", true=lambda event: event["places"][0]["problem"] == "it does not answer")
             self.assertEqual([place["there"] for place in event["places"]], [False, True])
-            self.assertLess(time.monotonic() - begin, 5)
-            for _ in range(3 * recordings.THREADS):
-                begin = time.monotonic()
-                self.assertEqual(self.ask("GET", "/recordings/NAS/one/samples-0.sc8")[0], 503)
-                self.assertEqual(self.ask("DELETE", "/recordings/NAS/one")[0], 503)
-                self.assertEqual(len(self.list()["recordings"]), 1)
-                self.assertLess(time.monotonic() - begin, 0.4)
-            self.assertLess(threading.active_count(), 30)
+            self.assertLess(time.monotonic() - begin, LONG / 2)
+            before = threading.active_count()
+            with mock.patch.multiple(recordings, LIST=LONG, ANSWER=LONG, DELETE=LONG):      # None of them waits again
+                for _ in range(3 * recordings.THREADS):
+                    begin = time.monotonic()
+                    self.assertEqual(self.ask("GET", "/recordings/NAS/one/samples-0.sc8")[0], 503)
+                    self.assertEqual(self.ask("DELETE", "/recordings/NAS/one")[0], 503)
+                    self.assertEqual(len(self.list()["recordings"]), 1)
+                    self.assertLess(time.monotonic() - begin, LONG / 2)
+            self.assertLess(threading.active_count(), before + 2 * recordings.THREADS)      # and not one more for each question
             self.assertEqual(self.ask("GET", "/recordings/SD%20card/two/samples-0.sc8")[0], 200)
             page.next("radio")
             number = event["list"]
@@ -676,7 +730,7 @@ class Files(Program):
                 raise AssertionError("nobody has let it go on")
             look(place)
 
-        with mock.patch.object(Place, "look", slow), mock.patch.object(recordings, "HANGS", 0.2):
+        with mock.patch.object(Place, "look", slow), mock.patch.object(recordings, "HANGS", 1.0):
             self.serve()
             page = self.page()
             event = page.next("recording", true=lambda event: event["places"][0]["problem"] == "it does not answer" and event["places"][1]["there"])
@@ -689,21 +743,29 @@ class Files(Program):
         """The list comes later. The pages hear that once, and do not ask again and again for ever"""
         self.serve()
         make(self.nas / "one", entry())
-        page, scan = self.page(), Place.scan
+        page, scan, nas, answers = self.page(), Place.scan, self.view.recordings.places["NAS"], threading.Semaphore(0)
 
         def slow(place: Place):
-            time.sleep(0.3 if place.name == "NAS" else 0)
+            if place is nas:
+                answers.acquire(timeout=LONG)       # It is always too late
             return scan(place)
 
-        with mock.patch.object(Place, "scan", slow), mock.patch.object(recordings, "LIST", 0.1):
-            until(lambda: self.view.recordings.places["NAS"].there)
+        def answer() -> None:
+            before = nas.late[0]
+            answers.release()
+            until(lambda: nas.late[0] != before)
+
+        with mock.patch.object(Place, "scan", slow), mock.patch.object(recordings, "LIST", 1.0):
+            until(lambda: nas.there)
             number = page.next("recording", true=lambda event: event["places"][0]["there"])["list"]
             self.assertEqual(self.list(), {"recordings": [], "away": [{"name": "NAS", "problem": "it does not answer"}]})
+            answer()
             number = page.next("recording", true=lambda event: event["list"] > number)["list"]
             for _ in range(3):
                 found = self.list()
                 self.assertEqual(([each["folder"] for each in found["recordings"]], found["away"]), (["one"], []))
-                time.sleep(0.4)
+                answer()
+            time.sleep(0.1)
             self.assertEqual(self.view.recordings.number, number)
 
     def test_somebody_else_records(self):
@@ -723,11 +785,17 @@ class Files(Program):
         # Seen for the first time when somebody wants to delete it
         make(self.nas / "three", entry(), state="running")
         make(self.nas / "four", entry(), state="running")
-        timer = threading.Timer(0.2, lambda: os.utime(self.nas / "three" / "recording.json", (OLD + 2, OLD + 2)))
-        with mock.patch.object(recordings, "WATCH", 0.6):
-            timer.start()
+        waits = []
+
+        def sleep(seconds: float) -> None:
+            """Where the program waits if there is a new one"""
+            waits.append(seconds)
+            os.utime(self.nas / "three" / "recording.json", (OLD + 2, OLD + 2))
+
+        with mock.patch.object(recordings, "time", times(sleep=sleep)):
             self.assertEqual(self.ask("DELETE", "/recordings/NAS/three")[0], 409)
             self.assertEqual(self.ask("DELETE", "/recordings/NAS/four")[0], 200)
+        self.assertEqual(waits, [recordings.WATCH] * 2)
 
     def test_command(self):
         """It says what is wrong with it"""
@@ -803,11 +871,11 @@ class Recorded(Program):
         self.radio()
         self.serve()
         page = self.page()
-        answer = self.record({"place": "NAS", "channels": [2, 0], "seconds": 1.5})
+        answer = self.record({"place": "NAS", "channels": [2, 0], "seconds": 4})        # Longer than all that has to happen meanwhile
         self.assertRegex(answer["folder"], r"^\d{4}-\d\d-\d\d_\d{6}Z$")
         self.assertEqual((answer["ok"], answer["place"]), (True, "NAS"))
         event = page.next("recording", true=lambda event: event["phase"] == "runs")
-        expected = {"running": True, "place": "NAS", "folder": answer["folder"], "channels": [0, 2], "wanted": 1.5, "rate": 5.12, "lost_by_radio": 0, "gaps": 0,
+        expected = {"running": True, "place": "NAS", "folder": answer["folder"], "channels": [0, 2], "wanted": 4, "rate": 5.12, "lost_by_radio": 0, "gaps": 0,
                     "lost_by_recorder": 0, "last": None}
         self.assertEqual({name: event[name] for name in expected}, expected)
         self.assertNotIn(str(self.disk), json.dumps(event))
@@ -821,11 +889,11 @@ class Recorded(Program):
         self.record({"place": "SD card", "channels": [1], "seconds": 1}, 409)
         last = self.ended(page)
         self.assertEqual({name: last[name] for name in ("place", "folder", "channels", "wanted", "seconds", "bytes", "state", "reason")},
-                         {"place": "NAS", "folder": answer["folder"], "channels": [0, 2], "wanted": 1.5, "seconds": 1.5, "bytes": 7680000, "state": "complete",
+                         {"place": "NAS", "folder": answer["folder"], "channels": [0, 2], "wanted": 4, "seconds": 4, "bytes": 20480000, "state": "complete",
                           "reason": "the time is over"})
         self.assertLess(abs(last["ended"] - time.time()), LONG)
         found, = self.list()["recordings"]
-        self.assertEqual((found["state"], found["seconds"], found["bytes"]), ("complete", 1.5, 7680000))
+        self.assertEqual((found["state"], found["seconds"], found["bytes"]), ("complete", 4, 20480000))
         self.assertLess(abs(time.time() - datetime.datetime.fromisoformat(found["utc"].replace("Z", "+00:00")).timestamp()), LONG)
         self.check(found, (0, 2))
         self.assertEqual(self.ask("DELETE", found["url"])[0], 200)
@@ -867,6 +935,10 @@ class Recorded(Program):
         """The program with the radio says it to record_samples. The page gets it while it records, for the last one, in the list, and in the download"""
         radio, talker = self.radio(), self.says("correct=gps correct_there=1 ppm=-0.7 gear=slow gps_seconds=30")
         self.serve("--control", str(self.folder / "control"))
+        patient = self.disk / "patient"             # Else it would end 3 s after the last sample
+        patient.write_text(f'#!/bin/sh\nexec {self.recorder} --silence {LONG} "$@"\n')
+        patient.chmod(0o755)
+        self.view.recordings.recorder = str(patient)
         page = self.page()
         self.assertIsNone(page.next("recording")["clock_correction"])
         self.record({"place": "NAS", "channels": [0]})
@@ -1018,10 +1090,11 @@ class Recorded(Program):
         wish = threading.Thread(target=lambda: answers.append(self.ask("POST", "/record", text, Content_Type="application/json")[0]))
         wish.start()
         until(lambda: own.job and own.job.process)
+        self.addCleanup(own.job.process.kill)       # Else the view waits for it again if this test fails
         with mock.patch.object(recordings, "END", 0.3):
             begin = time.monotonic()
             self.view.end()
-            self.assertLess(time.monotonic() - begin, 5)
+            self.assertLess(time.monotonic() - begin, LONG / 2)
         self.assertIsNotNone(own.job)
         own.job.process.kill()
         wish.join(LONG)
@@ -1071,8 +1144,10 @@ class Recorded(Program):
             event = page.next("recording", true=lambda event: event["places"][0]["others"])
             self.assertEqual((event["running"], event["places"][0]["others"], event["places"][1]["others"], event["list"] > number), (False, 3.072, 0, True))
             begin = time.monotonic()
-            self.assertEqual(self.ask("GET", url)[0], 200)
-            self.assertAlmostEqual(time.monotonic() - begin, 2 / (5.12 - 3.072), delta=0.3)
+            with self.turns() as found:
+                self.assertEqual(self.ask("GET", url)[0], 200)
+            self.assertGreater(time.monotonic() - begin, 2 / (5.12 - 3.072) - 0.1)
+            self.check_turns(found, 5.12 - 3.072, 2000000 // recordings.SMALL_PIECE)
             self.assertEqual(self.record({"place": "NAS", "channels": [0]}, 409)["error"],
                              "this has 3.1 MB a second, and NAS takes only 5.12, of which a recording that was started by hand has 3.1")
             self.record({"place": "SD card", "channels": [0], "seconds": 0.2})
@@ -1108,7 +1183,7 @@ class Recorded(Program):
         make(self.places["SD card"] / "two", entry(count=500000))
         url, traffic = "/recordings/SD%20card/two/samples-0.sc8", self.view.recordings.traffic
         answers.set()
-        with mock.patch.multiple(os, sendfile=slow_sendfile, statvfs=slow_statvfs), mock.patch.multiple(recordings, HANGS=0.5, LOOK=0.2):
+        with mock.patch.multiple(os, sendfile=slow_sendfile, statvfs=slow_statvfs), mock.patch.multiple(recordings, HANGS=2, LOOK=0.2):
             hang = [self.begin("/recordings/NAS/one/samples-0.sc8") for _ in range(3)]
             self.assertEqual(self.ask("GET", url)[0], 503)
             answers.clear()
@@ -1118,7 +1193,7 @@ class Recorded(Program):
             self.record({"place": "SD card", "channels": [0]})
             begin = time.monotonic()
             self.assertEqual(len(self.ask("GET", url)[2]), 1000000)
-            self.assertLess(time.monotonic() - begin, 5)
+            self.assertLess(time.monotonic() - begin, LONG / 2)
             until(lambda: len(traffic.line) == 3)
             for connection in hang:
                 connection.close()
@@ -1129,11 +1204,12 @@ class Recorded(Program):
         """Another one can be recorded to meanwhile. When the first one answers, it is too late for it"""
         self.radio()
         self.serve()
-        answers, prepare, found = threading.Event(), Place.prepare, []
+        answers, begun, prepare, found = threading.Event(), threading.Event(), Place.prepare, []
         self.addCleanup(answers.set)
 
         def slow(place: Place, *arguments) -> str:
             if place.name == "NAS":
+                begun.set()
                 answers.wait(LONG)
             return prepare(place, *arguments)
 
@@ -1141,7 +1217,7 @@ class Recorded(Program):
             text = b'{"place": "NAS", "channels": [0]}'
             wish = threading.Thread(target=lambda: found.append(self.ask("POST", "/record", text, Content_Type="application/json")[::2]))
             wish.start()
-            time.sleep(0.2)
+            self.assertTrue(begun.wait(LONG))
             self.record({"place": "SD card", "channels": [0]})
             answers.set()
             wish.join(LONG)
@@ -1158,18 +1234,21 @@ class Recorded(Program):
         self.serve("--download-rate", "4", rate=",5.12")
         self.assertEqual(self.page().next("recording")["download_rate"], 4)
 
-        def seconds(place: str) -> float:
+        def load(place: str, speed: float) -> None:
+            """speed: MB/s, or infinite if nothing holds it up"""
             begin = time.monotonic()
-            self.assertEqual(len(self.ask("GET", f"/recordings/{place}/one/samples-0.sc8")[2]), 2000000)
-            return time.monotonic() - begin
+            with self.turns() as found:
+                self.assertEqual(len(self.ask("GET", f"/recordings/{place}/one/samples-0.sc8")[2]), 2000000)
+            self.assertGreater(time.monotonic() - begin, 2 / speed - 0.1)
+            self.check_turns(found, speed, 2000000 // (recordings.PIECE if speed == math.inf else recordings.SMALL_PIECE))
 
-        self.assertLess(seconds("NAS"), 0.3)
+        load("NAS", math.inf)
         self.record({"place": "NAS", "channels": [0]})          # 3.072 MB/s
-        self.assertAlmostEqual(seconds("SD%20card"), 2 / 4, delta=0.2)
-        self.assertAlmostEqual(seconds("NAS"), 2 / (5.12 - 3.072), delta=0.3)
+        load("SD%20card", 4)
+        load("NAS", 5.12 - 3.072)
         self.record({"stop": True})
         until(lambda: not self.view.recordings.job)
-        self.assertLess(seconds("NAS"), 0.3)
+        load("NAS", math.inf)
         self.check(self.list()["recordings"][0], (0,))
 
     def test_downloads_that_were_there_before_it_records(self):
@@ -1190,24 +1269,27 @@ class Recorded(Program):
                     count += len(connection.recv(1 << 20))
             return count / seconds / 1e6
 
-        self.empty(second)
-        self.assertAlmostEqual(speed(first), 3, delta=1.2)
-        self.assertEqual(speed(second), 0)
-        with mock.patch.object(recordings, "PAUSE", 1.5):
-            radio.lost(4)
-            until(lambda: not self.view.recordings.job.calm)
-            time.sleep(0.1)
-            self.assertEqual(speed(first), 0)
-            until(lambda: self.view.recordings.job.calm)
-            self.assertGreater(speed(first), 1)
-            first.close()                   # The browser has ended it
-            until(lambda: speed(second, 0.2) > 1)
+        # A busy computer may give the first one no time for a while, and then the second one has its turn. test_whose_turn_it_is() has that
+        with mock.patch.multiple(recordings, MISSING=LONG, PAUSE=0.5):
+            with self.turns() as found:
+                until(lambda: speed(first) > 0)
+                until(lambda: speed(second) == 0)       # After what was on its way already
+                with mock.patch.object(recordings, "PAUSE", LONG):
+                    radio.lost(4)
+                    until(lambda: not self.view.recordings.job.calm)
+                    until(lambda: speed(first) == 0)
+                until(lambda: speed(first) > 0)
+                first.close()                   # The browser has ended it
+                until(lambda: speed(second, 0.2) > 0)
+            self.check_turns(found, 3, 10)
             self.record({"stop": True})
-        begin, last = time.monotonic(), b""
-        second.settimeout(LONG)
-        while data := second.recv(1 << 20):
-            last = (last + data)[-1000:]
-        self.assertLess(time.monotonic() - begin, 8)        # With 3 MB/s it would take about 18 s
+            until(lambda: not self.view.recordings.job)
+            last = b""
+            second.settimeout(LONG)
+            with self.turns() as found:
+                while data := second.recv(1 << 20):
+                    last = (last + data)[-1000:]
+            self.check_turns(found, math.inf, 100)
         self.assertEqual(last, contents[1][-1000:])
         self.assertEqual(self.ask("GET", "/recordings/NAS/two/samples-0.sc8")[2], contents[1])
 
@@ -1261,7 +1343,7 @@ class Recorded(Program):
         until(lambda: not self.view.recordings.viewers())
         path = self.nas / "two" / "recording.json"
         path.write_text(path.read_text().replace('"running"', '"complete"'))
-        until(lambda: self.ask("GET", "/recordings/NAS/one/samples-0.sc8")[0] == 200, recordings.LOOK + 5)
+        until(lambda: self.ask("GET", "/recordings/NAS/one/samples-0.sc8")[0] == 200, recordings.LOOK + LONG)
 
     def test_priority_of_downloads(self):
         """The last of all, for the processor and for the disk. The rest of the view keeps its own"""
@@ -1272,6 +1354,7 @@ class Recorded(Program):
             found.append((os.sched_getscheduler(0), call and ctypes.CDLL(None).syscall(call, 1, 0) >> 13))
             return turn(*arguments)
 
+        self.enterContext(mock.patch.object(recordings, "give_way", self.give_way))
         self.serve()
         make(self.nas / "one", entry())
         with mock.patch.object(Traffic, "turn", look):
@@ -1339,11 +1422,11 @@ class Recorded(Program):
                 recorder, = self.recorders(folder)
                 self.assertEqual(os.getpriority(os.PRIO_PROCESS, recorder), os.getpriority(os.PRIO_PROCESS, 0))    # The view has a lower one
                 self.assertGreater(os.getpriority(os.PRIO_PROCESS, program.pid), os.getpriority(os.PRIO_PROCESS, recorder))
-                time.sleep(0.3)
+                until(lambda: (self.nas / folder / "samples-0.sc8").stat().st_size > 2 * 0.4 * RATES[0])
                 os.killpg(program.pid, number) if everybody else program.send_signal(number)
                 _, problems = program.communicate(timeout=LONG)
                 self.assertEqual((program.returncode, problems), (0 if number in (signal.SIGTERM, signal.SIGINT) else -number, ""))
-                until(lambda: not self.recorders(folder), 10)
+                until(lambda: not self.recorders(folder))
                 about = json.loads((self.nas / folder / "recording.json").read_text())
                 self.assertEqual((about["state"], about["reason"]), ("complete", "stopped by a signal"))
                 self.assertGreater(about["seconds"], 0.3)

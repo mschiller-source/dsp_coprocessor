@@ -14,7 +14,7 @@
  *                       slow: the next APPLY needs so many questions
  *                       refuse, busy: the next APPLY is refused, as if its step was not allowed, or as if another one was still waiting
  *                       ignore: the next APPLY does not get to the radio
- *                       unsure: the radio gets the next APPLY, but the program gets no answer
+ *                       unsure: the radio gets the next APPLY, but the program gets no answer. A line says which step that was
  *                       start, apply: somebody else starts the path again, or changes the step to so many ppm
  *                       fifo, saturated: this bit of the state gets set. After the first one there are no samples any more
  *                       hang: the next access to a register takes so many ms

@@ -1,5 +1,6 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
+import multiprocessing
 import time
 import unittest
 from unittest import mock
@@ -73,13 +74,16 @@ class Background(unittest.TestCase):
         """In a process of its own, while this one does something else"""
         sky = Sky(constellation(count=2), START, POSITION, 0.5, rate=2.048e6, center=L1, signals=(GPS_L1CA,))
         samples = Samples(sky.read(0, len(sky)), sky.rate)
-        finders = Finder({GPS_L1CA: samples}), BackgroundFinder({GPS_L1CA: samples})
+        goes, search = multiprocessing.get_context("fork").Event(), finder_1_0.search
+        with mock.patch.object(finder_1_0, "search", side_effect=lambda *arguments: goes.wait(30) and search(*arguments)):  # the other process inherits it
+            finders = Finder({GPS_L1CA: samples}), BackgroundFinder({GPS_L1CA: samples})
         self.addCleanup(finders[1].close)
         windows = {sender.orbit.prn: (0.0, 6000.0) for sender in sky.senders}
         for finder in finders:
             finder.look(GPS_L1CA, windows, 1000)
         self.assertTrue(finders[1].busy)
         self.assertEqual(finders[1].results(), [])
+        goes.set()
         end = time.monotonic() + 30
         while finders[1].busy and time.monotonic() < end:
             time.sleep(0.01)

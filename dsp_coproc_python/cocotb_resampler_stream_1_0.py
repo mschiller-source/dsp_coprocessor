@@ -370,9 +370,10 @@ def middle_sums(rng, count: int) -> np.ndarray:
     """Samples for which each sum of the Farrow filter ends in the middle between two numbers at least a few times, at a step of 1/2
 
     Such a sum is rare, so they are searched in many random samples: the 36 around each result that has one are taken, one after the other.
+    There are about 37 of each kind in 600,000 samples. Less than 8 come once in 30 million runs.
     """
     size, blocks = BEFORE + BEHIND + 1, []
-    given = np.random.default_rng(rng.getrandbits(32)).integers(-1, 1, 200_000) * 32768
+    given = np.random.default_rng(rng.getrandbits(32)).integers(-1, 1, 600_000) * 32768
     part = given.astype(np.int64) << MORE_BITS
     doubled = np.empty(2 * (len(part) - 31), np.int64)
     doubled[0::2] = part[15:-16]
@@ -399,7 +400,7 @@ async def sums_in_the_middle(dut):
         await bench.send(i, q, lambda: True)
         bench.check(i, q, f"multiples of {unit}")
     await bench.reset(ONE // 2)
-    i, q = middle_sums(rng, 2), middle_sums(rng, 2)
+    i, q = middle_sums(rng, 8), middle_sums(rng, 8)     # only about one of 20 can still be seen after the results are rounded to 16 bits
     await bench.send(i, q, lambda: True)
     bench.check(i, q, "in the Farrow filter")
 

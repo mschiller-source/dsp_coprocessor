@@ -44,7 +44,7 @@ class InARing(unittest.TestCase):
             RingSamples(self.ring, 0.005, 7001)
 
     def test_waits(self):
-        samples = RingSamples(self.ring, 0.02, 0)
+        samples = RingSamples(self.ring, 0.02, 0, 60)
         writer = threading.Timer(0.05, self.write, (0, 500))
         writer.start()
         np.testing.assert_array_equal(samples.read(100, 400), self.expected(100, 400))

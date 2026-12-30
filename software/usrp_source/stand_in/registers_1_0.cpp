@@ -17,12 +17,14 @@ int main(int argc, char **argv) {
     char what[8];
     uint32_t number, value = 0;
     while (std::scanf("%7s %" SCNu32, what, &number) == 2) {
-        if (!std::strcmp(what, "read"))
+        if (!std::strcmp(what, "read")) {
             std::printf("%" PRIu64 "\n", registers.read(number));
-        else if (!std::strcmp(what, "run"))
+            std::fflush(stdout); /* Somebody may wait for it before he goes on */
+        } else if (!std::strcmp(what, "run")) {
             registers.run(number);
-        else if (std::scanf("%" SCNu32, &value) == 1)
+        } else if (std::scanf("%" SCNu32, &value) == 1) {
             registers.write(number, value);
+        }
     }
     return 0;
 }

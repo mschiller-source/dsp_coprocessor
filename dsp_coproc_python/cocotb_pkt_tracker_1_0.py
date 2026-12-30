@@ -207,6 +207,7 @@ async def full_rate(dut):
 async def stop_the_output(dut):
     """The output stops for long while records end. The samples wait, and nothing is lost"""
     bench = await Bench(dut).start(words=256)
+    bench.sinks[0].clear_pause_generator()  # else it ends the pause in the next clock
     for clocks in (300, 420, 500, 777, 1000):
         settings = bench.random_tracker(2500)
         for channel in filter(None, settings.channels):
@@ -217,6 +218,7 @@ async def stop_the_output(dut):
         await ClockCycles(dut.i_clk, clocks)
         bench.sinks[0].pause = True
         await ClockCycles(dut.i_clk, 1500)
+        assert dut.s1_axis_tvalid.value == 1 and dut.s1_axis_tready.value == 0, "the samples do not wait"
         bench.sinks[0].pause = False
         await bench.expect_records(packet, wanted, f"stopped after {clocks} clocks")
 

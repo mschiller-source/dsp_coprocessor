@@ -8,7 +8,6 @@ import os
 import signal
 import subprocess
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -188,29 +187,39 @@ class Ring(Case):
                 np.testing.assert_array_equal(reader.read(first + count + 100, 128), samples(first + count + 100, 128))
 
     def test_during_a_gap_longer_than_the_ring(self):
-        """What was never written, because it is so long, is not taken for zeros, and not for what was there before"""
-        capacity, repeat, looks = 1 << 22, 4096, 0
-        writer = self.create(capacity, repeat)
-        reader = self.open()
-        writer.write(samples(1, capacity))
-        for _ in range(50):
-            first = writer.written
-            end = first + capacity + 300000
-            thread = threading.Thread(target=writer.lost, args=(end - first,))  # it takes milliseconds, and Python goes on
-            thread.start()
-            while (written := reader.written) < end:
-                if written > first:
-                    looks += 1
-                    for start in (written - repeat, end - capacity - repeat, first):
-                        try:
-                            np.testing.assert_array_equal(reader.read(start, repeat), 0)
-                        except SamplesOverwritten:
-                            pass
-            thread.join()
+        """What was never written, because it is so long, is not taken for zeros, and not for what was there before. A memory with a cache is told about each piece
+        that is in it: so the reader looks between one piece of the zeros and the next, however the computer divides its time. In test_race it looks at any time"""
+        capacity, repeat, found = 1 << 16, 4096, []
+
+        def look(*_) -> None:
+            written = reader.written
+            for start in (written - repeat, end - capacity - repeat, first) if end else ():
+                if start + repeat > written:
+                    continue
+                try:
+                    found.append((written, start, bool(reader.read(start, repeat).any())))
+                except SamplesOverwritten:
+                    found.append((written, start, None))
+
+        place, sync = np.zeros(2 * (capacity + repeat), np.int16), ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64)(look)
+        writer = SampleRing.create(self.file, RingMemory(place.ctypes.data, place.nbytes, 1 << 32, ctypes.cast(sync, ctypes.c_void_p), None), RATE, CENTER, repeat)
+        self.addCleanup(writer.close)
+        self.assertEqual(writer.capacity, capacity)
+        reader = SampleRing.open(self.file, RingMemory(place.ctypes.data, place.nbytes, 1 << 32, None, None))
+        self.addCleanup(reader.close)
+        first = end = 0
+        for more in (5000, 30000, 5 * capacity):
             writer.write(samples(1, capacity))
-            if looks > 20:
-                break
-        self.assertGreater(looks, 20)
+            first = writer.written
+            end = first + capacity + more
+            writer.lost(end - first)
+            looks = {written for written, _, _ in found}
+            self.assertGreaterEqual(len(looks), capacity // repeat)
+            self.assertEqual({written for written in looks if first < written <= end - capacity}, set())
+            for written, start, samples_there in found:     # Only zeros that are there already, and nothing that will never be there
+                self.assertEqual(samples_there, False if start >= end - capacity else None, (written - first, start - first))
+            found.clear()
+            end = 0
 
     def test_only_the_last_gaps_are_known(self):
         writer, reader = self.create(), self.open()

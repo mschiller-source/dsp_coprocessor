@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """What the testbenches of designs with the DMA share: a memory, the registers, and the driver"""
 import random
+import threading
 
 import cocotb
 from cocotb.task import bridge, resume
@@ -46,6 +47,7 @@ class Bench:
         self.dut = dut
         self.rng = random.Random(cocotb.RANDOM_SEED)
         self.tag = 0
+        self.one_at_a_time = threading.Lock()
         two_clocks = hasattr(dut, "i_clk_flow")
         if not two_clocks:
             self.periods = (CLOCK_NS * 1000,) * 2
@@ -98,11 +100,13 @@ class Bench:
     def packet(self, channel=0, samples=None, memory_format=None, max_settings=5, **fields) -> bytes:
         """A packet to this channel to software, with random settings and samples"""
         rng = self.rng
-        self.tag += 1
+        with self.one_at_a_time:  # threads that go on in the same clock run at the same time, and no two packets may have the same tag
+            self.tag += 1
+            tag = self.tag
         memory_format = rng.choice(list(MemoryFormat)) if memory_format is None else memory_format
         samples = rng.choice((1, 2, 3, 4, 5, rng.randint(6, 700))) if samples is None else samples
         settings = tuple(rng.getrandbits(64) for _ in range(rng.randint(0, max_settings)))
-        header = PacketHeader(hops=[Hop(channel, settings=settings)], memory_format=memory_format, tag=self.tag, **fields)
+        header = PacketHeader(hops=[Hop(channel, settings=settings)], memory_format=memory_format, tag=tag, **fields)
         return header.to_bytes() + random_memory(rng, samples, memory_format)
 
 

@@ -5,6 +5,7 @@
  */
 #include "clock_correction_1_0.hpp"
 
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -97,6 +98,10 @@ void clock_registers::apply() {
     } else {
         pending = true;
         asked = in_force = waiting;
+        if (no_answer) {
+            std::printf("stand-in for UHD: step %014" PRIx64 " without an answer\n", waiting);
+            std::fflush(stdout);
+        }
         questions = slow ? slow : 1;
         slow = 0;
     }
