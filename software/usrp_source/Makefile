@@ -7,10 +7,10 @@ BUILD ?= ../../build/software
 CFLAGS ?= -O2
 CXXFLAGS ?= -O2
 C_SOURCES := ../sample_ring/sample_ring_1_0.c ../sample_ring/sample_memory_1_0.c ../dsp_dma/dsp_dma_1_0.c
-SOURCES := usrp_source_1_0.cpp control_1_0.cpp satellites_1_0.cpp
+SOURCES := usrp_source_1_0.cpp control_1_0.cpp satellites_1_0.cpp sensors_1_0.cpp
 WARNINGS := -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror
 ifeq ($(UHD),stand_in)
-SOURCES += stand_in/uhd_1_0.cpp stand_in/clock_correction_1_0.cpp stand_in/gps_module_1_0.cpp
+SOURCES += stand_in/uhd_1_0.cpp stand_in/clock_correction_1_0.cpp stand_in/gps_module_1_0.cpp stand_in/fpga_blocks_1_0.cpp
 UHD_FLAGS := -Istand_in
 else
 # As headers of the system, whose warnings are not ours

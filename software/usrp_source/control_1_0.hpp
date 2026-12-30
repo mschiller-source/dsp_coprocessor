@@ -6,7 +6,7 @@
  * All of this is in a thread of its own, which never waits for one client. The thread that takes the samples only asks wants() at each packet:
  *
  *     control_socket control(path);
- *     control.begin(state, set_gain, clock);                       from now on there are answers
+ *     control.begin(state, set_gain, clock, others);               from now on there are answers
  *     for (;;) {
  *         if (control.wants()) {
  *             const change_of_radio change = control.take();
@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <functional>
 #include <list>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -75,8 +76,10 @@ public:
     control_socket &operator=(const control_socket &) = delete;
 
     /* set_gain and clock are called by the thread of the socket, as the samples do not have to stop for that. The first one returns the gain that the radio has
-     * made of it. The second one is only for a radio with a correction of the clock, and must not wait for anything */
-    void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock);
+     * made of it. The second one is only for a radio with a correction of the clock, and must not wait for anything. others: more requests of one word, and what
+     * makes the answers to them, each one line. That must not wait either */
+    using requests = std::map<std::string, std::function<std::string()>>;
+    void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock, requests others = {});
 
     /* For the thread that takes the samples. The first one costs nothing. The others wait for the thread of the socket, but only while it copies numbers */
     bool wants() const { return wish.load(std::memory_order_acquire); }
@@ -111,6 +114,7 @@ private:
     radio_state state;
     std::function<double(double)> gain_setter;
     std::function<clock_state()> clock_reader;
+    requests more;
     bool busy = false;                      /* a change is on its way */
 
     void listen_there();

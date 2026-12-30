@@ -40,6 +40,7 @@ import numpy as np
 from dsp_coproc_python import analysis_1_0 as analysis
 from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
+from dsp_coproc_python.radio_status_1_0 import Status
 from dsp_coproc_python.recordings_1_0 import Recordings, RecordingsHandler, Refused
 from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing
 from dsp_coproc_python.zoom_1_0 import Filter, Layout, benchmark, narrowest_span, plan, prepare
@@ -778,7 +779,7 @@ class View:
         self.lock, self.viewers = threading.Lock(), []
         self.ended, self.recordings = False, recordings
         self.analyses = analysis.Analyses(recordings, arguments.analysis_threads) if recordings else None
-        self.wake = {name: threading.Event() for name in ("samples", "control", "gps")}
+        self.wake = {name: threading.Event() for name in ("samples", "control", "gps", "ask", "status")}
         self.control = Control(arguments.control, self.wake["samples"].set)
         self.random = np.random.default_rng()
         self.looked, self.owed = -math.inf, 0.0     # when it looked at the samples the last time, and what zooms have used in advance until now
@@ -788,6 +789,9 @@ class View:
             self.threads.append(threading.Thread(target=self._every_second, args=("control", self.control.look), daemon=True))
         if self.gps:
             self.threads.append(threading.Thread(target=self._every_second, args=("gps", lambda: self.publish("gps", self.gps.event())), daemon=True))
+        self.status = Status(arguments.control)
+        for name, function in (("ask", self.status.ask), ("status", lambda: self.status.tell(list(self.viewers), self._send_status))):
+            self.threads.append(threading.Thread(target=self._every_second, args=(name, function), daemon=True))
         for thread in self.threads:
             thread.start()
         if recordings:
@@ -812,6 +816,11 @@ class View:
         self._wake_all()
         for thread in self.threads:
             thread.join(STATE_TIME)
+        self.status.close()
+
+    @staticmethod
+    def _send_status(viewer: Viewer, content: dict) -> None:
+        viewer.put("status", event("status", content))
 
     def _wake_all(self) -> None:
         for each in self.wake.values():

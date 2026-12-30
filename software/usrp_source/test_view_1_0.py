@@ -18,6 +18,7 @@ from pathlib import Path
 from dsp_coproc_python.gnss.test_track_file_1_0 import nmea, points
 from dsp_coproc_python.radio_view_demo_1_0 import USUAL_BANDS, USUAL_CENTER
 from dsp_coproc_python.test_radio_view_1_0 import Page, levels
+from software.usrp_source.test_sensors_1_0 import contents
 
 FOLDER = Path(__file__).resolve().parent
 CARRIER, LEVEL = 1577.123e6, -40.0      # Hz, and dB of full scale in the wide stream with a gain of 50 dB
@@ -134,6 +135,37 @@ class Together(unittest.TestCase):
         self.assertEqual(view.wait(PATIENCE), 0)
         view, self.port = self.view()   # While the radio runs
         self.check(self.page(), USUAL_BANDS[0], LEVEL + FILTERS[0])
+
+    def test_status(self):
+        """How warm the radio is and which version its FPGA has, over changes, another image, and while there is no radio"""
+        def states(event: dict) -> list:
+            return [event[name]["state"] for name in ("radio", "fpga", "version")]
+        first, second = contents(self.folder / "first.mem"), contents(self.folder / "second.mem", "v7\nanother one\n")
+        view, self.port = self.view()
+        page = self.page()
+        self.assertEqual(states(page.next("status")), ["away"] * 3)
+        radio = self.radio(STAND_IN_SENSORS="38.5 47.25", STAND_IN_VERSION=f"{first};{second}", STAND_IN_REFUSE="set_rx_freq 3 3", STAND_IN_SLOW="read_version 5")
+        event = page.next("status", true=lambda event: states(event) == ["known"] * 3)
+        self.assertEqual((event["radio"]["temperature"]["now"], event["version"]["text"].split("\n")[0], event["version"]["changed"]),
+                         (38.5, "v1.2.3-4-g89abcdef-dirty", True))
+        self.assertAlmostEqual(event["fpga"]["temperature"]["now"], 47.25, delta=0.15)
+        self.assertEqual([event["fpga"][name]["now"] for name in ("vccint", "vccaux", "vccbram")], [1.0, 1.8, 1.0])
+        self.set(center=1585e6)
+        self.assertIn("set_rx_freq was refused", self.set(409, center=1586e6))      # So the radio is opened again, and has another image then
+        event = page.next("status", true=lambda event: (event["version"]["text"] or "").startswith("v7"))
+        self.assertEqual((states(event)[2], event["version"]["changed"]), ("known", False))
+        page.next("status", true=lambda event: states(event) == ["known"] * 3)
+        for number, environment, expected in ((signal.SIGKILL, {"STAND_IN_SENSORS": "38.5"}, ["known", "none", "none"]),     # An image from before there was this
+                                              (signal.SIGTERM, {}, ["none"] * 3),
+                                              (signal.SIGTERM, {"STAND_IN_SENSORS": "38.5 47.25 ones", "STAND_IN_VERSION": first}, ["known", "waiting", "known"])):
+            with self.subTest("the program with the radio is started again", expected=expected):
+                radio.send_signal(number)
+                output, _ = radio.communicate(timeout=PATIENCE)
+                self.assertNotIn("too early", output)
+                event = page.next("status", true=lambda event: states(event) == ["away"] * 3)
+                self.assertEqual((event["fpga"]["temperature"]["highest"], event["version"]["text"]), (None, None))
+                radio = self.radio(**environment)
+                page.next("status", true=lambda event, expected=expected: states(event) == expected)
 
 
 if __name__ == "__main__":

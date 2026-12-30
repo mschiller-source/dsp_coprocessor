@@ -12,7 +12,7 @@ flowchart LR
   ci(["variables<br/>of GitLab"]) --> script
   script -- "version.mem" --> ram
   subgraph block["axil_fpga_version"]
-    ram["RAM<br/>512 words"] --> control["state machine"]
+    ram["fpga_version_memory<br/>512 words"] --> control["state machine"]
   end
   control --> master(["i_axil, o_axil"])
 ```
@@ -28,10 +28,11 @@ flowchart LR
   synth_design ... -generic g_version_file=[file normalize version.mem]
   ```
 
-- **All of it is the contents of one block RAM.** No value is a constant in the logic, so the logic does not depend on the commit. Otherwise each commit would be
-  placed and routed in another way, and the timing could fail because of the date.
+- **All of it is the contents of one block RAM,** in `fpga_version_memory_1_0`. No value is a constant in the logic, so the logic does not depend on the commit. Otherwise
+  each commit would be placed and routed in another way, and the timing could fail because of the date.
 - **Software** reads it with [fpga_version_1_0.py](../../../dsp_coproc_python/fpga_version_1_0.py), from the FPGA or from the file.
 - A write does nothing. It is answered without an error.
+- For the FPGA of a radio [fpga_version_registers](../../fpga_version_registers/docs/fpga_version_registers_1_0.md) has the same RAM on another bus.
 - **Time:** a read takes 4 clocks. Reads and writes do not wait for each other.
 
 ## What it says
@@ -79,7 +80,7 @@ The records of `pkg_axil` have all signals of one direction.
 
 ## Size
 
-15 registers, 4 LUTs and half a block RAM.
+15 registers, 3 LUTs and half a block RAM.
 
 ## Test
 

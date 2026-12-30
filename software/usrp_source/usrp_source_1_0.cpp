@@ -44,6 +44,7 @@
 
 #include "control_1_0.hpp"
 #include "satellites_1_0.hpp"
+#include "sensors_1_0.hpp"
 
 extern "C" {
 #include "../sample_ring/sample_memory_1_0.h"
@@ -110,12 +111,12 @@ void take_ordinary_priority() {
     pthread_setschedparam(pthread_self(), SCHED_OTHER, &ordinary);
 }
 
-/* What the program says while it works, line by line on stdout. A thread of its own writes it, because a terminal can stand still, for example when ssh has
+/* What the program says while it works, line by line. A thread of its own writes it, because a terminal can stand still, for example when ssh has
  * lost the network, and then the samples would wait for it, too. If too many lines wait, the oldest ones are left out */
 class spoken_lines {
 public:
-    spoken_lines() {
-        std::thread([own = own] { work(*own); }).detach(); /* Nothing can end it while it waits for the terminal */
+    explicit spoken_lines(int output) {
+        std::thread([own = own, output] { work(*own, output); }).detach(); /* Nothing can end it while it waits for the terminal */
     }
 
     void add(const std::string &line) {
@@ -147,7 +148,7 @@ private:
     };
     const std::shared_ptr<shared> own = std::make_shared<shared>();
 
-    static void work(shared &own) {
+    static void work(shared &own, int output) {
         take_ordinary_priority();
         for (std::unique_lock<std::mutex> lock(own.mutex);;) {
             own.wake.wait(lock, [&] { return !own.lines.empty(); });
@@ -159,7 +160,7 @@ private:
             own.writes = true;
             lock.unlock();
             for (size_t done = 0; done < line.size();) {
-                const ssize_t count = write(STDOUT_FILENO, line.data() + done, line.size() - done);
+                const ssize_t count = write(output, line.data() + done, line.size() - done);
                 if (count < 0 && errno == EINTR)
                     continue;
                 if (count <= 0)
@@ -175,7 +176,13 @@ private:
 };
 
 spoken_lines &spoken() {
-    static spoken_lines lines;
+    static spoken_lines lines(STDOUT_FILENO);
+    return lines;
+}
+
+/* On stderr: for a thread whose problems must not hold up anything */
+spoken_lines &complaints() {
+    static spoken_lines lines(STDERR_FILENO);
     return lines;
 }
 
@@ -354,6 +361,9 @@ struct settings {
 
     double band(size_t n) const { return center + away[n]; }
 
+    /* Else UHD has no way to the registers that somebody added to the FPGA */
+    bool can_use_registers() const { return channelizer || !gps.empty() || !control.empty(); }
+
     std::string ring_file() const { return !ring.empty() ? ring : channelizer ? "/dev/shm/dsp-coproc-radio" : "/dev/shm/dsp-coproc-samples"; }
 
     /* The USB chip of a Raspberry Pi 4 loses most of the samples if a frame is larger than 8 kB. So only packets that need it get larger ones */
@@ -401,7 +411,7 @@ public:
         close();
         /* Then a sample is one period of its clock, and nothing in the radio changes the rate */
         const std::string arguments = wanted.device + (wanted.device.empty() ? "" : ",") + text("master_clock_rate=%.0f", wanted.rate) +
-                                      (wanted.channelizer || !wanted.gps.empty() || !wanted.control.empty() ? ",enable_user_regs=1" : "");
+                                      (wanted.can_use_registers() ? ",enable_user_regs=1" : "");
         usrp = doing("open the radio", [&] { return uhd::usrp::multi_usrp::make(uhd::device_addr_t(arguments)); });
         doing("set the clock", [&] { usrp->set_clock_source(wanted.clock, 0); });
     }
@@ -433,9 +443,15 @@ public:
          * For the readers of the rings it is as if the oscillator was wrong by 0.0008 ppm more, and they get a whole number of samples in a millisecond */
         if (std::fabs(rate - wanted.rate) > 1 || std::fabs(center - wanted.center) > 100)
             throw failure(text("the radio has a rate of %.3f Hz and a frequency of %.3f Hz, and not what was asked for", rate, center));
-        if (!registers && (wanted.channelizer || !wanted.gps.empty())) { /* Later another thread may use them */
-            registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
-            if (!registers)
+        if (!registers && wanted.can_use_registers()) { /* Later another thread may use them */
+            const bool needed = wanted.channelizer || !wanted.gps.empty();  /* and not only for the version and the sensors of the FPGA */
+            try {
+                registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
+            } catch (const failure &) {
+                if (needed)
+                    throw;
+            }
+            if (!registers && needed)
                 throw failure("this version of UHD has no way to the registers of the radio");
         }
         if (!wanted.gps.empty() || (corrects && wanted.correct_with_gps)) {
@@ -540,12 +556,41 @@ public:
         doing("write a register of the radio", [&] { registers->poke32(number * 4, value); });
     }
 
+    /* Writes to one register and reads another one, which has the answer to that. Nobody else can come in between */
+    uint64_t ask(uint32_t number, uint32_t value, uint32_t answer) {
+        const std::lock_guard<std::mutex> lock(registers_in_use);
+        doing("write a register of the radio", [&] { registers->poke32(number * 4, value); });
+        return doing("read a register of the radio", [&] { return registers->peek64(answer * 8); });
+    }
+
+    bool has_registers() const { return registers != nullptr; }
+
+    /* The sensor of the AD9361. From any thread, as set_gain(), while nobody opens the radio or sets it */
+    bool has_temperature() const {
+        const std::vector<std::string> names = doing("ask for the sensors of the radio", [&] { return usrp->get_rx_sensor_names(0); });
+        return std::find(names.begin(), names.end(), "temp") != names.end();
+    }
+
+    /* Degrees Celsius. That takes 3 to 8 ms */
+    double temperature() const {
+        return doing("read the temperature of the radio chip", [&] { return usrp->get_rx_sensor("temp", 0).to_real(); });
+    }
+
     /* Bit n: samples of band n were too large since the last time */
     uint32_t saturated() {
-        const auto bands = static_cast<uint32_t>(read(channelizer::SATURATED) >> 8);
-        if (bands)
-            write(channelizer::SATURATED, 0);
-        return bands;
+        const std::lock_guard<std::mutex> lock(registers_in_use);
+        return take_saturated();
+    }
+
+    /* The same for the thread of the samples. If another thread waits for an answer of the radio for too long, this gives up. Then the next time says it */
+    uint32_t saturated_if_free() {
+        std::unique_lock<std::mutex> lock(registers_in_use, std::defer_lock);
+        for (int tries = 0; !lock.try_lock(); tries++) {
+            if (tries == 10)
+                return 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return take_saturated();
     }
 
     /* The steps for an oscillator that is wrong by so many ppm. Without the correction the bands have the rate of the radio, and with it the right one.
@@ -592,6 +637,14 @@ private:
         }
         ~off_switch() { now(); }
     };
+
+    /* With registers_in_use */
+    uint32_t take_saturated() {
+        const auto bands = static_cast<uint32_t>(doing("read a register of the radio", [&] { return registers->peek64(channelizer::SATURATED * 8); }) >> 8);
+        if (bands)
+            doing("write a register of the radio", [&] { registers->poke32(channelizer::SATURATED * 4, 0); });
+        return bands;
+    }
 
     uhd::usrp::multi_usrp::sptr usrp;
     uhd::wb_iface::sptr registers;
@@ -1845,6 +1898,8 @@ struct reception {
     clock_average average;  /* of the oscillator, which does not change with the settings */
     std::shared_ptr<clock_in_use> clock = std::make_shared<clock_in_use>();     /* The control socket has it too, and may live longer */
     std::unique_ptr<clock_correction> correction;   /* if there is one: not for the wide stream. It uses the four above */
+    std::shared_ptr<sensor_findings> found = std::make_shared<sensor_findings>();   /* as with the clock */
+    std::unique_ptr<sensor_watch> sensors;
     progress state;
     uint64_t number = 1;    /* how often there were rings */
 
@@ -1867,13 +1922,15 @@ struct reception {
 };
 
 void report(const reception &now, radio &usrp, bool has_bands) {
-    const uint32_t saturated = now.correction ? now.correction->saturated() : has_bands ? usrp.saturated() : 0;
+    const uint32_t saturated = now.correction ? now.correction->saturated() : has_bands ? usrp.saturated_if_free() : 0;
     uint64_t missing;
     const sample_ring *ring = now.samples->one();
     const uint64_t gaps = sample_ring_gaps(ring, &missing), written = sample_ring_written(ring);
-    say("%.1f s: %" PRIu64 " gaps with %" PRIu64 " samples, %.2g of all; %" PRIu64 " overflows, %" PRIu64 " bad packets; %s%s%s", now.seconds(), gaps,
+    const std::string temperatures = now.found->temperatures();
+    say("%.1f s: %" PRIu64 " gaps with %" PRIu64 " samples, %.2g of all; %" PRIu64 " overflows, %" PRIu64 " bad packets; %s%s%s%s", now.seconds(), gaps,
         missing, written ? static_cast<double>(missing) / static_cast<double>(written) : 0, now.state.overflows, now.state.bad,
-        now.samples->levels(saturated).c_str(), now.gps ? ("; " + now.gps->state()).c_str() : "", now.correction ? ("; " + now.correction->state()).c_str() : "");
+        now.samples->levels(saturated).c_str(), now.gps ? ("; " + now.gps->state()).c_str() : "", now.correction ? ("; " + now.correction->state()).c_str() : "",
+        temperatures.empty() ? "" : ("; " + temperatures).c_str());
 }
 
 /* --correct: gps, gps:PPM or PPM, which is negative for an oscillator that is too slow */
@@ -1983,8 +2040,8 @@ settings with(settings result, const radio_settings &wish) {
 }
 
 /* Begins what reads registers in threads of its own, for settings that the radio has already. Before the samples come, because it begins with some registers
- * itself. The file of the GPS receiver goes on when it is there. For the correction there is a new one each time, as the radio counts from its "on" on.
- * Only when the program begins it is a failure if a file cannot be opened */
+ * itself. The file of the GPS receiver and the sensors go on when they are there. For the correction there is a new one each time, as the radio counts from its
+ * "on" on. Only when the program begins it is a failure if a file cannot be opened */
 void read_registers(radio &usrp, const settings &wanted, reception &running) {
     if (!running.gps_file && !wanted.gps.empty())
         running.gps_file = std::make_unique<file_to_write>(wanted.gps);
@@ -1992,6 +2049,15 @@ void read_registers(radio &usrp, const settings &wanted, reception &running) {
         running.gps = std::make_unique<gps_log>(usrp, running.gps_file->number);
     if (!running.log && !wanted.correction_log.empty())
         running.log = std::make_unique<correction_log>(wanted.correction_log);
+    if (!running.sensors) {
+        const auto print = [](const std::string &line) { spoken().add(line); };
+        const auto complain = [](const std::string &problem) { complaints().add("usrp_source: " + problem); };
+        running.sensors = std::make_unique<sensor_watch>(
+            sensor_watch::access_to_radio{[&] { return usrp.has_temperature(); }, [&] { return usrp.has_registers(); }, [&] { return usrp.temperature(); },
+                                          [&](uint32_t number) { return usrp.read(number); },
+                                          [&](uint32_t number, uint32_t value, uint32_t answer) { return usrp.ask(number, value, answer); }},
+            print, complain, running.found);
+    }
     running.clock->ppm = wanted.ppm;
     running.clock->fast = running.average.is_fast();
     if (wanted.channelizer && wanted.correct)
@@ -2030,6 +2096,7 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
         say("correction of the clock: %+.4f ppm, when the bands are switched on", now.ppm);
         return "";
     }
+    running.sensors->pause();
     const clock_average measured = running.average;
     if (!std::isnan(wish.ppm)) {
         wanted.ppm = wish.ppm;
@@ -2064,6 +2131,7 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
         running.average.register_begins_anew();
         begin(before);
     }
+    running.sensors->go_on(!problem.empty());
     say("new settings%s, rings number %" PRIu64 ": the bands are at %.6f, %.6f and %.6f MHz%s", problem.empty() ? "" : " refused", running.number,
                 now.band(0) / 1e6, now.band(1) / 1e6, now.band(2) / 1e6, now.channelizer ? "" : ", when they are switched on");
     return problem;
@@ -2099,7 +2167,8 @@ void run(settings wanted, const sample_memory &memory) {
             const auto clock = [now = running.clock, has_gps = wanted.correct_with_gps] {
                 return clock_state{now->ppm, !has_gps ? "fixed" : now->fast ? "fast" : "slow"};
             };
-            control->begin(usrp.state(wanted, running.number), [&](double gain) { return usrp.set_gain(gain); }, clock);
+            control->begin(usrp.state(wanted, running.number), [&](double gain) { return usrp.set_gain(gain); }, clock,
+                           {{"sensors", [found = running.found] { return found->sensors(); }}, {"version", [found = running.found] { return found->version(); }}});
         }
         for (double next = wanted.report; !stop && running.seconds() < wanted.seconds;) {
             if (control && control->wants()) {
@@ -2179,5 +2248,6 @@ int main(int argc, char **argv) {
         result = 1;
     }
     spoken().finish();
+    complaints().finish();
     return result;
 }

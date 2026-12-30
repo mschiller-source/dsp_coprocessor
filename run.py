@@ -17,7 +17,7 @@ from vunit import VUnitCLI  # noqa: E402
 
 from dsp_coproc_python import (tb_axi_sgdma_two_clocks_1_0, tb_axi_to_axil_1_0, tb_axil_decoder_1_0,  # noqa: E402
                                tb_axil_fpga_version_1_0, tb_channelizer_1_0, tb_clock_correction_1_0, tb_dsp_coproc_1_0, tb_dsp_coproc_loopback_1_0,
-                               tb_fifo_async_1_0, tb_fifo_sync_1_0, tb_kr260_1_0,
+                               tb_fifo_async_1_0, tb_fifo_sync_1_0, tb_fpga_sensors_1_0, tb_fpga_version_registers_1_0, tb_kr260_1_0,
                                tb_pkt_cfar_1_0, tb_pkt_coeff_memory_1_0, tb_pkt_complex_mult_1_0, tb_pkt_fft_1_0,
                                tb_pkt_fir_1_0, tb_pkt_nco_1_0, tb_pkt_resampler_1_0, tb_pkt_settings_1_0,
                                tb_pkt_tracker_1_0, tb_resampler_stream_1_0, tb_shift_round_1_0, tb_sync_handshake_1_0)
@@ -30,7 +30,7 @@ from dsp_coproc_python.questa_1_0 import end_stuck_questa  # noqa: E402
 PARTS = {"signals": ("dsp_coproc_1_0.*gps_*", "dsp_coproc_1_0.*lfm_*", "dsp_coproc_1_0.*detected_echoes"),
          "coprocessor": ("dsp_coproc_1_0.*", "dsp_coproc_loopback*"),
          "dma": ("axi_sgdma*",),
-         "radio": ("channelizer*", "clock_correction*", "resampler_stream*"),
+         "radio": ("channelizer*", "clock_correction*", "resampler_stream*", "fpga_sensors*", "fpga_version_registers*"),
          "blocks": ("*",)}
 
 cli = VUnitCLI()
@@ -139,6 +139,10 @@ tb_resampler_stream_1_0.setup(lib)
 add_cocotb("cocotb_clock_correction_1_0")
 add_cocotb("cocotb_clock_correction_old_1_0")
 tb_clock_correction_1_0.setup(lib)
+add_cocotb("cocotb_fpga_version_registers_1_0")
+tb_fpga_version_registers_1_0.setup(lib, Path(args.output_path))
+add_cocotb("cocotb_fpga_sensors_1_0")
+tb_fpga_sensors_1_0.setup(lib)
 add_cocotb("cocotb_pkt_tracker_1_0")
 tb_pkt_tracker_1_0.setup(lib)
 add_cocotb("cocotb_dsp_coproc_1_0")

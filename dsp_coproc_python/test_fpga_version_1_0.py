@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import quote
 
 from dsp_coproc_python.fpga_version_1_0 import WINDOW, FpgaVersion
 
@@ -212,6 +213,23 @@ class FpgaVersionTest(unittest.TestCase):
         self.assertEqual(str(version), "a bitstream that does not say what it is")
         self.file.write_text("00000000\n" * 511)
         self.assertRaisesRegex(ValueError, "511 words", FpgaVersion.from_file, self.file)
+
+    def test_answer_of_a_radio(self):
+        """The line on the socket of usrp_source has the same in it"""
+        self.commit()
+        version = self.write("100 % = all")
+        registers = zip(("date", "time", "release", "options", "commit"),
+                        (version.date, version.time, version.release_numbers, version.options, version.commit_digits), strict=True)
+        line = "ok there=1 " + " ".join(f"{name}={value:08x}" for name, value in registers) + " text="
+        self.assertEqual(FpgaVersion.from_answer(line + quote(version.text + "\n") + "\n"), version)
+        self.assertEqual(FpgaVersion.from_answer(line + "a%00b").text, "a")
+        self.assertFalse(FpgaVersion.from_answer(line.replace(f"date={version.date:08x}", "date=ffffffff") + "%FF%FF").known)
+        for nothing in ("ok", "ok there=0", "ok there=1", "ok there=1 date=07ea0101"):
+            self.assertIsNone(FpgaVersion.from_answer(nothing))
+        for wrong in ("", "error this is neither state nor set", "ok text=x", line.replace("date=", "date=x"), line.replace("time=", "time=-"),
+                      line.replace("commit=", "commit=1")):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                FpgaVersion.from_answer(wrong)
 
 
 if __name__ == "__main__":

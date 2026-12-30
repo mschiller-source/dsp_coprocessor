@@ -48,6 +48,12 @@ private:
     double least, most, between;
 };
 
+struct sensor_value_t {
+    sensor_value_t(const std::string &its_name, double its_value, const std::string &its_unit) : name(its_name), value(std::to_string(its_value)), unit(its_unit) {}
+    double to_real() const { return std::stod(value); }
+    std::string name, value, unit;
+};
+
 struct tune_request_t {
     enum policy_t { POLICY_NONE = 'N', POLICY_AUTO = 'A', POLICY_MANUAL = 'M' };
     tune_request_t(double frequency = 0) : target_freq(frequency) {}
@@ -128,6 +134,8 @@ public:
     void set_rx_gain(double gain, size_t channel);
     double get_rx_gain(size_t channel);
     meta_range_t get_rx_gain_range(size_t channel);
+    std::vector<std::string> get_rx_sensor_names(size_t channel);
+    sensor_value_t get_rx_sensor(const std::string &name, size_t channel);
     rx_streamer::sptr get_rx_stream(const stream_args_t &arguments);
     wb_iface::sptr get_user_settings_iface(size_t channel);
 };

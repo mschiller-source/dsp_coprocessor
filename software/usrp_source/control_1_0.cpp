@@ -138,10 +138,11 @@ void control_socket::close_all() {
             close(file);
 }
 
-void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock) {
+void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock, requests others) {
     state = now;
     gain_setter = std::move(set_gain);
     clock_reader = std::move(clock);
+    more = std::move(others);
     thread = std::thread([this] { work(); });
 }
 
@@ -308,7 +309,13 @@ std::string control_socket::handle(client &from, const std::string &line) {
         return tell();
     if (line == "set" || !line.compare(0, 4, "set "))
         return set(from, line.substr(3));
-    return error("this is neither state nor set KEY=VALUE [KEY=VALUE ...]");
+    const auto other = more.find(line);
+    if (other != more.end())
+        return other->second();
+    std::string known = "this is neither state nor set KEY=VALUE [KEY=VALUE ...]";
+    for (const auto &one : more)
+        known += " nor " + one.first;
+    return error(known);
 }
 
 std::string control_socket::set(client &from, const std::string &line) {

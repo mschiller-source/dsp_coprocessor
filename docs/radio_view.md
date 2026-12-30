@@ -71,7 +71,7 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 | `--analysis-threads N` | How many processors [an analysis](#what-an-analysis-costs) may use, 1 to 4. If not given, all but one |
 | `--benchmark` | Nothing but a table of what [a zoom costs](#what-a-zoom-costs) on this computer. It takes some seconds, and needs no radio and no other option |
 
-**Without a radio** there is a demonstration, with samples, a control socket and satellites that are all made up:
+**Without a radio** there is a demonstration, with samples, a control socket, satellites, temperatures and a version that are all made up:
 
 ```
 python3 -m dsp_coproc_python.radio_view_demo_1_0 --listen 127.0.0.1:8080
@@ -588,6 +588,31 @@ tuned or gets another mode. While it is not in the channel, the spectrum is that
 - **`gps`:** every second with `--gps`. `heard` and `satellites_age` (seconds since the last sentence, and since the last list of satellites), `position`
   (`latitude`, `longitude`, `height` above the sea, `hdop`, `used`, `speed` in m/s, `time`), `satellites` (`system`, `name`, `cn0`, `elevation`, `azimuth`,
   `used`) and `oscillator` in ppm. What is not known is `null`.
+- **`status`:** at the start, and when something in it changes, but not more than once a second. How warm the radio and this computer are, the voltages in the
+  FPGA of the radio, and which image it has. Each of the four parts has a `state`:
+
+  | | |
+  | --- | --- |
+  | `radio` | `temperature` of the radio chip |
+  | `fpga` | `temperature` of the FPGA in the radio, and the voltages `vccint`, `vccaux` and `vccbram` |
+  | `version` | The image of this FPGA: `text` (lines, the first one is its name), `made` (as `2026-12-28T12:34:56Z`), `commit` (8 digits) and `changed`, whether some files were not as in the commit. Without a commit both are `null` |
+  | `computer` | `temperature` of the processor in the computer with this server |
+
+  Temperatures and voltages are `now`, `lowest` and `highest`, in degrees Celsius with one digit after the point, and in volts with three. Only the
+  FPGA has the lowest and the highest: since its image was loaded, also over a new start of the program with the radio. All names are always there, and what is not
+  known is `null`. The state says why:
+
+  | `state` | |
+  | --- | --- |
+  | `known` | |
+  | `waiting` | Not known yet, or not at the moment: the radio does not answer, or what it says cannot be |
+  | `none` | This radio, this image or this computer cannot say it. That stays so until the radio is opened again or its program begins again. An image that was made without a version is one of them |
+  | `old_program` | `usrp_source` is older than this, and has to be compiled again |
+  | `away` | No program with a radio answers |
+  | `no_control` | The server runs without `--control` |
+
+  The server looks every second whether the program with the radio is still there, and asks it every 5 seconds for new values, or every second until it
+  knows all of them. When it ends, nothing of what it said stays.
 - **`recording`:** at once, when something changes, and every second while a recording goes on. Only with `--records`.
 
   | | |
@@ -705,9 +730,12 @@ With the demonstration on a PC, all three subchannels with the full rate went on
 with one or three of them from the same disk. The files were at most 0.3 s behind in all three cases. With downloads that were not limited, but still had the lowest
 priority, they were up to 0.7 s behind.
 
+`python -m unittest dsp_coproc_python.test_radio_status_1_0` takes 20 s and checks the event `status`: when each page gets it, and programs with a radio that know
+all of it, that are older or have an older image, that end while they are asked, that are replaced within a second, that never answer, or that talk nonsense.
+
 `python -m unittest software/usrp_source/test_view_1_0.py` runs it with the real `usrp_source`, and a stand-in for UHD that receives a carrier. Whatever is tuned, in
 both modes, the carrier has to be at its own frequency in the spectrum. It also takes a frequency that is not possible, a radio that refuses one, another gain, the
-satellites, and programs that are killed and started again.
+satellites, temperatures and versions, also of another image after the radio was opened again, and programs that are killed and started again.
 
 The page has no test of its own here. By hand, it has been through all of that in Chrome, with the real programs, on a large screen and as on a phone, with
 two pages at the same time and with seven tabs, and with `send_samples` and `receive_samples` beside it. The zoom was tried in the same way with scripts that

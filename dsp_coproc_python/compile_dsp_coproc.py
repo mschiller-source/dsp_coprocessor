@@ -30,6 +30,8 @@ SOURCES = [
     "ip/pkt_cfar/hdl/*.vhd",
     "ip/pkt_resampler/hdl/*.vhd",
     "ip/clock_correction/hdl/*.vhd",
+    "ip/fpga_version_registers/hdl/*.vhd",
+    "ip/fpga_sensors/hdl/*.vhd",
     "ip/pkt_tracker/hdl/*.vhd",
     "ip/dsp_coproc/hdl/*.vhd",
     "ip/pkg_kr260/hdl/*.vhd",

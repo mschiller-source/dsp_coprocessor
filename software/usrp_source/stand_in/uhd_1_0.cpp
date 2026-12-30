@@ -26,6 +26,8 @@
  *                       more of this file. The oscillator is 0.7 ppm too fast, and each time that the program asks for it 5 more seconds were measured
  *     STAND_IN_GPS_GONE after so many questions how much it has sent, reading a register fails
  *     STAND_IN_SATELLITES and STAND_IN_PIN: what this receiver answers, and who sends to it. See gps_module_1_0.hpp
+ *     STAND_IN_SENSORS and STAND_IN_VERSION: temperatures, voltages and what is in the FPGA. See fpga_blocks_1_0.hpp. For STAND_IN_REFUSE and STAND_IN_SLOW, reading
+ *                       them is get_rx_sensor, read_sensors (how many values there were) and read_version (a word)
  *
  * Sample n is n * 2654435761 modulo 2^32, with the lowest bit set. The first one is taken 5.25 seconds after the radio has started its clock.
  * Each packet has the 4090 samples, or how many the program asks for with spp=. What does not fit comes with the next call, as with UHD.
@@ -33,7 +35,8 @@
  * of STAND_IN_CARRIER, know nothing of the correction.
  *
  * When a stream is stopped, 5 packets of it are still on their way. The next stream begins with sample 0 again, but its time is a second later or more. It
- * says "too early" if the program sets the radio while a stream runs or its packets are still on their way. A real radio would not say so, but mix them
+ * says "too early" if the program sets the radio while a stream runs or its packets are still on their way. A real radio would not say so, but mix them. It says it
+ * too if somebody asks for the version or a temperature while the radio is set, that is from the end of one stream until the next one is made: its clock may stop
  *
  * If it refuses set_rx_freq, all samples are 0 until it is opened again, as with an AD9361 whose PLL has not locked. It can only be opened once at a time
  */
@@ -51,6 +54,7 @@
 #include <vector>
 
 #include "clock_correction_1_0.hpp"
+#include "fpga_blocks_1_0.hpp"
 #include "gps_module_1_0.hpp"
 #include "uhd/exception.hpp"
 #include "uhd/usrp/multi_usrp.hpp"
@@ -72,13 +76,14 @@ struct {
     bool open, runs, has_run;
     bool deaf;                      /* no signal gets to its converters */
     int on_their_way;               /* packets of a stream that has been stopped */
-    int streamers;
+    std::atomic<int> streamers;     /* Other threads look if there is one */
     std::chrono::steady_clock::time_point begun;    /* the stream that runs */
 } radio;
 
 /* The registers are for more than one thread */
 std::mutex in_use;
 clock_registers clock_block;
+fpga_blocks blocks;
 bool has_clock, clock_known;
 
 const char *environment(const char *name) {
@@ -110,6 +115,11 @@ void answer(const char *name) {
 /* What would get into the samples of another setting */
 void must_not_run(const char *what) {
     if (radio.runs || radio.on_their_way)
+        std::printf("stand-in for UHD: %s too early\n", what);
+}
+
+void must_be_set(const char *what) {
+    if (!radio.streamers)
         std::printf("stand-in for UHD: %s too early\n", what);
 }
 
@@ -399,12 +409,15 @@ size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, dou
 /* Registers of 32 bits to write at multiples of 4, and of 64 bits to read at multiples of 8: the channelizer's from 96 on */
 void wb_iface::poke32(uint32_t address, uint32_t value) {
     answer("poke32");
+    if (address / 4 == 128)
+        must_be_set("a word of the version");
     wait_for_answer();
     const std::lock_guard<std::mutex> lock(in_use);
     if (address / 4 == 112 && !value && clock_block.corrects())
         answer("switch_correction_off");
     if (std::strcmp(environment("STAND_IN_FPGA"), "stuck") != 0)
         clock_block.write(address / 4, value);
+    blocks.write(address / 4, value);
     if (gps.there && address / 4 <= 2)
         gps.module.write(address / 4, value);
     if (does_harm(address / 4, value))
@@ -418,10 +431,14 @@ void wb_iface::poke32(uint32_t address, uint32_t value) {
 }
 
 uint64_t wb_iface::peek64(uint32_t address) {
+    const uint32_t number = address / 8;
     answer("peek64");
+    if (number == 129 || number == 140)
+        answer(number == 129 ? "read_version" : "read_sensors");
     wait_for_answer();
     const std::lock_guard<std::mutex> lock(in_use);
-    const uint32_t number = address / 8;
+    if (fpga_blocks::has(number))
+        return blocks.read(number);
     const char *fpga = environment("STAND_IN_FPGA");
     if (number == 123)
         answer(("read_pulse_" + std::to_string(clock_block.number_of_starts())).c_str());
@@ -449,6 +466,7 @@ multi_usrp::sptr multi_usrp::make(const device_addr_t &arguments) {
     radio.on_their_way = 0;
     find_gps();
     find_carrier();
+    blocks.set(environment("STAND_IN_SENSORS"), environment("STAND_IN_VERSION"));
     if (!clock_known) { /* UHD resets a real FPGA each time. Here it goes on, which is harder: what the program has left on is still on */
         clock_known = true;
         has_clock = clock_block.set(environment("STAND_IN_CLOCK"));
@@ -526,6 +544,23 @@ double multi_usrp::get_rx_gain(size_t) {
 
 meta_range_t multi_usrp::get_rx_gain_range(size_t) {
     return {0, 76, 1};
+}
+
+std::vector<std::string> multi_usrp::get_rx_sensor_names(size_t) {
+    return blocks.has_temperature() ? std::vector<std::string>{"temp", "rssi", "lo_locked"} : std::vector<std::string>{"rssi"};
+}
+
+sensor_value_t multi_usrp::get_rx_sensor(const std::string &name, size_t) {
+    must_be_set("a sensor");
+    {
+        const std::lock_guard<std::mutex> lock(in_use);
+        if (radio.runs && radio.thread == std::this_thread::get_id())
+            std::puts("stand-in for UHD: the samples wait for a sensor");
+    }
+    answer("get_rx_sensor");
+    if (name != "temp" || !blocks.has_temperature())
+        throw uhd::exception("there is no sensor " + name);
+    return {name, blocks.temperature(), "C"};
 }
 
 rx_streamer::sptr multi_usrp::get_rx_stream(const stream_args_t &arguments) {

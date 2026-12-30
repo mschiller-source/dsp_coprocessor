@@ -1,9 +1,12 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
-"""Which bitstream is in the FPGA: what vivado/fpga_version.tcl has written, from the block axil_fpga_version or from its file"""
+"""Which bitstream is in the FPGA: what vivado/fpga_version.tcl has written, from the block axil_fpga_version, from its file, or from the program with the radio"""
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
+from urllib.parse import unquote_to_bytes
 
 from dsp_coproc_python.registers import axil_fpga_version_regs_1_0 as regs
 
@@ -31,15 +34,34 @@ class FpgaVersion:
         return cls._decode(lambda address: words[address // 4])
 
     @classmethod
+    def from_answer(cls, answer: str) -> Optional["FpgaVersion"]:
+        """Of the FPGA of a radio: from the line that usrp_source answers to `version`, see software/usrp_source/README.md. None if there is no version in it, and
+        ValueError if it is no such line"""
+        word, *rest = answer.split()
+        values = dict(part.partition("=")[::2] for part in rest)
+        if word != "ok":
+            raise ValueError(f"no version: {answer[:200]}")
+        if "text" not in values:
+            return None
+        registers = [values.get(name, "") for name in ("date", "time", "release", "options", "commit")]
+        if not all(re.fullmatch("[0-9A-Fa-f]{8}", register) for register in registers):
+            raise ValueError(f"no version: {answer[:200]}")
+        return cls._of([int(register, 16) for register in registers], unquote_to_bytes(values["text"]))
+
+    @classmethod
     def _decode(cls, read) -> "FpgaVersion":
         registers = [read(address) for address in (regs.ADDR_DATE, regs.ADDR_TIME, regs.ADDR_RELEASE, regs.ADDR_OPTIONS, regs.ADDR_COMMIT)]
-        if registers[0] == 0xFFFFFFFF:  # so reads a window that belongs to no block: a bitstream from before there was this one
-            return cls(0, 0, 0, 0, 0, "")
         text = b""
-        for address in range(regs.ADDR_TEXT, regs.SIZE, 4):
+        for address in range(regs.ADDR_TEXT, regs.SIZE, 4) if registers[0] != 0xFFFFFFFF else ():
             text += read(address).to_bytes(4, "little")
             if 0 in text[-4:]:
                 break
+        return cls._of(registers, text)
+
+    @classmethod
+    def _of(cls, registers: list, text: bytes) -> "FpgaVersion":
+        if registers[0] == 0xFFFFFFFF:  # so reads a window that belongs to no block: a bitstream from before there was this one
+            return cls(0, 0, 0, 0, 0, "")
         return cls(*registers, text.split(b"\0")[0].decode("ascii", errors="replace").rstrip("\n"))
 
     @property

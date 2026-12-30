@@ -205,6 +205,8 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [clock_correction](ip/clock_correction/docs/clock_correction_1_0.md) | For the FPGA of a radio, in the place of channelizer_registers: the channelizer with a resampler before it, which makes up for an oscillator that is a bit too fast or too slow | 15 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 16 |
+| [fpga_sensors](ip/fpga_sensors/docs/fpga_sensors_1_0.md) | For the FPGA of a radio: temperature and voltages of the FPGA, from its XADC | 9 |
+| [fpga_version_registers](ip/fpga_version_registers/docs/fpga_version_registers_1_0.md) | For the FPGA of a radio: the same as axil_fpga_version, on the register bus of the radio | 5 |
 | [kr260](ip/kr260/docs/kr260_1_0.md) | The top level for the KRIA KR260: the coprocessor with the processor system, its clocks, and how to use it on the board | 3 |
 | [pkg_dsp_coproc](ip/pkg_dsp_coproc/docs/pkg_dsp_coproc_1_0.md) | Stream width and packet header, shared by every block | 3 |
 | [pkg_kr260](ip/pkg_kr260/docs/pkg_kr260_1_0.md) | The primitives of the Zynq UltraScale+ that the top level uses, and models of them | in `kr260` |

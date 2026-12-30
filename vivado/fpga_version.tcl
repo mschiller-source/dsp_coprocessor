@@ -1,7 +1,8 @@
 # Copyright (c) 2026, Matthew Schiller
 # SPDX-License-Identifier: BSD-2-Clause
 #
-# Says in a bitstream which commit it was made from, when and how. The block axil_fpga_version shows that to software.
+# Says in a bitstream which commit it was made from, when and how. The blocks axil_fpga_version and fpga_version_registers show that
+# to software.
 #
 #   source fpga_version.tcl
 #   write_fpga_version version.mem [pwd] {{Vivado 2026.1} {for the KR260}}
@@ -29,7 +30,7 @@ proc fpga_version::ci {name} {
     return [expr {[info exists ::env($name)] ? $::env($name) : ""}]
 }
 
-# Writes the contents for the RAM of axil_fpga_version: 512 lines, each a word of 32 bits as 8 hex digits.
+# Writes the contents for the RAM of these blocks: 512 lines, each a word of 32 bits as 8 hex digits.
 #
 # folder is the root of the git repository. notes are lines of text, for example about the tools. Returns the text for people.
 proc write_fpga_version {file folder {notes {}}} {

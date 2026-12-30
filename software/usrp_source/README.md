@@ -101,12 +101,14 @@ python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys
 ```
 
 It is a Unix socket (a stream), only for programs on the same computer and of the same user. Each line gets one line as an answer, and more can follow on the same
-connection. A line has at most 1000 bytes with its end, `\n`.
+connection. A line to it has at most 1000 bytes with its end, `\n`. An answer can be longer: the one to `version` has up to 3200.
 
 | Line | Answer |
 | --- | --- |
 | `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 ppm=-0.73 gear=slow number=1 busy=0` |
 | `set KEY=VALUE`, and more of them | The same with the new settings, as soon as samples come with them. Or `error` and why, and then all is as before |
+| `sensors` | `ok opened=1 radio_there=1 radio=38.50 radio_age=2.1 fpga_there=1 fpga=47.23 ...`: [how warm the radio is](#how-warm-the-radio-is-and-which-image-it-has), and the voltages in its FPGA |
+| `version` | `ok there=1 date=07ea1c0c time=100c2238 ... text=v1.2.3%0A...`: which image the FPGA of the radio has, see there |
 | Anything else | `error` and why |
 
 - **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, and `gain` in dB. All of a line happen together, or none.
@@ -122,12 +124,59 @@ connection. A line has at most 1000 bytes with its end, `\n`.
 - **If the radio refuses the new settings,** the program opens it again and gives it the old ones, also in new rings. That takes some seconds more. Without opening it again, the
   receiver in the radio could stay off after a frequency that did not work, and nothing would say so. If this does not work either, the program ends as after any other error of
   the radio.
-- **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state` never waits.
+- **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state`, `sensors` and `version` never wait.
 - **A program that says nothing, or does not read its answers,** disturbs nobody. There can be 16 connections. Then a new one takes the place of the one that was silent for the
   longest time.
 - **The mode `bands` needs** 61.44 MSPS and the channelizer in the FPGA, also here.
 
 The socket is removed at the end. If a program was killed, the next one replaces it.
+
+## How warm the radio is, and which image it has
+
+The program looks every 5 seconds, in a thread of its own without real-time priority. The samples go on meanwhile, also if the radio takes long for an answer, and so
+does the control socket: it says what was found last. Three things can be there, each one without the others:
+
+| | From | Needs |
+| --- | --- | --- |
+| How warm the radio chip is | The sensor `temp` of UHD | A radio that has it, as the B210 |
+| How warm its FPGA is, and three voltages in it | [fpga_sensors](../../ip/fpga_sensors/docs/fpga_sensors_1_0.md) | An image with this block |
+| Which version of its image the FPGA has | [fpga_version_registers](../../ip/fpga_version_registers/docs/fpga_version_registers_1_0.md), once each time the radio is opened | An image with this block |
+
+What is not there is no problem, and nothing is said about it. The image of Ettus has neither block. **Both blocks are only looked for with `--control`,
+`--channelizer` or `--gps`.** Without them, the program does not ask UHD for the registers.
+
+On the screen there is one line about the image, and the line every 10 seconds ends with the temperatures:
+
+```
+image of the FPGA: v1.2.3-4-g89abcdef-dirty, made 2026-12-28 12:34 UTC
+10.0 s: 0 gaps with 0 samples, 0 of all; 0 overflows, 0 bad packets; levels -24.1 dB -23.8 dB -24.0 dB; radio chip 38.5 C, FPGA 47.2 C
+```
+
+On the socket, an answer has these words after `ok`. Each one can be missing, and then it is not known. A program that is older than this answers with `error`.
+
+| `sensors` | |
+| --- | --- |
+| `opened` | How often the radio was opened. With another number there can be another image in it, so ask for `version` again |
+| `radio_there`, `fpga_there` | 1 if there is such a sensor, and 0 if this radio or this image has none. Missing if nobody knows yet |
+| `radio`, `fpga` | Degrees Celsius of the radio chip and of the FPGA |
+| `fpga_lowest`, `fpga_highest` | Since the image was loaded into the FPGA, also over a new start of this program. For that the image has to reset its [XADC](../../ip/fpga_sensors/docs/fpga_sensors_1_0.md#what-the-xadc-needs) once |
+| `vccint`, `vccaux`, `vccbram`, and each with `_lowest` and `_highest` | Volts |
+| `radio_age`, `fpga_age` | Seconds since they were read. After 30 seconds without new ones they are missing |
+
+| `version` | |
+| --- | --- |
+| `there` | 1 if the image has a version block, 0 if not. Missing if nobody knows yet |
+| `date`, `time`, `release`, `options`, `commit` | The registers of [axil_fpga_version](../../ip/axil_fpga_version/docs/axil_fpga_version_1_0.md), with 8 hexadecimal digits each |
+| `text` | The text in it, up to 1024 characters. Spaces, ends of lines, `%` and all that is no printable ASCII are written as `%20`, so it is up to 3 times as long here |
+
+[fpga_version_1_0.py](../../dsp_coproc_python/fpga_version_1_0.py) reads the second answer: `FpgaVersion.from_answer(line)`.
+
+- **If something cannot be read,** or says what cannot be (values with only zeros or ones, 400 degrees, a sensor that measures nothing new), it is missing until it
+  works again. There is one line about it on the screen, and the samples go on.
+- **While the settings change,** the thread waits. The clock of the radio can change then, and a block RAM in the FPGA, as the one with the text, must not be read
+  at that time.
+- **If the FPGA does not have the name of a block at the first look,** the program does not look again before the radio is opened again.
+- **This has not run with a real radio yet,** only with the stand-in.
 
 ## On a Raspberry Pi 4
 
@@ -375,8 +424,8 @@ It ends with the state "failed" if the radio sends nothing for a second, if UHD 
 
 ## Test
 
-`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change and `test_satellites_1_0.py`
-for the satellites. `test_view_1_0.py` runs the program together with the [view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in
-[stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS receiver, one that receives a carrier, or one with a
-[clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that:
-`make -C software/usrp_source UHD=stand_in`.
+`python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change, `test_satellites_1_0.py`
+for the satellites, and `test_sensors_1_0.py` for the temperatures and the version of the image. `test_view_1_0.py` runs the program together with the
+[view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS
+receiver, one that receives a carrier, one with [sensors and a version](stand_in/fpga_blocks_1_0.hpp), or one with a
+[clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that: `make -C software/usrp_source UHD=stand_in`.

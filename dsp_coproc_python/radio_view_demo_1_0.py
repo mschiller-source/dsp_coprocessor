@@ -28,6 +28,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 import numpy as np
 
@@ -239,6 +240,35 @@ class Sky:
         return text
 
 
+class Board:
+    """The sensors of the radio, which move a little, and the version of its FPGA: the answers of usrp_source to `sensors` and `version`"""
+    VERSION = ("v1.2.3-4-g89abcdef\ncommit 89abcdef0123456789abcdef0123456789abcdef\nmade 2026-12-28 12:34:56 UTC by hand\n"
+               "a radio that is not there\nno Vivado either\n")
+    REGISTERS = {"date": 2026 << 16 | 28 << 8 | 12, "time": 12 << 16 | 34 << 8 | 56, "release": 1 << 16 | 2 << 8 | 3, "options": 0, "commit": 0x89ABCDEF}
+    USUAL = {"fpga": (47.0, 3.0), "vccint": (0.998, 0.004), "vccaux": (1.803, 0.006), "vccbram": (0.999, 0.004)}    # the mean, and how far it goes from there
+
+    def __init__(self, new_image: bool = True):
+        """new_image: False for an FPGA from before there was all this. Then only the radio chip has a temperature"""
+        self.new_image, self.begun, self.lowest, self.highest = new_image, time.time(), {}, {}
+
+    def sensors(self) -> str:
+        def wave(period: float) -> float:
+            return 0.8 * math.sin(passed / period) + 0.2 * math.sin(passed / period * 7.3)
+        passed = time.time() - self.begun
+        words = [f"ok opened=1 radio_there=1 radio={39 + 2 * wave(80):.2f} radio_age={passed % 5:.1f} fpga_there={self.new_image:d}"]
+        for n, (name, (usual, most)) in enumerate(self.USUAL.items() if self.new_image else ()):
+            now = usual + most * wave(60 + 7 * n)
+            self.lowest[name] = min(now, self.lowest.get(name, usual - most / 3))
+            self.highest[name] = max(now, self.highest.get(name, usual + most / 3))
+            words += [f"{name}{end}={value:.4f}" for end, value in (("", now), ("_lowest", self.lowest[name]), ("_highest", self.highest[name]))]
+        return " ".join(words + [f"fpga_age={passed % 5:.1f}"] * self.new_image)
+
+    def version(self) -> str:
+        if not self.new_image:
+            return "ok there=0"
+        return " ".join(["ok there=1", *(f"{name}={value:08x}" for name, value in self.REGISTERS.items()), f"text={quote(self.VERSION)}"])
+
+
 class Refused(Exception):
     """The answer is an error"""
 
@@ -253,6 +283,8 @@ class FakeRadio:
         self.control, self.nmea = folder / "control", folder / "radio.nmea"
         self.size, self.pauses, self.lose, self.bits = size, pauses, lose, bits
         self.maker = np.random.default_rng(seed)
+        self.board: Optional[Board] = Board()                   # None: as a program that is older than these requests
+        self.connections = []
         self.settings = {"mode": mode, "center": USUAL_CENTER, "gain": 50.0, **{f"band{n}": band for n, band in enumerate(USUAL_BANDS)}}
         self.number, self.busy, self.refuse = 0, False, None    # refuse: the next change ends with this text
         self.rings, self.signals = [], []
@@ -274,6 +306,9 @@ class FakeRadio:
         for thread in self.threads:
             thread.join()
         self.listener.close()
+        for connection in self.connections:
+            with contextlib.suppress(OSError):                  # Most have ended already
+                connection.shutdown(socket.SHUT_RDWR)
         self.control.unlink(missing_ok=True)
         self._end(state)
 
@@ -356,6 +391,7 @@ class FakeRadio:
                 connection, _ = self.listener.accept()
             except OSError:
                 return
+            self.connections = [each for each in self.connections if each.fileno() >= 0] + [connection]
             threading.Thread(target=self._answer, args=(connection,), daemon=True).start()
 
     def _answer(self, connection: socket.socket) -> None:
@@ -373,6 +409,8 @@ class FakeRadio:
 
     def command(self, line: str) -> str:
         word, *rest = line.split()
+        if self.board and line.strip() in ("sensors", "version"):
+            return getattr(self.board, word)()
         if word == "set":
             self._set(rest)
         elif word != "state" or rest:

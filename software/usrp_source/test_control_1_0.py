@@ -89,10 +89,10 @@ class Program(unittest.TestCase):
         self.folder = Path(folder.name)
         self.ring, self.memory, self.path = self.folder / "ring", self.folder / "memory", self.folder / "control"
 
-    def start(self, *options, bands: bool = True, **environment) -> subprocess.Popen:
+    def start(self, *options, bands: bool = True, stderr=subprocess.PIPE, **environment) -> subprocess.Popen:
         command = [self.program, "--ring", str(self.ring), "--memory", str(self.memory), "--bytes", str(1 << 24), "--control", str(self.path),
                    "--report", "1e6", *(["--channelizer"] if bands else []), *options]
-        program = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=os.environ | environment)
+        program = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr, text=True, env=os.environ | environment)
         self.addCleanup(program.communicate)
         self.addCleanup(program.kill)
         return program
