@@ -445,14 +445,14 @@ async def counters_with_64_bits(dut):
         bench.whole_offset = (1 << bits) - 300
         set_counter(dut.count, bench.number_offset)
         set_counter(dut.whole, bench.whole_offset - 1 - BEHIND)
-        i, q = noise(rng, 900)
+        i, q = noise(rng, 2000)     # At least 440 results, also if all steps are the largest one of random_step()
 
         def actions():
             if bench.free and rng.random() < 0.05:
                 bench.give(random_step(rng))
         await bench.send(i, q, lambda: rng.random() < 0.8, actions)
         bench.check(i, q)
-        assert len(bench.steps) > 2 and len(bench.found) > 400
+        assert len(bench.steps) > 2 and bench.number_offset + len(bench.found) > (1 << bits) + 100
         bench.number_offset = bench.whole_offset = 0
 
 
