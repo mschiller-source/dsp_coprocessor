@@ -229,8 +229,8 @@ The tab `Recordings` has all recordings in all places, the newest first, also th
 - **`clock corrected`, or `clock not corrected`,** says if the samples have [the error of the oscillator](live_samples.md#was-the-clock-corrected). With a mouse on
   it, one sees the ppm. `clock only partly corrected: 0 to −0.4 ppm` began too early: the correction was still on its way to the value. If nothing is there, nobody
   knows. `Analysis` has the same words beside the file.
-- **`with power saving`:** the FPGA was [saving power](../software/usrp_source/README.md#power-saving), so weak lines at multiples of 0.32 MHz can come from there. It is
-  only there if it was so. Also beside the file in `Analysis`.
+- **`with power saving`:** the FPGA was [saving power](../software/usrp_source/README.md#power-saving), so [some weak lines](../software/usrp_source/README.md#power-saving-on-a-real-radio) can come
+  from there. It is only there if it was so. Also beside the file in `Analysis`.
 - **`Delete`** asks first. It deletes the samples and `recording.json`, and nobody can bring them back. If there is something else in the folder, that stays.
 - **What is not there:** folders without a right `recording.json`. Nobody can get anything of them. If a place is away, the page says so.
 - **With hundreds of thousands of gaps** `recording.json` can have more than 16 MB. Such a recording is in the list and can be deleted, but not downloaded.
@@ -405,9 +405,8 @@ The sensors are not exact either. Those of the FPGA can be wrong by 4 °C and by
 ### A voltage that is a little high
 
 A `VCCINT` or `VCCBRAM` between 1.03 and 1.08 V is normal for the B210 with a Kintex-7 that was tried: the board gives more voltage when the FPGA needs less power.
-Both were 1.008 V with the subchannels, 1.028 V with the full radio, and up to 1.049 V when nothing ran, right after the image was loaded. With `Power saving` it is
-still more, and that is why it is off if nobody asks for it. By calculation that would be about 1.03, 1.05 and 1.07 V, which nobody has measured yet. So this tab can
-say `a little high` with the subchannels too then.
+Both were 1.008 V with the subchannels and 1.028 V with the full radio, and for a moment up to 1.059 V when the radio was opened. With `Power saving` it is more, and
+that is why it is off if nobody asks for it: 1.024 V with the subchannels and 1.042 V with the full radio, so this tab says `a little high` there.
 
 DS182 recommends at most 1.03 V (table 2), and 1.1 V is the absolute maximum (table 1). So this tab says `a little high`, at the value of now and at the highest one.
 From 1.08 V on it is `too high`, and only then the line at the top says so. As the sensor can be wrong by 1 %, 1.08 V can be 1.09 V. That is still below the

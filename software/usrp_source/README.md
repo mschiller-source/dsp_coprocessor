@@ -176,7 +176,8 @@ On the socket, an answer has these words after `ok`. Each one can be missing, an
   at that time.
 - **If the FPGA does not have the name of a block at the first look,** the program does not look again before the radio is opened again.
 - **It works with a real radio,** a B210 clone with a Kintex-7 on a Raspberry Pi 4, for two hours without a lost sample. The FPGA had 41 to 49 °C, and its `VCCINT`
-  1.007 V with the three bands, 1.028 V with the full radio and 1.048 V without samples. The last one is more than the 1.03 V that DS182 recommends.
+  1.007 V with the three bands and 1.028 V with the full radio. Right after the image was loaded, before anything ran, it was 1.048 V for a moment. That is more than the
+  1.03 V that DS182 recommends.
 
 ## On a Raspberry Pi 4
 
@@ -436,16 +437,14 @@ The samples are the same.
 
 Nobody has measured the power on a board.
 
-- **With less load the core voltage of the FPGA goes up,** at least on the B210 with a Kintex-7 that was tried. `VCCINT` was 1.008 V with the bands, 1.028 V with the wide
-  stream and 1.048 V without samples, and its data sheet recommends at most 1.03 V (DS182, table 2). With power saving that would be about 1.03, 1.05 and 1.07 V. This is
-  only calculated from the estimates above. The absolute maximum is 1.1 V.
-- **It can make weak lines in the spectrum,** at multiples of 0.32 MHz: the clocks of these parts come in a pattern then, and the power that the FPGA takes changes with it.
-  Nobody has looked yet whether a radio shows them.
+- **With less load the core voltage of the FPGA goes up,** at least on the B210 with a Kintex-7 that was tried. Its data sheet recommends at most 1.03 V (DS182, table 2),
+  and the absolute maximum is 1.1 V. See the [measurement](#power-saving-on-a-real-radio) below.
+- **It changes the weak lines in the spectrum** that the radio makes itself. Some are only there with it, and others only without it: see below, too.
 - **With `--control`** it can be changed at any time: `set power_saving=on` and `set power_saving=off`. Each change begins [new rings](#other-settings-while-samples-come),
   also in the mode `wide`. If the mode or the correction of the clock changes, it stays as it is.
 - **At the end** the program switches it off, together with the correction, so that the next program finds the FPGA as after a reset. If the radio does not answer then, or
   the program was killed, it stays on until the next program opens the radio, whichever that is: UHD resets the FPGA then. Until then the core voltage can be the one
-  without samples, the highest of the three above.
+  without samples, the highest of all.
 
 | In the answer to `state` | |
 | --- | --- |
@@ -454,7 +453,56 @@ Nobody has measured the power on a board.
 
 If the FPGA cannot do it, `--power-saving on` ends the program, and `set power_saving=on` answers `error` before the samples stop. `off` is always possible.
 
-This was only tried with the stand-in, and not with a real radio.
+### Power saving on a real radio
+
+A B210 clone with a Kintex-7 on a Raspberry Pi 4, two runs with the same steps: one with power saving always off, and one that switched it on five times. `VCCINT` was
+read about 40 times a second.
+
+| Mean of `VCCINT` | Off | On |
+| --- | --- | --- |
+| The bands | 1.008 V | 1.024 V |
+| The bands with the correction | 1.008 V | 1.021 V |
+| The wide stream | 1.026 V | 1.042 V |
+| No samples | 1.028 V | 1.043 V |
+
+![The core voltage over the time, with power saving always off and switched on five times](../../docs/power_saving_voltage.png)
+
+- **The highest single value** with power saving was 1.048 V. Without it there had been 1.059 V for a moment, at some start of the radio.
+- **The FPGA** was 1 to 2 °C cooler, but only 12 to 20 s after each change. Nobody has waited for the end of that.
+- **No sample of the bands was lost,** and a change took 0.11 s. The wide stream had two gaps of about 35 ms in each of the two runs, so they do not come from power
+  saving. The sensors were read much more often than usual.
+
+These lines changed. The numbers are dB-Hz over the noise beside the line, within 3 kHz, at a gain of 70 dB with an antenna. They come from 16 recordings of 6 s: 4 with
+power saving, 4 without it in between, and 8 of the other run. A line is only here if it was stronger in all recordings of one kind than in all of the other kind, if it
+changed by 4 dB or more, and if it had at least 25 dB-Hz in one of them. "–" is 20 or less.
+
+| MHz | Off | On | |
+| --- | --- | --- | --- |
+| 1600.000 | 63 | 54 | 8 times the 200 MHz of the FPGA |
+| 1599.480 and 1600.520 | 47 | 26 and – | 0.520 MHz beside 1600 |
+| 1599.669 and 1600.331 | 22 and 27 | 39 and 37 | 0.331 MHz beside 1600, with weaker ones up to 20 kHz around them |
+| 1598.959 and 1601.041 | 32 and 31 | 27 | 1.041 MHz beside 1600, twice the 0.520 |
+| 1598.586, 1598.595 | 31, 27 | 25, 23 | |
+| 1602.880, 1597.440 | 30, 28 | 26, 23 | |
+| 1599.496, 1601.146 | 26, 25 | 22, 21 | |
+| 1603.108 | 22 | 28 | |
+| 1601.062 | 21 | 26 | |
+| 1561.439 | – | 30 | |
+| 1561.133 | 22 | 26 | |
+| 1561.150 | 26 | 22 | |
+| 1562.020, 1563.022, 1563.219 | 25 to 26 | – | Not steady without power saving either: 21 to 32 |
+| 1573.942 | 25 | 29 | |
+| 1580.229 | – | 26 | |
+| 1581.368 | 22 | 27 | |
+
+![The change of the spectrum near 1600 MHz with power saving, and the same without it as a check](../../docs/power_saving_lines.png)
+
+- **Near 1600 MHz the strongest lines get weaker with power saving,** and two others come up that are weaker than those were. In the other two bands all changes are small.
+- **Why 0.520 and 0.331 MHz** is not known. It could be the switching frequency of a supply on the board, if that one goes down with less load. That is a guess.
+- **No new line is at a multiple of 0.32 MHz,** where the pattern of the clocks would have it by calculation. 1597.440, 1600.000 and 1602.880 MHz are such multiples, but
+  they get weaker.
+- **The same with it and without it:** 1560.000 MHz with 65 dB-Hz (39 times 40 MHz), and a line about every 7.59 kHz in all three bands. Each 16th of them is the
+  strongest, with 36 to 42 dB-Hz. Nobody knows where those come from, and it can be something outside of the radio.
 
 ## Without a KR260, on a PC
 

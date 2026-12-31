@@ -58,7 +58,8 @@ have clocks of their own: that of 200 MHz, each through a BUFGCE in this block. 
 - **After a reset it is off,** and it only comes on when software asks for it. There are two reasons not to save:
   - **The load is what it always was.** On some boards the core voltage of the FPGA goes up when it draws less.
   - **The clocks have no pattern.** The pauses repeat every 3.125 µs, and so does the power that the FPGA draws. That could make weak lines at multiples of 0.32 MHz in the spectrum of a radio on
-    the same board. Nobody has measured that yet. The samples have this pattern in both cases.
+    the same board. On a B210 with a Kintex-7 there were none, but [other weak lines](../../../software/usrp_source/README.md#power-saving-on-a-real-radio) came and went with
+    power saving. The samples have this pattern in both cases.
 - **The samples are the same with it and without it,** with the same N, S and T. Only the clock in which a sample comes out differs. With power saving it is later:
   in the simulations 42 to 721 clocks of the radio (0.7 to 12 µs) at 61.44 MHz, and up to half a block with a slow radio.
 - **Is it there?** Bit 9 of the status says so. It is 0 with `g_power_saving = false`, and in version 1.0. A refused write alone does not say it, as `i_run` can be the reason too.
