@@ -181,7 +181,7 @@ python scripts/generate_timing.py             # draws the .svg files from them
 
 The jobs with the three simulators are divided into the seven `PARTS` of `run.py`, each a job of its own: `signals` has the slow tests of the whole coprocessor at its full size. With GHDL these take 70 to 90 minutes each. They run at the same time, for which that job needs a runner with 16 threads and the tag `fpga-16-threads`. With GHDL `correction` needs it too: its tests together are about 20 hours of simulation on a slow computer.
 
-All other jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free. If no runner is on, GitLab gives up after one to three hours, and the pipeline fails.
+`lint` has the `light` tag, for any runner that can start the image. All other jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free. If no runner is on, GitLab gives up after one to three hours, and the pipeline fails.
 
 **A bitstream for a board comes from a tag** such as `v1.2.3`, on a commit whose pipeline on `main` has passed. Before that, start its `questa_sim` and `ghdl_sim` too, because each simulator can find a mistake that the others do not show. Then `git tag -a v1.2.3 -m "..." && git push origin v1.2.3`. The version is in the bitstream then. GitLab keeps every archive with a bitstream for good, but only the one of a tag is easy to find again.
 

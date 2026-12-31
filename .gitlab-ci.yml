@@ -47,6 +47,8 @@ default:
 
 lint:
   stage: lint
+  tags:
+    - light  # it needs no tools of Xilinx or Siemens, so a small computer can take it
   script:
     - ruff check .
     - python scripts/check_testbenches.py
