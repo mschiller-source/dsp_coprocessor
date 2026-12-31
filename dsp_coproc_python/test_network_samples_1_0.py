@@ -88,8 +88,8 @@ def take(connection: socket.socket) -> Optional[tuple]:
     return kind, ring, first, count, data, unlisted, by_radio
 
 
-def ring_of_sender(rate=64000.0, center=1.5e9, begin=2.0, capacity=1 << 20, repeat=4096, bits=8, size=2):
-    return struct.pack("<3dQ4I2Q16s", rate, center, begin, capacity, repeat, bits, size, 0, 77, 78, b"boot")
+def ring_of_sender(rate=64000.0, center=1.5e9, begin=2.0, capacity=1 << 20, repeat=4096, bits=8, size=2, connector=0):
+    return struct.pack("<3dQ4I2Q16s", rate, center, begin, capacity, repeat, bits, size, connector, 77, 78, b"boot")
 
 
 def answer_to(listener: socket.socket, *messages, then: Optional[list] = None) -> Optional[tuple]:
@@ -296,7 +296,8 @@ class Case(unittest.TestCase):
         late = []
         for n, ring in enumerate(rings):
             source, first = radio.rings[n], self.first(radio, ring, n)
-            self.assertEqual((ring.rate, ring.center, ring.bits, ring.repeat), (source.rate, source.center, source.bits, source.repeat))
+            self.assertEqual((ring.rate, ring.center, ring.bits, ring.repeat, ring.connector),
+                             (source.rate, source.center, source.bits, source.repeat, source.connector))
             begin, end = max(0, ring.written - ring.capacity), ring.written
             got = np.concatenate([ring.read(start, min(ring.repeat, end - start)) for start in range(begin, end, ring.repeat)]).reshape(-1, 2)
             gaps = [(max(0, start - first), min(end, start + count - first)) for start, count in radio.gaps[n]]
@@ -450,6 +451,38 @@ class Way(Asks):
         self.check(radio, [ring])
         self.assertEqual((ring.rate, ring.state), (192000.5, ENDED))
         self.assertEqual(ring.capacity, ((1 << 18) - 4096) // 64 * 64)
+
+    def test_connectors(self):
+        """Where the samples came into the radio is said on the other side too, also with a number that these programs do not know"""
+        for connectors in ((1, 2, 3), (4, 5, 0)):
+            with self.subTest(connectors=connectors):
+                radio = self.radio(connectors=connectors)
+                with radio.running():
+                    sender, port = self.send()
+                    said = b""
+                    while not said:     # It has not found the rings yet
+                        with socket.create_connection((HOST, port), LONG) as connection:
+                            said = take(connection)[4]
+                        time.sleep(0.02)
+                    self.assertEqual([ring[6:8] for ring in struct.iter_unpack("<3dQ4I2Q16s", said)], [(2, connector) for connector in connectors])
+                    receiver, rings = self.receive(port, "--seconds", 0.1), self.rings()
+                    self.ended(receiver)
+                self.check(radio, rings)
+                self.assertEqual(tuple(ring.connector for ring in rings), connectors)
+                self.stopped(sender)
+                for path in self.down.iterdir():
+                    path.unlink()
+
+    def test_old_sender(self):
+        """It says 0 where the connector is"""
+        with socket.create_server((HOST, 0)) as listener:
+            listener.settimeout(LONG)
+            receiver = self.receive(listener.getsockname()[1])
+            answer_to(listener, message(HELLO, ring_of_sender(), 1, first=1), then=[
+                message(START, struct.pack("<Q", 100), 1), message(SAMPLES, bytes(16), 0, first=100, count=8), message(END, count=ENDED)])
+            ring, = self.rings(1)
+            self.ended(receiver, 4)
+        self.assertEqual((ring.written, ring.connector), (8, 0))
 
     def test_rings_that_begin_later(self):
         """Sample 0 has another time in each on the way in. On the other side it is the same one"""
@@ -1325,7 +1358,7 @@ class Users(Case):
 
     def test_record_samples(self):
         """At the end of the way. The rings there hold 1.4 s, so they are written over in this time"""
-        radio = self.radio(rates=(0.768e6, 0.256e6, 0.512e6))
+        radio = self.radio(rates=(0.768e6, 0.256e6, 0.512e6), connectors=(3, 3, 3))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         with radio.running(0.005):
@@ -1339,7 +1372,7 @@ class Users(Case):
                 radio.lost()
             self.ended(recorder)
         found = json.loads((Path(folder.name) / "recording" / "recording.json").read_text(encoding="ascii"))
-        self.assertEqual((found["state"], found["seconds"]), ("complete", 2))
+        self.assertEqual((found["state"], found["seconds"], found["connector"]), ("complete", 2, "B-RX2"))
         for n, entry in enumerate(found["files"]):
             self.assertEqual((entry["format"], entry["rate"], entry["center"], entry["lost_by_recorder"]), ("sc8", rings[n].rate, CENTERS[n], []))
             first = round(entry["begin"] * entry["rate"])

@@ -13,6 +13,7 @@ samples. software/sample_ring/sample_ring_1_0.h describes all of it.
 """
 import ctypes
 import functools
+import itertools
 import os
 from typing import NamedTuple, Optional, Union
 
@@ -28,7 +29,8 @@ _U32, _U64, _POINTER = ctypes.c_uint32, ctypes.c_uint64, ctypes.c_void_p
 
 class Config(ctypes.Structure):
     """sample_ring_config"""
-    _fields_ = [("rate", ctypes.c_double), ("center", ctypes.c_double), ("repeat", _U32), ("bits", _U32), ("begin", ctypes.c_double)]
+    _fields_ = [("rate", ctypes.c_double), ("center", ctypes.c_double), ("repeat", _U32), ("bits", _U32), ("begin", ctypes.c_double),
+                ("connector", _U32)]
 
 
 class Gap(NamedTuple):
@@ -74,6 +76,7 @@ def _library() -> ctypes.CDLL:
             ("sample_ring_done_by_device", None, (_POINTER, _U64)),
             ("sample_ring_end", None, (_POINTER, ctypes.c_int)),
             ("sample_ring_settings", Config, (_POINTER,)),
+            ("sample_ring_connector_name", ctypes.c_char_p, (_U32,)),
             ("sample_ring_capacity", _U64, (_POINTER,)),
             ("sample_ring_written", _U64, (_POINTER,)),
             ("sample_ring_ended", ctypes.c_int, (_POINTER,)),
@@ -87,6 +90,18 @@ def _library() -> ctypes.CDLL:
         function = getattr(library, name)
         function.restype, function.argtypes = result, arguments
     return library
+
+
+def connector_name(number: int) -> Optional[str]:
+    """Of the radio, such as B-RX2. None if nobody has said it (0), or if this number is not known"""
+    name = _library().sample_ring_connector_name(number)
+    return name and name.decode()
+
+
+@functools.cache
+def connector_names() -> tuple:
+    """All that there are, in the order of their numbers from 1 on"""
+    return tuple(itertools.takewhile(bool, map(connector_name, itertools.count(1))))
 
 
 def _failed(what: str) -> OSError:
@@ -116,16 +131,17 @@ class SampleRing:
             self._close_memory()
             raise problem
         settings = self.library.sample_ring_settings(self.ring)
-        self.rate, self.center, self.repeat, self.bits, self.begin = (getattr(settings, name) for name, _ in Config._fields_)
+        self.rate, self.center, self.repeat, self.bits, self.begin, self.connector = (getattr(settings, name) for name, _ in Config._fields_)
         self.capacity = self.library.sample_ring_capacity(self.ring)
 
     @classmethod
     def create(cls, file: str, memory: Union[str, RingMemory], rate: float, center: float, repeat: int, bits: int = 16, size: int = 0,
-               cached: bool = True, begin: float = 0.0, offset: int = 0):
+               cached: bool = True, begin: float = 0.0, offset: int = 0, connector: int = 0):
         """memory: a device, a file, or what is in this program already
         begin: seconds, the time of sample 0
-        size: bytes. It has to be there for a file. For a part of a device it can be, with the offset of this part"""
-        return cls(file, memory, Config(rate, center, repeat, bits, begin), offset, size, cached)
+        size: bytes. It has to be there for a file. For a part of a device it can be, with the offset of this part
+        connector: of the radio, see connector_name()"""
+        return cls(file, memory, Config(rate, center, repeat, bits, begin, connector), offset, size, cached)
 
     @classmethod
     def open(cls, file: str, memory: Union[str, RingMemory], cached: bool = True):

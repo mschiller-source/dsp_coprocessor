@@ -32,7 +32,8 @@ typedef struct {
 /* What is in the file. Only the writer changes it. The numbers of samples never go back, and 64 bits are enough for 10000 years */
 typedef struct {
     uint64_t magic;
-    uint32_t version, repeat, bits, unused;
+    uint32_t version, repeat, bits;
+    uint32_t connector;                      /* This was not used before either, and 0 */
     double rate, center, begin;
     uint64_t capacity, address;
     _Atomic uint32_t state;
@@ -112,6 +113,7 @@ sample_ring *sample_ring_create(const char *file, const sample_ring_memory *memo
     shared->version = VERSION;
     shared->repeat = config->repeat;
     shared->bits = config->bits;
+    shared->connector = config->connector;
     shared->rate = config->rate;
     shared->center = config->center;
     shared->begin = config->begin;
@@ -252,7 +254,12 @@ void sample_ring_end(sample_ring *ring, sample_ring_state state) {
 
 sample_ring_config sample_ring_settings(const sample_ring *ring) {
     const control *shared = ring->shared;
-    return (sample_ring_config){shared->rate, shared->center, shared->repeat, shared->bits, shared->begin};
+    return (sample_ring_config){shared->rate, shared->center, shared->repeat, shared->bits, shared->begin, shared->connector};
+}
+
+const char *sample_ring_connector_name(uint32_t number) {
+    static const char *const names[] = {NULL, "A-TXRX", "A-RX2", "B-RX2", "B-TXRX"};
+    return number < sizeof names / sizeof names[0] ? names[number] : NULL;
 }
 
 uint64_t sample_ring_capacity(const sample_ring *ring) {

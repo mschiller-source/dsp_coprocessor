@@ -311,7 +311,7 @@ static int same_instant(const sample_message_ring *rings, int number, const uint
     int64_t origins[MOST_RINGS];
     char problem[256];
     for (int n = 0; n < number; n++)
-        configs[n] = (sample_ring_config){rings[n].rate, rings[n].center, rings[n].repeat, rings[n].bits, rings[n].begin};
+        configs[n] = (sample_ring_config){rings[n].rate, rings[n].center, rings[n].repeat, rings[n].bits, rings[n].begin, rings[n].connector};
     if (!find_units(number, names, configs, units, origins, problem, sizeof problem))
         return 0;
     const int64_t position = ((int64_t)first[0] - origins[0]) / (int64_t)units[0];
@@ -336,7 +336,7 @@ static int make_rings(receiver *it, const sample_message_ring *rings, int number
         it->parts[n] = (memory_part){&it->memory.ring, offset};
         const sample_ring_memory memory = {(uint8_t *)it->memory.ring.data + offset, bytes, it->memory.ring.address + offset,
                                            it->memory.ring.sync_for_device ? sync_part : NULL, &it->parts[n]};
-        const sample_ring_config config = {rings[n].rate, rings[n].center, rings[n].repeat, rings[n].bits, begin};
+        const sample_ring_config config = {rings[n].rate, rings[n].center, rings[n].repeat, rings[n].bits, begin, rings[n].connector};
         char file[4096];
         const int length = number > 1 ? snprintf(file, sizeof file, "%s-%d", name, n) : snprintf(file, sizeof file, "%s", name);
         it->rings[n] = length < (int)sizeof file ? sample_ring_create(file, &memory, &config) : NULL;

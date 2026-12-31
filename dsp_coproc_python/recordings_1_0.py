@@ -33,6 +33,8 @@ from urllib.parse import quote, unquote
 
 import numpy as np
 
+from dsp_coproc_python.sample_ring_1_0 import connector_names
+
 RECORDER = Path(__file__).resolve().parents[1] / "build" / "software" / "record_samples"
 DESCRIPTION, NEW_DESCRIPTION, PROGRAM, VERSION = "recording.json", "recording.json.new", "record_samples", 1
 KEEP = 1e9                                 # bytes that stay free on each place: it can be the disk that the computer itself needs. record_samples sees to it
@@ -69,6 +71,7 @@ SAID = re.compile(r"(\d+) s: up to ([\d.]+) s behind, and the rings and the buff
                   + CORRECTED)
 AT_THE_END = re.compile(r"([\d.]+) s in .*; lost by the radio ([\d.]+) s in (\d+) gaps, by the recorder ([\d.]+) s" + CORRECTED)
 WHY = re.compile(r"(?:complete|record_samples: stopped early): (.*)")
+ANTENNA = re.compile(r"[\w.-]{1,20}", re.ASCII)                 # its name, as record_samples and usrp_source --connected allow it
 UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", re.ASCII)
 RANGE = re.compile(r"\s*bytes\s*=\s*(\d{0,20})\s*-\s*(\d{0,20})\s*", re.ASCII | re.IGNORECASE)
 
@@ -143,7 +146,8 @@ class Recording:
             raise ValueError(word)
 
         try:
-            content = json.loads(text.partition(b'"files"')[0] + b'"files": []}' if large else text, parse_constant=refuse)
+            # An antenna can have the name `files` too
+            content = json.loads(text.partition(b'"files": [')[0] + b'"files": []}' if large else text, parse_constant=refuse)
         except RecursionError:
             raise ValueError("too deep") from None
         try:
@@ -160,6 +164,10 @@ class Recording:
             self.power_saving = content.get("power_saving")     # in the FPGA of the radio. None as above
             if not isinstance(self.power_saving, (bool, type(None))):
                 raise ValueError("wrong entries")
+            # None: nobody knows, or a later program writes something that this one does not know. All the rest is good then
+            connector, antenna = content.get("connector"), content.get("antenna")
+            self.connector = connector if connector in connector_names() else None
+            self.antenna = antenna if self.connector and isinstance(antenna, str) and ANTENNA.fullmatch(antenna) else None
             stamp = datetime.datetime.strptime(self.utc, "%Y-%m-%dT%H:%M:%S.%fZ").strftime("%Y-%m-%d_%H%M%SZ")
             self.description, self.files = f"{stamp}_{DESCRIPTION}", []
             self.lost_by_radio = self.lost_by_recorder = 0.0
@@ -172,7 +180,7 @@ class Recording:
                 radio, recorder = ([_missing(*gap) for gap in entry[name]] for name in ("lost_by_radio", "lost_by_recorder"))
                 self.lost_by_radio, self.lost_by_recorder = max(self.lost_by_radio, sum(radio) / rate), max(self.lost_by_recorder, sum(recorder) / rate)
                 self.gaps = max(self.gaps, len(radio) + _number(entry["unlisted_gaps_of_radio"], 0, 1 << 60, (int,)))
-                name = f"{stamp}_{megahertz(center)}MHz_{f'{rate / 1e6:.6f}'.rstrip('0').rstrip('.')}MSPS"
+                name = f"{stamp}_{megahertz(center)}MHz_{f'{rate / 1e6:.6f}'.rstrip('0').rstrip('.')}MSPS{f'_{self.connector}' if self.connector else ''}"
                 double = sum(file.download.startswith(name) for file in self.files)
                 self.files.append(File(entry["name"], 2 if entry["format"] == "sc8" else 4, rate, center, samples,
                                        f"{name}{f'_{double + 1}' if double else ''}.sc8"))
@@ -452,6 +460,7 @@ class Place:
                 "seconds": round(recording.seconds, 3), "state": state, "reason": reason,
                 "problem": ", and ".join(problems) or None, "lost_by_radio": round(recording.lost_by_radio, 6), "gaps": recording.gaps,
                 "lost_by_recorder": round(recording.lost_by_recorder, 6), "clock_correction": recording.clock_correction, "power_saving": recording.power_saving,
+                "connector": recording.connector, "antenna": recording.antenna,
                 "bytes": sum(2 * file.samples for file in files),
                 "files": [{"channel": BANDS.get(file.rate), "center": file.center, "rate": file.rate, "bytes": 2 * file.samples, "name": file.download,
                            "url": f"{url}/{file.name}"} for file in files],

@@ -37,12 +37,13 @@ def samples(first: int, count: int, bits: int) -> np.ndarray:
 class Radio:
     """Writes three rings, a batch at a time"""
 
-    def __init__(self, folder: Path, bits: int = 8, size: int = 1 << 23, begins: tuple = (0.0, 0.0, 0.0), rates: tuple = RATES):
+    def __init__(self, folder: Path, bits: int = 8, size: int = 1 << 23, begins: tuple = (0.0, 0.0, 0.0), rates: tuple = RATES,
+                 connectors: tuple = (0, 0, 0)):
         self.names, self.memory, self.bits, self.lock = [f"{folder}/ring-{n}" for n in range(3)], f"{folder}/memory", bits, threading.Lock()
         self.rings, offset = [], 0
-        for name, rate, center, begin, batch in zip(self.names, rates, CENTERS, begins, BATCH):
+        for name, rate, center, begin, batch, connector in zip(self.names, rates, CENTERS, begins, BATCH, connectors):
             part = size * batch // sum(BATCH) // 256 * 256
-            self.rings.append(SampleRing.create(name, self.memory, rate, center, 4096, bits, part, False, begin, offset))
+            self.rings.append(SampleRing.create(name, self.memory, rate, center, 4096, bits, part, False, begin, offset, connector))
             offset += part
 
     def close(self) -> None:
@@ -1020,6 +1021,54 @@ class Corrected(Case):
                     self.assertNotIn("saving", output)
                     if expected is not None:
                         self.assertLess(list(found).index("power_saving"), list(found).index("files"))
+
+    def test_connector(self):
+        """It is that of the rings, whoever is asked and whatever is said there: a change may be on its way. One that nobody knows is not said"""
+        self.says("correct=off connector=A-RX2 connectors=A-TXRX,A-RX2,B-RX2,B-TXRX connected=A-RX2:GNSS:30")
+        for connectors, expected in (((1, 1, 1), "A-TXRX"), ((2, 2, 2), "A-RX2"), ((3, 3, 3), "B-RX2"), ((4, 4, 4), "B-TXRX"), ((0, 0, 0), None),
+                                     ((5, 5, 5), None), ((2, 2, 3), None), ((0, 2, 2), None)):
+            for control in (True, False):
+                with self.subTest(connectors=connectors, control=control), self.radio(connectors=connectors).running():
+                    self.folder = self.folder.with_name(f"{connectors} {control}")
+                    self.ended(self.start(*(("--control", self.shared / "control") if control else ()), "--seconds", 0.01))
+                    found = self.description()
+                    self.assertEqual((found.get("connector"), "connector" in found), (expected, expected is not None))
+                    self.assertEqual("clock_correction" in found, control)
+                    self.assertEqual(found.get("antenna"), "GNSS" if control and expected == "A-RX2" else None)
+                    if expected:        # The view reads only the beginning of a long one
+                        self.assertLess(list(found).index("connector"), list(found).index("files"))
+
+    def test_antenna(self):
+        """The name that somebody has given to the one at the connector of the rings"""
+        most = "Aa0.-_" + "x" * 14
+        with self.radio(connectors=(3, 3, 3)).running():
+            for number, (connected, expected) in enumerate((
+                    ("B-RX2:900_MHz", "900_MHz"), ("A-RX2:GNSS:30,B-RX2:900_MHz", "900_MHz"), ("B-RX2:2.4_GHz:12.5,A-RX2:GNSS:30", "2.4_GHz"),
+                    (f"A-TXRX:B-RX2,B-RX2:{most}:0,B-TXRX:x", most), ("A-RX2:GNSS:30", None), ("B-RX2", None), ("B-RX2:", None), ("B-RX2::30", None), ("", None),
+                    (",,:,", None), ("B-RX", None), ("B-RX22:x", None), ("AB-RX2:x", None), (f"B-RX2:{most}x", None), ('B-RX2:x"y', None), ("B-RX2:\\", None),
+                    ("B-RX2:\u00fc", None))):
+                with self.subTest(connected=connected):
+                    self.says(f"correct=off power_saving=on connector=A-RX2 connected={connected}")
+                    found, _ = self.record("--seconds", 0.01, name=f"antenna {number}")
+                    self.assertEqual((found["connector"], found.get("antenna"), "antenna" in found), ("B-RX2", expected, expected is not None))
+                    if expected:
+                        self.assertLess(list(found).index("antenna"), list(found).index("files"))
+            self.says("correct=off")
+            self.assertNotIn("antenna", self.record("--seconds", 0.01, name="old")[0])
+
+    def test_antenna_of_the_next_program(self):
+        """It has another one at this connector, and is the first that says anything. That was after the last sample of these rings"""
+        radio, talker = self.radio(connectors=(2, 2, 2)), self.says("correct=off power_saving=on connected=A-RX2:900_MHz")
+        good, talker.answers = talker.answers, lambda _: "error"
+        program = self.start("--control", self.shared / "control", "--silence", 6)
+        with radio.running():
+            self.begun(program, 0.5)
+        talker.answers, heard = good, len(talker.heard)
+        self.until(lambda: len(talker.heard) >= heard + 2)
+        radio.end()
+        self.ended(program)
+        found = self.check(radio)
+        self.assertEqual([found.get(name) for name in ("connector", "antenna", "power_saving", "clock_correction")], ["A-RX2", None, None, None])
 
     def test_on_its_way(self):
         """In the fast gear, and not near to what GPS says, or GPS has said nothing. One such answer is enough, whatever comes later"""

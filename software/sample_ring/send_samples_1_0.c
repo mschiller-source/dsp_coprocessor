@@ -169,7 +169,7 @@ static int greet(sender *it) {
         const sample_ring_state state = sample_ring_ended(ring->ring);
         hello.header.count = state > hello.header.count ? state : hello.header.count;
         hello.rings[n] = (sample_message_ring){ring->config.rate, ring->config.center, ring->config.begin, ring->capacity, ring->config.repeat, ring->config.bits,
-                                               it->streams[n].bytes, 0, ring->inode, ring->made, {0}};
+                                               it->streams[n].bytes, ring->config.connector, ring->inode, ring->made, {0}};
         memcpy(hello.rings[n].boot, it->boot, sizeof it->boot);
     }
     const uint32_t bytes = (uint32_t)((size_t)it->rings.number * sizeof hello.rings[0]);

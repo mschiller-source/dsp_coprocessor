@@ -9,7 +9,7 @@
  *     take    takes the samples out of the rings into the buffer, in the format of the files. When that is full it waits, and the rings are a second one
  *     store   writes the buffer into the files. It waits when they take no more
  *     keep    gets what is in the files onto the disk and its memory back, and then writes into recording.json how much that is
- *     ask     only with --control: what the program with the radio says about the correction of its clock
+ *     ask     only with --control: what the program with the radio says: about the correction of its clock, and more
  *
  * All files go on by steps of the same time. It is counted in the units of ring_reader_1_0.h, from the beginning of the files on.
  */
@@ -53,6 +53,7 @@ static const double BUFFER = 256; /* MB, if nobody says how much. But no more th
 static const double SHARE = 0.75; /* of the memory that is available: more than that the buffer never gets */
 static const double ASK = 1.0;    /* seconds from one question to the program with the radio to the next, and for its answer */
 static const double NEAR = 0.05;  /* ppm: so near to what GPS says, the correction has arrived. usrp_source takes the same number: correction::far */
+enum { ANTENNA = 20 };            /* letters that the name of an antenna can have, as in usrp_source --connected */
 static const char DESCRIPTION[] = "recording.json", NEW_DESCRIPTION[] = "recording.json.new";
 
 typedef struct {
@@ -80,13 +81,14 @@ typedef struct {
     uint64_t position, place, units; /* place: from the beginning of the buffer */
 } piece;
 
-/* What the program with the radio has said about the correction of its clock, and about power saving in its FPGA */
+/* What the program with the radio has said about the correction of its clock, about power saving in its FPGA, and about the antenna */
 typedef struct {
     uint64_t units;                  /* that were there when the answer had come. If there are more in the files, it was about these samples */
     const char *mode;                /* off, gps or fixed */
     double ppm;                      /* that were in use, if it is not off */
     int unsettled;                     /* with gps: it was not there yet, or GPS had not measured anything. Also if that is only true for an answer before */
     int power_saving;                /* 1: on, 0: off, -1: this program is older than that */
+    char antenna[ANTENNA + 1];       /* the name of the one at the connector of these rings, or "" */
 } correction;
 
 typedef struct {
@@ -95,6 +97,7 @@ typedef struct {
     int number;
     const char *folder;
     int directory, made_folder, made_description;
+    uint32_t connector;             /* of all rings, or 0. The program with the radio is not asked for it: it may use the next one already */
     double unit;                    /* seconds */
     uint64_t step;                  /* units */
     double utc;                     /* of the first sample, by the clock of this computer */
@@ -156,7 +159,7 @@ static _Noreturn void usage(int code) {
           "  --keep BYTES       ends when no more than that is free on the disk, also if other programs have filled it\n"
           "  --parent PID       ends as with SIGINT when the program that has started this one, with this process ID, has ended or was killed\n"
           "  --control PATH     the socket of the program that writes these rings, usrp_source --control. Then recording.json also says if the clock\n"
-          "                     of the samples was corrected, and if the FPGA of the radio was saving power\n"
+          "                     of the samples was corrected, if the FPGA of the radio was saving power, and the name of the antenna\n"
           "\n"
           "It ends with 0 if the recording is complete, with 3 if it is, but this program was too slow for some of the samples or to note all\n"
           "that the radio has lost, and with 1 if it has stopped early or could not begin.\n",
@@ -247,11 +250,13 @@ static void plan(recording *it, uint32_t format) {
         refuse(it, "%s", problem);
     it->unit = it->rings.unit;
     it->step = UINT64_MAX;
+    it->connector = it->rings.rings[0].config.connector;
     for (int n = 0; n < it->number; n++) {
         const ring_reader *ring = &it->rings.rings[n];
         stream *from = &it->streams[n];
         from->ring = ring->ring;
         from->config = ring->config;
+        it->connector = from->config.connector == it->connector ? it->connector : 0;
         from->capacity = ring->capacity;
         from->unit = ring->unit;
         from->bytes = format ? format : from->config.bits <= 8 ? 2 : SAMPLE_BYTES;
@@ -472,13 +477,29 @@ static double ppm_in(const char *text) {
     return end != text && !*end && fabs(value) < 1000 ? value + 0.0 : NAN; /* so that it is never -0 */
 }
 
+/* The name of the antenna at this connector, or "". list: such as A-RX2:GNSS:30,B-RX2:900_MHz, where 30 is a gain. It is written over */
+static void find_antenna(char *list, const char *connector, char name[ANTENNA + 1]) {
+    char *rest = NULL;
+    const size_t length = strlen(connector);
+    name[0] = 0;
+    for (const char *entry = strtok_r(list, ",", &rest); entry; entry = strtok_r(NULL, ",", &rest)) {
+        if (strncmp(entry, connector, length) || entry[length] != ':')
+            continue;
+        const char *from = entry + length + 1;
+        const size_t letters = strspn(from, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_"); /* so it can be in recording.json as it is */
+        if (letters <= ANTENNA && (!from[letters] || from[letters] == ':'))
+            snprintf(name, ANTENNA + 1, "%.*s", (int)letters, from);
+        return;
+    }
+}
+
 /* 0 if nobody knows: no program answers, or it is older than the word `correct` */
 static int ask_for_correction(const recording *it, correction *said) {
-    char answer[4096], *rest = NULL;
+    char answer[4096], *rest = NULL, *connected = NULL;
     const char *mode = "", *correct = "", *ppm = "", *gear = "", *measured = "", *power_saving = "";
     if (!get_state(it, answer, sizeof answer))
         return 0;
-    const char *word = strtok_r(answer, " \r", &rest);
+    char *word = strtok_r(answer, " \r", &rest);
     if (!word || strcmp(word, "ok"))
         return 0;
     while ((word = strtok_r(NULL, " \r", &rest))) {
@@ -494,6 +515,8 @@ static int ask_for_correction(const recording *it, correction *said) {
             measured = word + 10;
         else if (!strncmp(word, "power_saving=", 13))
             power_saving = word + 13;
+        else if (!strncmp(word, "connected=", 10))
+            connected = word + 10;
     }
     said->ppm = ppm_in(ppm);
     const int known = !isnan(said->ppm);
@@ -508,6 +531,9 @@ static int ask_for_correction(const recording *it, correction *said) {
     /* In the fast gear it is on its way to the value. But if there are no more pulses then, as in a tunnel, it stays in this gear when it is there */
     said->unsettled = !strcmp(said->mode, "gps") && !strcmp(gear, "fast") && !(fabs(said->ppm - ppm_in(measured)) <= NEAR);
     said->power_saving = !*power_saving ? -1 : !strcmp(power_saving, "on");
+    const char *connector = sample_ring_connector_name(it->connector);
+    if (connected && connector)
+        find_antenna(connected, connector, said->antenna);
     return 1;
 }
 
@@ -524,7 +550,7 @@ static void note(recording *it, correction said) {
 static void *ask(void *argument) {
     recording *it = argument;
     for (double next = now() + ASK; !atomic_load(&it->over); pause_for(0.05)) {
-        correction said;
+        correction said = {.units = 0};
         if (now() < next)
             continue;
         next = now() + ASK;
@@ -794,6 +820,10 @@ static int describe(recording *it, const char *state, const char *reason) {
     }
     if (last && it->first_said.power_saving >= 0) /* Another choice means new rings, so it stays the same in a recording */
         fprintf(out, "\"power_saving\": %s,\n ", it->first_said.power_saving ? "true" : "false");
+    if (sample_ring_connector_name(it->connector))
+        fprintf(out, "\"connector\": \"%s\",\n ", sample_ring_connector_name(it->connector));
+    if (last && *it->first_said.antenna)
+        fprintf(out, "\"antenna\": \"%s\",\n ", it->first_said.antenna);
     fputs("\"files\": [", out);
     for (int n = 0; n < it->number; n++) {
         stream *from = &it->streams[n];

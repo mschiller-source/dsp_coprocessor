@@ -6,6 +6,7 @@ import errno
 import multiprocessing
 import os
 import signal
+import struct
 import subprocess
 import tempfile
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from dsp_coproc_python.c_library_1_0 import SOFTWARE
-from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, KNOWN_GAPS, RUNS, Gap, RingMemory, SampleRing, SamplesOverwritten
+from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, KNOWN_GAPS, RUNS, Gap, RingMemory, SampleRing, SamplesOverwritten, connector_name, connector_names
 
 RATE, CENTER = 56e6, 1582.5e6
 
@@ -69,6 +70,21 @@ class Ring(Case):
         reader = self.open()
         self.assertEqual((reader.rate, reader.center, reader.repeat, reader.bits, reader.capacity), (RATE, CENTER, 128, 8, 1024))
         self.assertEqual((reader.written, reader.state, reader.missing, reader.gaps()), (0, RUNS, (0, 0), []))
+
+    def test_connector(self):
+        """It is in a place of the file where older programs always have 0. A number that nobody knows goes through, and has no name"""
+        self.assertEqual(connector_names(), ("A-TXRX", "A-RX2", "B-RX2", "B-TXRX"))
+        for number, name in enumerate((None, "A-TXRX", "A-RX2", "B-RX2", "B-TXRX", None)):
+            with self.subTest(number=number):
+                self.create(bits=8, connector=number)
+                reader = self.open()
+                self.assertEqual((reader.connector, connector_name(reader.connector)), (number, name))
+                self.assertEqual((reader.rate, reader.center, reader.repeat, reader.bits, reader.begin), (RATE, CENTER, 128, 8, 0))
+                content = Path(self.file).read_bytes()
+                self.assertEqual(struct.unpack_from("<8s4I3d", content), (b"SmpRing1", 2, 128, 8, number, RATE, CENTER, 0))
+        self.assertEqual([connector_name(number) for number in (6, 1 << 31, (1 << 32) - 1)], [None] * 3)
+        self.create()
+        self.assertEqual(self.open().connector, 0)      # nobody has said it
 
     def test_around_the_end(self):
         """Every piece is in one piece in memory, wherever it begins"""

@@ -82,7 +82,8 @@ typedef struct {
     double rate, center, begin;       /* as in sample_ring_config */
     uint64_t capacity;                /* samples */
     uint32_t repeat, bits;            /* repeat: at least LEAST_REPEAT */
-    uint32_t sample_bytes, unused;    /* of a sample in SAMPLES: 2 if the ring has up to 8 bits, the upper ones of its 16, or 4. I first */
+    uint32_t sample_bytes;            /* of a sample in SAMPLES: 2 if the ring has up to 8 bits, the upper ones of its 16, or 4. I first */
+    uint32_t connector;               /* as in sample_ring_config. 0 from a sender that is older than this field */
     uint64_t inode, made;             /* the file of the ring, and when it was made in ns, or 0 if Linux does not know that */
     uint8_t boot[16];                 /* changes with each start of the computer */
 } sample_message_ring;

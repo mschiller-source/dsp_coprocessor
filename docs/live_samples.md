@@ -276,8 +276,8 @@ when the program with the radio was started again, see below. It does not matter
 
   A ring whose radio has up to 8 bits is sent with 8, and gets its 16 in the memory of the other side again. Any other one is sent with 16.
 - **The rings upstairs are the buffer.** 512 MB hold 4.4 s of the three bands. A break of the network may take almost as long without a loss.
-- **The rings in the basement** have the rates, centers and gaps of those upstairs. They begin with sample 0 when `receive_samples` begins, all at the same instant.
-  Their `begin` says how many seconds that was after the first sample upstairs. The [log of the correction](../software/usrp_source/README.md#the-log-of-the-correction)
+- **The rings in the basement** have the rates, centers, connectors and gaps of those upstairs. They begin with sample 0 when `receive_samples` begins, all at the same
+  instant. Their `begin` says how many seconds that was after the first sample upstairs. The [log of the correction](../software/usrp_source/README.md#the-log-of-the-correction)
   stays upstairs, and needs this number for the time of a sample.
 - **The GPS receiver on the board of the radio** writes its file upstairs. `--clock` of the drive program can use it if a copy of it grows in the basement:
 
@@ -388,7 +388,7 @@ kill %1
 - **When the power goes off,** the samples up to a few seconds before that can be used: `recording.json` is written again every 2 s, after its samples are on the disk.
 - **`--control /dev/shm/radio-control`,** the socket of `usrp_source --control`, lets it ask the program with the radio
   [if the clock of the samples is corrected](#was-the-clock-corrected). Then `recording.json` says so, and each line too. The page always does that. In the same way
-  it hears if the FPGA was saving power. That is only in `recording.json`.
+  it hears if the FPGA was saving power, and the name of the antenna. These are only in `recording.json`.
 - **`hard`** in the line with `mount` is what NFS does by itself: when the server is away for a moment, the program only waits. With `soft` that is an error, and the
   recording ends.
 - **An existing recording is never written over.** Other files may be in the folder, such as `radio.nmea` here.
@@ -423,6 +423,8 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `utc_remark` | How exact that is, as far as Linux knows. A Raspberry Pi has no clock that goes on without power, so without a network this may be wrong by any amount |
 | `clock_correction` | [Whether the clock of the samples was corrected](#was-the-clock-corrected). Only if the program with the radio has said it |
 | `power_saving` | `true` if the FPGA of the radio was [saving power](../software/usrp_source/README.md#power-saving), which can make weak lines in the spectrum. `false` if not. The samples are the same otherwise. Not there if nobody knows, as with `clock_correction` |
+| `connector` | [Where the samples came into the radio](../software/usrp_source/README.md#the-four-connectors): `A-TXRX`, `A-RX2`, `B-RX2` or `B-TXRX`. The rings say it, so it needs no `--control`. Not there if they do not, as those of `play_samples` or of an older `usrp_source`, or if they are from different connectors |
+| `antenna` | The name of the antenna at this connector, such as `900_MHz`, where the `_` is for a space. Only if `usrp_source --connected` has one, and with `--control`, as `clock_correction` |
 | `files` | An entry for each file, with what follows |
 | `name`, `format`, `rate`, `center`, `bits` | `rate` and `center` in Hz. `bits` is what the radio had for I and for Q each |
 | `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later. With `usrp_source --correct`, its [exact time](../software/usrp_source/README.md#the-log-of-the-correction) needs this number |
@@ -431,7 +433,7 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `unlisted_gaps_of_radio` | More gaps, whose places nobody knows: the ring only keeps the last 256. Over a network, `send_samples` may have missed some too. It should be 0. If not, `record_samples` ends with the code 3 |
 | `lost_by_recorder` | `[first, count]` for each piece that was written over in the ring before it was in the file. In the file these are zeros too |
 
-There is nothing about the computer or the place in it.
+There is nothing about the computer or the place in it, but for what somebody may have put into the name of the antenna.
 
 ### Was the clock corrected?
 

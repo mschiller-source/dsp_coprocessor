@@ -113,6 +113,27 @@ class Words(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 Recording(json.dumps(described(entry(), power_saving=wrong)).encode())
 
+    def test_connector(self):
+        """With the name of the antenna there, and in the names for a browser. A word that this program does not know is as if nobody had said it"""
+        unknown = ("C-RX2", "", "a-rx2", "A-RX2 ", "RX2", 2, None, True, ["A-RX2"], {}, 1.5)
+        for connector, antenna, expected in (("A-TXRX", None, None), ("A-RX2", "GNSS", "GNSS"), ("B-RX2", "900_MHz", "900_MHz"), ("B-TXRX", "2.4-5.x", "2.4-5.x"),
+                                             ("A-RX2", "files", "files"), *(("B-RX2", wrong, None) for wrong in ("", "x" * 21, "a b", "<b>", "\u00fc", "x\n", 5, True, [], {})),
+                                             *((word, "GNSS", None) for word in unknown)):
+            for large in (False, True):
+                content = described(connector=connector, antenna=antenna) | {"files": [entry()]}
+                content["files"] = content.pop("files")
+                with self.subTest(connector=connector, antenna=antenna, large=large):
+                    found = Recording(json.dumps(content).encode(), large)
+                    self.assertEqual((found.connector, found.antenna), (None if connector in unknown else connector, expected))
+                    self.assertEqual([file.download for file in found.files],
+                                     [] if large else [GPS_FILE if connector in unknown else GPS_FILE.replace(".sc8", f"_{connector}.sc8")])
+        found = Recording(json.dumps(described(entry())).encode())
+        self.assertEqual((found.connector, found.antenna), (None, None))
+        found = Recording(json.dumps(described(entry(), entry(1, rate=5.12e6), entry(2), entry(3), connector="B-RX2")).encode())
+        self.assertEqual([file.download.partition("MHz_")[2] for file in found.files],
+                         ["15.36MSPS_B-RX2.sc8", "5.12MSPS_B-RX2.sc8", "15.36MSPS_B-RX2_2.sc8", "15.36MSPS_B-RX2_3.sc8"])
+        self.assertEqual(found.description, "2026-12-29_122807Z_recording.json")
+
     def test_ranges(self):
         for text, part in ((None, None), ("", None), ("bytes=0-0", (0, 1)), ("bytes=0-", (0, 100)), ("bytes=10-19", (10, 10)), ("bytes=99-", (99, 1)),
                            ("bytes=-1", (99, 1)), ("bytes=-500", (0, 100)), ("bytes=90-500", (90, 10)), (" Bytes = 1 - 2 ", (1, 2)),
@@ -338,15 +359,17 @@ class Files(Program):
         make(self.nas / "one", entry(lost_by_radio=[[5, 1536], [9999, 1536]], unlisted_gaps_of_radio=3, lost_by_recorder=[[1, 15360]]),
              entry(1, 500, "sc16", 5.12e6, 1561.098e6), seconds=1.23456, utc_remark="The clock of the computer. A time server had set it",
              clock_correction={"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, power_saving=True)
-        make(self.places["SD card"] / "Fenster \u00fc%2F?#", entry(rate=61.44e6), utc="2026-12-29T12:28:08.000Z", state="stopped", reason="stopped by a signal")
-        make(self.nas / "third", entry(rate=2e6), utc="2020-01-01T00:00:00.000Z", state="running",
+        make(self.places["SD card"] / "Fenster \u00fc%2F?#", entry(rate=61.44e6), utc="2026-12-29T12:28:08.000Z", state="stopped", reason="stopped by a signal",
+             connector="B-RX2", antenna="900_MHz")
+        make(self.nas / "third", entry(rate=2e6), utc="2020-01-01T00:00:00.000Z", state="running", connector="C-RX2",
              utc_remark="The clock of the computer. No time server had set it, so nobody knows how wrong it was")
         first, second, third = self.list()["recordings"]
         self.assertEqual(second, {
             "place": "NAS", "folder": "one", "url": "/recordings/NAS/one", "utc": "2026-12-29T12:28:07.912Z", "clock_set": True,
             "seconds": 1.235, "state": "complete",
             "reason": "the time is over", "problem": None, "lost_by_radio": 0.0002, "gaps": 5, "lost_by_recorder": 0.001,
-            "clock_correction": {"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, "power_saving": True, "bytes": 3000, "files": [
+            "clock_correction": {"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, "power_saving": True,
+            "connector": None, "antenna": None, "bytes": 3000, "files": [
                 {"channel": 0, "center": 1575.42e6, "rate": 15.36e6, "bytes": 2000, "name": GPS_FILE, "url": "/recordings/NAS/one/samples-0.sc8"},
                 {"channel": 1, "center": 1561.098e6, "rate": 5.12e6, "bytes": 1000, "name": "2026-12-29_122807Z_1561.098MHz_5.12MSPS.sc8",
                  "url": "/recordings/NAS/one/samples-1.sc16"}],
@@ -356,6 +379,8 @@ class Files(Program):
                           "it was stopped, or the view of the radio has ended", "wide"))
         self.assertEqual((third["state"], third["files"][0]["channel"], third["clock_set"]), ("interrupted", None, False))
         self.assertEqual((first["clock_correction"], third["clock_correction"], third["power_saving"]), (None, None, None))     # Nobody knows
+        self.assertEqual((first["connector"], first["antenna"], first["files"][0]["name"]), ("B-RX2", "900_MHz", "2026-12-29_122808Z_1575.420MHz_61.44MSPS_B-RX2.sc8"))
+        self.assertEqual((third["connector"], third["antenna"]), (None, None))      # A word that nobody knows does not hide it
         self.assertIn("the power went off", third["reason"])
         for each in (first, second, third):     # All addresses lead somewhere
             for file in (*each["files"], each["description"]):
@@ -996,6 +1021,22 @@ class Recorded(Program):
                 folder = self.record({"place": "NAS", "channels": [0], "seconds": 0.2})["folder"]
                 page.next("recording", true=lambda event, folder=folder: event["last"] and event["last"]["folder"] == folder)
                 self.assertIs(self.list()["recordings"][0]["power_saving"], expected)
+
+    def test_connector(self):
+        """From the rings to the list and to the names for the browser, with the name of the antenna there"""
+        self.radio(connectors=(4, 4, 4))
+        self.says("correct=off connector=A-RX2 connected=A-RX2:GNSS:30,B-TXRX:900_MHz")     # The radio may be at the next one already
+        self.serve("--control", str(self.folder / "control"))
+        page = self.page()
+        self.record({"place": "NAS", "channels": [0, 1], "seconds": 0.2})
+        self.ended(page)
+        found, = self.list()["recordings"]
+        self.assertEqual((found["connector"], found["antenna"]), ("B-TXRX", "900_MHz"))
+        self.assertTrue(all(file["name"].endswith("MSPS_B-TXRX.sc8") for file in found["files"]), found["files"])
+        self.check(found, (0, 1))
+        content = json.loads(self.ask("GET", found["description"]["url"])[2])
+        self.assertEqual((content["connector"], content["antenna"], [file["name"] for file in content["files"]]),
+                         ("B-TXRX", "900_MHz", [file["name"] for file in found["files"]]))
 
     def test_by_hand_with_16_bits(self):
         self.radio(bits=12)

@@ -52,6 +52,7 @@ typedef struct {
     uint32_t repeat;         /* the longest piece that somebody reads, in samples */
     uint32_t bits;           /* that the radio has for I and for Q each. They are the upper ones of 16 */
     double begin;            /* seconds: the time of sample 0. For rings that come from the same source, and begin later than it */
+    uint32_t connector;      /* of the radio, where the samples came in: see sample_ring_connector_name(). 0: nobody has said it */
 } sample_ring_config;
 
 typedef struct {
@@ -91,6 +92,9 @@ void sample_ring_done_by_device(sample_ring *ring, uint64_t count);
 void sample_ring_end(sample_ring *ring, sample_ring_state state);
 
 sample_ring_config sample_ring_settings(const sample_ring *ring);
+/* The connectors of a radio with two sides, A and B: 1 A-TXRX, 2 A-RX2, 3 B-RX2, 4 B-TXRX. All programs take the names from here.
+ * NULL for 0, and for a number that this program does not know, which also counts as not said */
+const char *sample_ring_connector_name(uint32_t number);
 uint64_t sample_ring_capacity(const sample_ring *ring);  /* in samples */
 uint64_t sample_ring_written(const sample_ring *ring);   /* the number of the next sample */
 sample_ring_state sample_ring_ended(const sample_ring *ring);
