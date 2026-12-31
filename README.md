@@ -201,8 +201,8 @@ One line per block, with a link to its document. "Tests" is the number of tests 
 | [axis_skidbuffer](ip/axis_skidbuffer/docs/axis_skidbuffer_1_0.md) | Registers an AXI stream in both directions at one beat per clock | 7 |
 | [dsp_coproc](ip/dsp_coproc/docs/dsp_coproc_1_0.md) | The coprocessor: DMA, router and all processing blocks | 52, and a long one |
 | [dsp_coproc_loopback](ip/dsp_coproc_loopback/docs/dsp_coproc_loopback_1_0.md) | DMA and router without signal processing | 44 |
-| [channelizer](ip/channelizer/docs/channelizer_1_0.md) | For the FPGA of a radio, not for the coprocessor: three narrow bands of a wide stream, one block after the other, so that USB carries less. With registers | 22 |
-| [clock_correction](ip/clock_correction/docs/clock_correction_1_0.md) | For the FPGA of a radio, in the place of channelizer_registers: the channelizer with a resampler before it, which makes up for an oscillator that is a bit too fast or too slow | 15 |
+| [channelizer](ip/channelizer/docs/channelizer_1_0.md) | For the FPGA of a radio, not for the coprocessor: three narrow bands of a wide stream, one block after the other, so that USB carries less. With registers | 23 |
+| [clock_correction](ip/clock_correction/docs/clock_correction_1_0.md) | For the FPGA of a radio, in the place of channelizer_registers: the channelizer with a resampler before it, which makes up for an oscillator that is a bit too fast or too slow | 52 |
 | [fifo_async](ip/fifo_async/docs/fifo_async_1_0.md) | FIFO between two clocks | 37 |
 | [fifo_sync](ip/fifo_sync/docs/fifo_sync_1_0.md) | FIFO with one clock, in distributed, block or UltraRAM | 16 |
 | [fpga_sensors](ip/fpga_sensors/docs/fpga_sensors_1_0.md) | For the FPGA of a radio: temperature and voltages of the FPGA, from its XADC | 9 |

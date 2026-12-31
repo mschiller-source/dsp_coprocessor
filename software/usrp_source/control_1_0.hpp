@@ -46,6 +46,7 @@ struct radio_settings {
     double band[number_of_bands] = {};      /* Hz: their centers. Without the mode `bands`, where they would be */
     double gain = 0;                        /* dB */
     correction_mode correct = correction_mode::off;     /* for the bands. Without them it is what comes when they come back */
+    bool power_saving = false;              /* Parts of the FPGA stand still while they have nothing to do. For the wide stream too */
 };
 
 /* And everything else that somebody wants to know about it */
@@ -57,7 +58,8 @@ struct radio_state : radio_settings {
     std::string antenna;
     std::string no_bands;                   /* why the mode `bands` is not possible, or nothing */
     double most_ppm = 0;                    /* so wrong the oscillator may be for the correction of its clock */
-    std::optional<bool> correct_there;      /* Whether this radio can correct its clock. Nothing as long as nobody has looked */
+    std::optional<bool> correct_there;      /* Whether this radio can correct its clock. Nothing if it did not say what its image can do */
+    std::optional<bool> power_saving_there; /* The same for power saving */
     uint64_t number = 0;                    /* how often rings were made */
 };
 
@@ -76,9 +78,9 @@ struct clock_state {
     int64_t known_seconds = 0;              /* that this comes from */
 };
 
-/* Whether the radio can correct its clock */
-struct correction_found {
-    std::optional<bool> there;              /* as in radio_state */
+/* What the image in the FPGA of the radio can do */
+struct image_abilities {
+    std::optional<bool> correct_there, power_saving_there;  /* as in radio_state */
     std::string why_not;                    /* why what was asked for is not possible, or nothing */
 };
 
@@ -92,11 +94,12 @@ public:
     control_socket &operator=(const control_socket &) = delete;
 
     /* set_gain and clock are called by the thread of the socket, as the samples do not have to stop for that. The first one returns the gain that the radio has
-     * made of it. The second one must not wait for anything. look finds out if the correction of the clock can be switched on, with GPS or without. It is only
-     * called when somebody wants that. others: more requests of one word, and what makes the answers to them, each one line. That must not wait either */
+     * made of it. The second one must not wait for anything. look finds out if the radio can do what these settings say about the correction of its clock and about
+     * power saving. It is only called when somebody switches one of them on. others: more requests of one word, and what makes the answers to them, each one line.
+     * That must not wait either */
     using requests = std::map<std::string, std::function<std::string()>>;
     void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock,
-               std::function<correction_found(bool with_gps)> look, requests others = {});
+               std::function<image_abilities(const radio_settings &)> look, requests others = {});
 
     /* For the thread that takes the samples. The first one costs nothing. The others wait for the thread of the socket, but only while it copies numbers */
     bool wants() const { return wish.load(std::memory_order_acquire); }
@@ -131,7 +134,7 @@ private:
     radio_state state;
     std::function<double(double)> gain_setter;
     std::function<clock_state()> clock_reader;
-    std::function<correction_found(bool)> correction_finder;
+    std::function<image_abilities(const radio_settings &)> image_looker;
     requests more;
     bool busy = false;                      /* a change is on its way */
 

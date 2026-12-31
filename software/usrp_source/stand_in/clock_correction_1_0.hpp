@@ -33,12 +33,14 @@ __extension__ typedef __int128 wide_number;
 class clock_registers {
 public:
     bool there = true;          /* the correction. The channelizer always is */
+    uint32_t minor = 1;         /* its version is 1.this. 1.0 knows nothing of power saving, */
+    bool can_save_power = true; /* and a later one can be made without it. Then it says so, and refuses it */
     double raw_rate = 61.44e6;  /* of the radio, by its own clock */
 
     /* What STAND_IN_CLOCK says. Whether it says anything */
     bool set(const char *text);
-    /* As a program leaves it that was killed */
-    void leave_on();
+    /* As a program leaves it that was killed: with power saving, and corrected or not */
+    void leave_on(bool corrected);
     void write(uint32_t number, uint32_t value);
     uint64_t read(uint32_t number);
     /* The register of the oscillator monitor: good seconds, and periods of 100 MHz in them */
@@ -58,7 +60,7 @@ public:
 private:
     static constexpr uint64_t one = uint64_t{1} << 56, period = 7680, before = 17;
 
-    bool channelizer_on = false, correction_on = false, runs = false;
+    bool channelizer_on = false, correction_on = false, saves_power = false, runs = false;
     uint32_t lower[3] = {};
     uint64_t oscillators[3] = {}, waiting = 0;
     bool pending = false, refused_step = false, overflown = false, saturated = false, refused_switch = false, snapshot_waits = false, refused_apply = false;

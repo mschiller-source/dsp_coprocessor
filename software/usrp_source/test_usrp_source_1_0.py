@@ -997,7 +997,7 @@ class Corrected(Bands):
         """What --correct needs in the FPGA. And if something fails before the samples come, the correction is off again"""
         for error, environment, message in (("0.2", dict(STAND_IN_FPGA="uncorrected"), "has no correction of the clock of version 1, so --correct is not possible"),
                                             ("0.2", dict(STAND_IN_FPGA="none"), "has no channelizer of version 1"),
-                                            ("0.2", dict(STAND_IN_FPGA="stuck"), "does not keep what was written|cannot switch the correction"),
+                                            ("0.2", dict(STAND_IN_FPGA="stuck"), "does not keep what was written|does not take the new settings"),
                                             ("gps", {}, "no registers for a GPS receiver"),
                                             ("gps", dict(STAND_IN_FPGA="old", STAND_IN_CLOCK="1 1"), "no registers for a GPS receiver"),
                                             ("50", dict(STAND_IN_CHANGE="rate 0.024"), "takes no step that is more than 50 ppm away from 1"),
@@ -1093,7 +1093,7 @@ class Registers(unittest.TestCase):
         """A start uses the step of the last APPLY, or that with which it was switched on, and not one that was only written. It can always be switched off"""
         begin, start = self.step(ONE + 5) + "write 112 1 read 114 ", "write 96 1 read 113 read 114 read 116 write 96 0 "
         values = self.run_it(begin + self.step(ONE + 6) + start + "write 115 1 read 113 read 114 " + self.step(0) + start + "write 115 1 write 112 0 read 113 read 114")
-        self.assertEqual([value & 0xFFFFFFFF0000FFFF if number in (1, 4, 6, 9) else value for number, value in enumerate(values)],
+        self.assertEqual([value & 0xFFFFFFFF000000FF if number in (1, 4, 6, 9) else value for number, value in enumerate(values)],
                          [ONE + 5, 1, ONE + 5, 17, 1, ONE + 6, 1, ONE + 6, 17, 4, ONE])
 
     def test_counters(self):

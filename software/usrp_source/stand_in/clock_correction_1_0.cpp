@@ -24,9 +24,11 @@ bool clock_registers::set(const char *text) {
     return true;
 }
 
-void clock_registers::leave_on() {
-    waiting = in_force = step_for(-0.5);
-    correction_on = channelizer_on = true;
+void clock_registers::leave_on(bool corrected) {
+    waiting = step_for(-0.5);
+    in_force = corrected ? waiting : one;
+    correction_on = corrected;
+    saves_power = channelizer_on = true;
     start();
 }
 
@@ -108,8 +110,9 @@ void clock_registers::apply() {
 }
 
 uint64_t clock_registers::state() const {
-    return uint64_t{changes} << 32 | uint64_t{starts} << 16 | uint64_t{refused_apply} << 7 | uint64_t{snapshot_waits} << 6 | uint64_t{refused_switch} << 5 |
-           uint64_t{saturated} << 4 | uint64_t{overflown} << 3 | uint64_t{refused_step} << 2 | uint64_t{pending} << 1 | uint64_t{correction_on};
+    return uint64_t{changes} << 32 | uint64_t{starts} << 16 | uint64_t{minor && can_save_power} << 9 | uint64_t{saves_power} << 8 | uint64_t{refused_apply} << 7 |
+           uint64_t{snapshot_waits} << 6 | uint64_t{refused_switch} << 5 | uint64_t{saturated} << 4 | uint64_t{overflown} << 3 | uint64_t{refused_step} << 2 |
+           uint64_t{pending} << 1 | uint64_t{correction_on};
 }
 
 void clock_registers::write(uint32_t number, uint32_t value) {
@@ -134,17 +137,22 @@ void clock_registers::write(uint32_t number, uint32_t value) {
     if (!there)
         return;
     switch (number) {
-    case 112: {
-        const bool good = correction_on || allowed(waiting); /* It can always be switched off */
-        if ((value & 1) == correction_on)
+    case 112: { /* Both together, or none */
+        const bool corrects = value & 1, saves = minor && (value & 2);
+        const bool good = !corrects || allowed(waiting), possible = can_save_power || !saves; /* It can always be switched off */
+        if (corrects == correction_on && saves == saves_power)
             break;
-        refused_switch |= runs;
+        refused_switch |= runs || !possible;
         refused_step |= !good;
-        if (runs || !good)
+        if (runs || !good || !possible)
             break;
-        correction_on = value & 1;
+        if (corrects != correction_on)
+            std::printf("stand-in for UHD: correction %s\n", corrects ? "on" : "off");
+        if (saves != saves_power)
+            std::printf("stand-in for UHD: power saving %s\n", saves ? "on" : "off");
+        correction_on = corrects;
+        saves_power = saves;
         in_force = correction_on ? waiting : one;
-        std::printf("stand-in for UHD: correction %s\n", correction_on ? "on" : "off");
         if (channelizer_on)
             start();
         else
@@ -185,7 +193,7 @@ uint64_t clock_registers::read(uint32_t number) {
     if (!there)
         return 0;
     switch (number) {
-    case 112: return uint64_t{0x434C4B43} << 32 | 1 << 16;
+    case 112: return uint64_t{0x434C4B43} << 32 | 1 << 16 | minor;
     case 113: {
         const uint64_t result = state();
         pass();

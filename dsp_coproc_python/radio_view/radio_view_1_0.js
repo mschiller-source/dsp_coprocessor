@@ -1457,6 +1457,28 @@ function isKnown(wanted) {
     (wanted.bands || []).every((center, n) => same(center, known[BANDS[n]]));
 }
 
+// Sends it to the radio, and whether that has taken it. say: gets what is there to say about it, and whether that is bad. What it changes is shown later
+async function change(wanted, say) {
+  let isTaken = false;
+  settings.sending = true;
+  say("");
+  showState();
+  showSettings();
+  const way = recordings.makeWay();
+  try {
+    const response = await fetch("/set", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wanted)});
+    const body = await response.json().catch(() => ({}));
+    isTaken = response.ok;
+    if (isTaken) say(`Changed at ${clock(Date.now() / 1000)} UTC.`);
+    else say(typeof body.error === "string" && body.error ? asSentence(body.error) : `The server refused it (${response.status})`, true);
+  } catch {
+    say("The server did not answer. Nobody knows if the settings were changed", true);
+  }
+  clearTimeout(way);
+  settings.sending = false;
+  return isTaken;
+}
+
 // sure: also if it ends a recording
 async function send(sure = false) {
   if ($("apply").disabled) return;
@@ -1478,24 +1500,10 @@ async function send(sure = false) {
   }
   if (isOtherCorrection()) Object.assign(wanted, {correct: correctNow()}, isFixed() ? {ppm: valueOf("ppm")} : {});
   if (!sure && recordings.askToEnd(wanted)) return;
-  settings.sending = true;
-  answer("");
-  showState();
-  showSettings();
-  const way = recordings.makeWay();
-  try {
-    const response = await fetch("/set", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(wanted)});
-    const body = await response.json().catch(() => ({}));
-    if (response.ok) {
-      settings.accepted = !lost && !isKnown(wanted);
-      if (!settings.accepted) forget();
-      answer(`Changed at ${clock(Date.now() / 1000)} UTC.`);
-    } else answer(typeof body.error === "string" && body.error ? asSentence(body.error) : `The server refused it (${response.status})`, true);
-  } catch {
-    answer("The server did not answer. Nobody knows if the settings were changed", true);
+  if (await change(wanted, answer)) {
+    settings.accepted = !lost && !isKnown(wanted);
+    if (!settings.accepted) forget();
   }
-  clearTimeout(way);
-  settings.sending = false;
   showState();
   showSettings();
 }
@@ -1510,4 +1518,5 @@ showZoom();
 setUpSettings();
 analysis.setUp();
 recordings.setUp();
+radioStatus.setUp();
 connect();

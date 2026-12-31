@@ -82,6 +82,8 @@ This is for a clock that is faster than the samples, for example 200 MHz with 61
   more of them waits, and goes on with them.
 - **`g_pace` is the number of clocks for each sample at the output.** It can be up to 2 times the clocks for each wide sample: 6 for 200 MHz. A smaller one works
   too: then a block comes out faster, with a pause behind it.
+- **`i_fast` makes it 2,** whatever `g_pace` is. That is for a clock that gets pauses itself in some modes, so that it only comes with a sample:
+  [clock_correction](../../clock_correction/docs/clock_correction_1_0.md#power-saving) does that to save power. For the channelizer there is a sample in every clock then.
 
 **Reading has to be fast enough.** A buffer has room for two blocks, so a block has to be read before the next one is there, and each sample before that of
 the next block but one is written in its place. The calculation, which `Channelizer.spare_clocks` in Python does for any numbers:
@@ -124,9 +126,10 @@ first change those steps are used that were there at the end of the reset. In Py
 | `i_change` | in | `std_logic` | With `i_valid`: `i_phase_steps` are used from this sample on. If it has never been low since the FPGA was loaded, or has no connection, the steps are always those at the port, a clock after the sample |
 | `i_i` | in | `std_logic_vector(15 downto 0)` | The wide sample: I |
 | `i_q` | in | `std_logic_vector(15 downto 0)` | And Q |
+| `i_fast` | in | `std_logic` | High: 2 clocks (`c_total_decimation`) for each sample at the output, and not `g_pace`, which has to be larger. Only changes in reset. Low without a connection |
 | `i_run` | in | `std_logic` | Samples are wanted, from the next block on |
 | `i_ready` | in | `std_logic` | Low: the reading waits. Up to 5 samples still come. Without a connection it never waits |
-| `o_valid` | out | `std_logic` | A sample, in every `g_pace`-th clock |
+| `o_valid` | out | `std_logic` | A sample, in every `g_pace`-th clock, or in every 2nd with `i_fast` |
 | `o_first` | out | `std_logic` | The first one of a block |
 | `o_channel` | out | `std_logic_vector(1 downto 0)` | Which channel the sample belongs to |
 | `o_i` | out | `std_logic_vector(15 downto 0)` | The sample: I |
@@ -190,4 +193,5 @@ that there are, other frequencies, and starts, stops and resets at any time. Wit
 - Samples at random times, with anything at the inputs between them, and new frequencies at any of them.
 - 200 MHz and a radio with 5 to 61.44 MHz, whose clock stops at times, with a FIFO at the output.
 - `i_ready` low for exactly as long as the calculation allows, and one clock longer: then exactly one sample is wrong or missing, and `o_overrun` says so.
+- `i_fast`, which changes from one reset to the next.
 - Resets, also of a single clock: nothing from before them comes out later, not even `o_overrun`.

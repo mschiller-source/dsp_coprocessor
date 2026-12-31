@@ -1552,6 +1552,37 @@ class Settings(Served):
         self.fake.close()
         self.assertIsNone(page.next("radio", true=lambda event: not event["control"])["correction"])
 
+    def test_power_saving(self):
+        """In the FPGA, in the same way"""
+        self.serve()
+        page = self.page()
+        self.assertEqual(page.next("radio", true=lambda event: event["control"])["power_saving"], {"on": False, "there": True})
+        number = self.fake.number
+        self.assertEqual(self.post({"power_saving": True}), (200, {"ok": True}))
+        self.assertEqual((self.fake.clock.power_saving, self.fake.number), (True, number + 1))
+        event = page.next("radio", true=lambda event: event["power_saving"]["on"] and event["running"])
+        self.assertEqual((event["changing"], event["correction"]["mode"]), (False, "off"))
+        self.assertEqual(self.post({"power_saving": True, "gain": 40})[0], 200)     # That is so already
+        self.assertEqual(self.post({"correct": "fixed", "ppm": 1.5})[0], 200)       # It stays on
+        self.assertEqual((self.fake.clock.power_saving, self.fake.clock.mode, self.fake.number), (True, "fixed", number + 2))
+        # It is for the wide stream too, unlike the correction
+        self.assertEqual(self.post({"mode": "wide", "power_saving": False})[0], 200)
+        self.assertEqual(self.post({"correct": "off"})[0], 200)
+        self.assertEqual(self.fake.number, number + 3)
+        self.assertEqual(self.post({"power_saving": True})[0], 200)
+        self.assertEqual(self.fake.number, number + 4)
+        page.next("radio", true=lambda event: event["mode"] == "wide" and event["power_saving"]["on"])
+        # Another image in the FPGA: the program says why. And a program that has no such word
+        self.fake.clock = Clock(power_saving_there=False)
+        self.assertEqual(page.next("radio", true=lambda event: not event["power_saving"]["there"])["power_saving"], {"on": False, "there": False})
+        self.assertEqual(self.post({"power_saving": True}), (409, {"error": "the FPGA of this radio has no power saving"}))
+        self.assertEqual(self.post({"power_saving": False})[0], 200)
+        self.fake.clock = Clock(power_saving_there=None)
+        self.assertEqual(page.next("radio", true=lambda event: event["power_saving"] is None)["correction"]["mode"], "off")
+        self.assertEqual(self.post({"power_saving": True})[0], 409)
+        self.fake.close()
+        self.assertIsNone(page.next("radio", true=lambda event: not event["control"])["power_saving"])
+
     def test_tuned_while_zoomed(self):
         """The range stays where it is as long as the subchannel has it. Else the page gets all of the subchannel"""
         self.serve("--share", "0.4")
@@ -1725,6 +1756,25 @@ class Answers(Folder):
                 ("off", {"ppm": 1}, 400, "is off, so there is no value"), ("gps", {"correct": "off", "ppm": 1}, 400, "is off, so there is no value"),
                 ("old", {"correct": "gps"}, 409, "too old"), ("old", {"correct": "off"}, 409, "too old"), ("old", {"ppm": 1}, 409, "too old"),
                 ("old", {"correct": "x"}, 400, "is off, gps or fixed")):
+            with self.subTest(now=now, wanted=wanted), self.assertRaisesRegex(Refused, text) as caught:
+                Control.words(wanted, state[now])
+            self.assertEqual(caught.exception.code, code)
+
+    def test_words_for_power_saving(self):
+        state = {name: State.of(self.GOOD + words) for name, words in {
+            "old": " correct=off correct_there=1", "off": " power_saving=off power_saving_there=1", "on": " power_saving=on power_saving_there=1",
+            "none": " power_saving=off power_saving_there=0", "unknown": " power_saving=on", "nonsense": " power_saving=yes power_saving_there=1"}.items()}
+        self.assertEqual({name: each.power_saving and tuple(each.power_saving) for name, each in state.items()},
+                         {"old": None, "off": (False, True), "on": (True, True), "none": (False, False), "unknown": (True, None), "nonsense": None})
+        for now, wanted, expected in (
+                ("off", {"power_saving": True}, ["power_saving=on"]), ("off", {"power_saving": False}, []), ("on", {"power_saving": True}, []),
+                ("on", {"power_saving": False}, ["power_saving=off"]), ("unknown", {"power_saving": False, "gain": 10}, ["gain=10", "power_saving=off"]),
+                ("none", {"power_saving": True}, ["power_saving=on"]), ("old", {"power_saving": None, "gain": 10}, ["gain=10"])):
+            with self.subTest(now=now, wanted=wanted):
+                self.assertEqual(Control.words(wanted, state[now]), expected)
+        for now, wanted, code, text in (
+                ("off", {"power_saving": "on"}, 400, "is true or false"), ("off", {"power_saving": 1}, 400, "is true or false"),
+                ("old", {"power_saving": 0}, 400, "is true or false"), ("old", {"power_saving": True}, 409, "too old"), ("old", {"power_saving": False}, 409, "too old")):
             with self.subTest(now=now, wanted=wanted), self.assertRaisesRegex(Refused, text) as caught:
                 Control.words(wanted, state[now])
             self.assertEqual(caught.exception.code, code)

@@ -1,21 +1,22 @@
 // Copyright (c) 2026, Matthew Schiller
 // SPDX-License-Identifier: BSD-2-Clause
 //
-// The tab Status on the page of radio_view_1_0.py: temperatures, voltages, the image of the FPGA, what the correction of the clock does, and GPS.
+// The tab Status on the page of radio_view_1_0.py: temperatures, voltages, the image of the FPGA, power saving, what the correction of the clock does, and GPS.
 // The place of the antenna only leaves this page when somebody clicks on the link to the map.
-// radio_view_1_0.js comes after this file and uses only the last lines of it. What is used from there: $, setText, the numbers as text, radio, lost and
-// whyNotCorrected.
+// radio_view_1_0.js comes after this file and uses only the last lines of it. What is used from there: $, setText, the numbers as text, radio, lost,
+// whyNotCorrected, settings, isChanging, change, showState and showSettings.
 "use strict";
 
 const radioStatus = (() => {
-  // Lowest and highest value, out of the data sheets that docs/radio_view.md names. That of the computer comes with the event
+  // Lowest and highest value, out of the data sheets that docs/radio_view.md names. That of the computer comes with the event.
+  // alarm: what is over high and below this is only a little high, as the board gives more to an FPGA that has little to do
   const ROWS = [
     {name: "Radio chip", part: "radio", kind: "temperature", high: 110},
     {name: "FPGA", part: "fpga", kind: "temperature", low: 0, high: 85},
     {name: "Computer", part: "computer", kind: "temperature"},
-    {name: "VCCINT", part: "fpga", kind: "vccint", low: 0.97, high: 1.03, wanted: "1.00 \u00b1 0.03 V"},
+    {name: "VCCINT", part: "fpga", kind: "vccint", low: 0.97, high: 1.03, alarm: 1.08, wanted: "1.00 \u00b1 0.03 V"},
     {name: "VCCAUX", part: "fpga", kind: "vccaux", low: 1.71, high: 1.89, wanted: "1.80 \u00b1 0.09 V"},
-    {name: "VCCBRAM", part: "fpga", kind: "vccbram", low: 0.97, high: 1.03, wanted: "1.00 \u00b1 0.03 V"},
+    {name: "VCCBRAM", part: "fpga", kind: "vccbram", low: 0.97, high: 1.03, alarm: 1.08, wanted: "1.00 \u00b1 0.03 V"},
   ];
   // For all that the radio would say
   const SILENT = {
@@ -26,6 +27,8 @@ const radioStatus = (() => {
   const NOT_MEASURED = {radio: "Not measured by this radio", fpga: "Not measured by this image", computer: "Not measured by this computer"};
   const HELD = 10000;                    // ms that a notice stays when the value is right again. New values come every 5 s, and one at the limit would let it blink
   const ARRIVED = 0.002;                 // ppm: a step of the correction in the fast gear
+  const LITTLE = "a little high";        // no reason for a notice
+  const WARM = 75;                       // °C of the FPGA. From there on power saving is worth a thought
   const SYSTEMS = ["GPS", "Galileo", "GLONASS", "BeiDou", "QZSS", "SBAS"];
 
   let content = null;                    // the last event of this name
@@ -46,7 +49,7 @@ const radioStatus = (() => {
   function judge(row, value) {
     if (!Number.isFinite(value)) return "";
     const highest = highestOf(row);
-    if (Number.isFinite(highest) && value > highest) return isVoltage(row) ? "too high" : "too warm";
+    if (Number.isFinite(highest) && value > highest) return value < row.alarm ? LITTLE : isVoltage(row) ? "too high" : "too warm";
     return value < row.low ? isVoltage(row) ? "too low" : "too cold" : "";
   }
 
@@ -55,8 +58,8 @@ const radioStatus = (() => {
   function findWrong() {
     for (const row of ROWS) {
       const word = judge(row, content[row.part][row.kind].now), isOver = word === "too high" || word === "too warm";
-      const limit = `${isOver ? `over ${highestOf(row)}` : `under ${row.low}`}\u00a0${isVoltage(row) ? "V" : "°C"}`;
-      if (word) wrong.set(row.name, {text: `${row.name} ${word}: ${limit}`, until: performance.now() + HELD});
+      const limit = `${isOver ? row.alarm ? `at least ${row.alarm}` : `over ${highestOf(row)}` : `under ${row.low}`}\u00a0${isVoltage(row) ? "V" : "°C"}`;
+      if (word && word !== LITTLE) wrong.set(row.name, {text: `${row.name} ${word}: ${limit}`, until: performance.now() + HELD});
     }
   }
 
@@ -66,6 +69,8 @@ const radioStatus = (() => {
     for (const [name, {until}] of wrong) if (performance.now() > until) wrong.delete(name);
     return ROWS.filter(row => wrong.has(row.name)).map(row => wrong.get(row.name).text).join(". ");
   }
+
+  let advice;                            // a row below that of the FPGA
 
   function makeRows() {
     for (const row of ROWS) {
@@ -82,6 +87,10 @@ const radioStatus = (() => {
       line.insertCell().className = "number limits";
       Object.assign(line.insertCell(), {className: "why", colSpan: 4});
       row.line = line;
+      if (row.name !== "FPGA") continue;
+      advice = $("sensors-rows").insertRow();
+      // Not 5: where the table is narrow it has only 4 columns, and another one would take its share of the width
+      Object.assign(advice.insertCell(), {className: "advice", colSpan: 4, textContent: "Power saving can be switched on, see below"});
     }
   }
 
@@ -94,12 +103,14 @@ const radioStatus = (() => {
       const {state} = content[row.part], values = content[row.part][row.kind], isKnown = state === "known", cells = row.line.cells;
       row.line.hidden = Boolean(silent) && row.part !== "computer" || isVoltage(row) && !isKnown;
       ["now", "lowest", "highest"].forEach((when, n) => {
-        const cell = cells[n + 1], word = judge(row, values[when]);
+        const cell = cells[n + 1], found = judge(row, values[when]), isLittle = found === LITTLE, word = isLittle && when === "lowest" ? "" : found;
+        const isAlarm = when === "now" && Boolean(word) && !isLittle;
         cell.hidden = !isKnown;
         // The others have no lowest and highest value, so there is nothing missing
         setText(cell.firstChild, when === "now" || row.part === "fpga" ? textOf(row, values[when]) : "");
         setText(cell.lastChild, word);
-        cell.classList.toggle(when === "now" ? "wrong" : "past", Boolean(word));
+        cell.classList.toggle("wrong", isAlarm);
+        cell.classList.toggle("past", Boolean(word) && !isAlarm);
       });
       setText(cells[0].lastChild, isKnown ? wantedText(row) : "");
       setText(cells[4], wantedText(row));
@@ -107,6 +118,8 @@ const radioStatus = (() => {
       setText(cells[5], state === "none" ? NOT_MEASURED[row.part] : "Not known yet");
       cells[5].hidden = isKnown;
     }
+    const it = radio && radio.power_saving;
+    advice.hidden = !(it && it.there && !it.on && content.fpga.temperature.now >= WARM);
   }
 
   // ---- The image ----
@@ -121,6 +134,80 @@ const radioStatus = (() => {
     $("image-changed").hidden = !changed;
     $("image-more").hidden = !isKnown || lines.length < 2;
     setText($("image-text"), lines.join("\n"));
+  }
+
+  // ---- Power saving ----
+
+  let chosen;                            // true or false: what somebody has chosen here, and the radio does not have yet
+  let before = null;                     // The radio has taken it, but there was no event about that yet: this one was the last
+  let answered = "", isBad = false;
+  let known = "";                        // the settings of the radio that belong to this answer
+
+  const savesPower = () => radio && radio.power_saving ? radio.power_saving.on : undefined;
+  const isOther = () => chosen !== undefined && chosen !== savesPower();
+
+  // As whyNotCorrected(). If nobody knows yet whether the radio can do it, the program with the radio looks when somebody wants it
+  function whyNoPowerSaving() {
+    const it = radio && radio.power_saving;
+    if (!it) return radio && Number.isFinite(radio.center) ? "usrp_source is too old for it: compile it again" : "";
+    return it.there === false ? "This FPGA image cannot do it" : null;
+  }
+
+  function showPowerSaving() {
+    const isOwn = settings.sending || Boolean(before);
+    if (before && before !== radio && !radio.changing) [before, chosen] = [null, undefined];
+    if (radio && !radio.changing) {
+      // Somebody else has changed something, or another program has the radio. Then the answer is not true any more, also that another change is on its way
+      const now = JSON.stringify([radio.mode, radio.center, radio.bands, radio.correction && radio.correction.mode, savesPower()]);
+      if (now !== known && !isOwn) say("");
+      known = now;
+    }
+    if (chosen === savesPower()) chosen = undefined;
+    const why = whyNoPowerSaving(), isPossible = Boolean(radio && radio.control), isBusy = isChanging() || Boolean(before);
+    $("power-saving").hidden = why === "" || !radio.power_saving && Boolean(content && SILENT[content.radio.state]);
+    if (why !== null) chosen = undefined;
+    const isOn = chosen === undefined ? savesPower() : chosen;
+    document.querySelectorAll("input[name=power-saving]").forEach(input => { input.checked = isOn !== undefined && (input.value === "on") === isOn; });
+    $("power-saving-fields").disabled = why !== null || !isPossible || settings.sending || Boolean(before);
+    $("power-saving-apply").disabled = !isOther() || isBusy || Boolean(lost);
+    setText($("power-saving-apply"), isBusy ? "Changing" : "Apply");
+    setText($("power-saving-hint"), isOther() ? `now ${savesPower() ? "on" : "off"}` : "");
+    setText($("power-saving-why"), why || "");
+    setText($("power-saving-note"), why ? "" : isPossible ? "A change interrupts the samples, and programs that use them begin again."
+      : radio && radio.running ? "This can only be looked at from here." : "This cannot be changed while the radio does not run.");
+    setText($("power-saving-answer"), answered);
+    $("power-saving-answer").classList.toggle("bad", isBad);
+  }
+
+  function say(text, bad = false) {
+    [answered, isBad] = [text, bad];
+  }
+
+  // sure: also if it ends a recording. What somebody has typed in Live stays there
+  async function sendPowerSaving(sure = false) {
+    if ($("power-saving-apply").disabled) return;
+    const wanted = {power_saving: chosen};
+    if (!sure && recordings.askToEnd(wanted, "power-saving-end")) return;
+    // If the change took only some milliseconds, the event about it comes before the answer
+    if (await change(wanted, say)) {
+      before = !lost && (radio.changing || savesPower() !== wanted.power_saving) ? radio : null;
+      if (!before) chosen = undefined;
+    }
+    showState();
+    showSettings();
+  }
+
+  function setUp() {
+    document.querySelectorAll("input[name=power-saving]").forEach(input => input.addEventListener("change", () => {
+      chosen = (input.value === "on") === savesPower() ? undefined : input.value === "on";
+      say("");
+      showPowerSaving();
+    }));
+    $("power-saving-form").addEventListener("submit", event => {
+      event.preventDefault();
+      sendPowerSaving();
+    });
+    recordings.setUpQuestion("power-saving-end", "power-saving-apply", () => sendPowerSaving(true), "power-saving-fields");
   }
 
   // ---- What the correction of the clock does. It is chosen in Live ----
@@ -277,6 +364,7 @@ const radioStatus = (() => {
 
   function show() {
     if ($("status-view").hidden) return;
+    showPowerSaving();
     showCorrection();
     $("sensors").hidden = !content;
     if (!content) {
@@ -288,5 +376,5 @@ const radioStatus = (() => {
     showImage();
   }
 
-  return {take, takeGps, missesGps, notice, show};
+  return {take, takeGps, missesGps, notice, show, setUp};
 })();

@@ -157,6 +157,9 @@ class Recording:
             # None: nobody knows. It is there only if the program with the radio has said it
             self.clock_correction = None if clock is None else correction_of(
                 clock["mode"], clock.get("ppm_first"), clock.get("ppm_last"), clock.get("settled", True))
+            self.power_saving = content.get("power_saving")     # in the FPGA of the radio. None as above
+            if not isinstance(self.power_saving, (bool, type(None))):
+                raise ValueError("wrong entries")
             stamp = datetime.datetime.strptime(self.utc, "%Y-%m-%dT%H:%M:%S.%fZ").strftime("%Y-%m-%d_%H%M%SZ")
             self.description, self.files = f"{stamp}_{DESCRIPTION}", []
             self.lost_by_radio = self.lost_by_recorder = 0.0
@@ -448,7 +451,7 @@ class Place:
         return {"place": self.name, "folder": name, "url": url, "utc": recording.utc, "clock_set": recording.clock_set,
                 "seconds": round(recording.seconds, 3), "state": state, "reason": reason,
                 "problem": ", and ".join(problems) or None, "lost_by_radio": round(recording.lost_by_radio, 6), "gaps": recording.gaps,
-                "lost_by_recorder": round(recording.lost_by_recorder, 6), "clock_correction": recording.clock_correction,
+                "lost_by_recorder": round(recording.lost_by_recorder, 6), "clock_correction": recording.clock_correction, "power_saving": recording.power_saving,
                 "bytes": sum(2 * file.samples for file in files),
                 "files": [{"channel": BANDS.get(file.rate), "center": file.center, "rate": file.rate, "bytes": 2 * file.samples, "name": file.download,
                            "url": f"{url}/{file.name}"} for file in files],

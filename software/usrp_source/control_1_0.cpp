@@ -146,11 +146,11 @@ void control_socket::close_all() {
 }
 
 void control_socket::begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock,
-                           std::function<correction_found(bool)> look, requests others) {
+                           std::function<image_abilities(const radio_settings &)> look, requests others) {
     state = now;
     gain_setter = std::move(set_gain);
     clock_reader = std::move(clock);
-    correction_finder = std::move(look);
+    image_looker = std::move(look);
     more = std::move(others);
     thread = std::thread([this] { work(); });
 }
@@ -338,8 +338,8 @@ std::string control_socket::set(client &from, const std::string &line) {
         const std::string key = word.substr(0, equal), value = equal == std::string::npos ? "" : word.substr(equal + 1);
         const int band = key.size() == 5 && !key.compare(0, 4, "band") ? key[4] - '0' : -1;
         double *const place = key == "center" ? &to.center : key == "gain" ? &to.gain : key == "ppm" ? &ppm : band >= 0 && band < 3 ? &to.band[band] : nullptr;
-        if (!place && key != "mode" && key != "correct")
-            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain, correct and ppm");
+        if (!place && key != "mode" && key != "correct" && key != "power_saving")
+            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain, correct, ppm and power_saving");
         if (!given.insert(key).second)
             return error(key + " is there more than once");
         if (key == "correct") {
@@ -347,6 +347,10 @@ std::string control_socket::set(client &from, const std::string &line) {
             if (one == std::end(correction_modes))
                 return error("correct is off, gps or fixed, and not " + printable(value, 40));
             to.correct = one->mode;
+        } else if (key == "power_saving") {
+            if (value != "on" && value != "off")
+                return error("power_saving is on or off, and not " + printable(value, 40));
+            to.power_saving = value == "on";
         } else if (!place) {
             if (value != "bands" && value != "wide")
                 return error("mode is bands or wide, and not " + printable(value, 40));
@@ -374,7 +378,7 @@ std::string control_socket::set(client &from, const std::string &line) {
         return error(state.no_bands);
     const clock_state clock = clock_reader();
     const bool is_fast = state.correct == correction_mode::gps && clock.fast;
-    bool same = to.bands == state.bands && to.center == state.center && to.correct == state.correct;
+    bool same = to.bands == state.bands && to.center == state.center && to.correct == state.correct && to.power_saving == state.power_saving;
     if (!std::isnan(ppm)) { /* The fast gear is still looking for the value */
         same = same && clock.ppm == ppm && !is_fast;
     } else if (to.correct == correction_mode::fixed && state.correct != to.correct) { /* It stays as it is, or as GPS says */
@@ -393,9 +397,11 @@ std::string control_socket::set(client &from, const std::string &line) {
                          " Hz from the center of the radio at " + whole(to.center) + " Hz");
         same = same && (!to.bands || to.band[n] == state.band[n]);
     }
-    if (to.correct != correction_mode::off && to.correct != state.correct) { /* Before anything stops for it. The last one, as it can take some time */
-        const correction_found found = correction_finder(to.correct == correction_mode::gps);
-        state.correct_there = found.there;
+    /* Before anything stops for it. The last one, as it can take some time */
+    if ((to.correct != correction_mode::off && to.correct != state.correct) || (to.power_saving && !state.power_saving)) {
+        const image_abilities found = image_looker(to);
+        state.correct_there = found.correct_there;
+        state.power_saving_there = found.power_saving_there;
         if (!found.why_not.empty())
             return error(found.why_not);
     }
@@ -442,5 +448,8 @@ std::string control_socket::tell() const {
                   " gps_seconds=" + std::to_string(clock.seconds);
     if (!std::isnan(clock.known_ppm))
         result += " known_ppm=" + short_number(clock.known_ppm) + " known_seconds=" + std::to_string(clock.known_seconds);
+    result += state.power_saving ? " power_saving=on" : " power_saving=off";
+    if (state.power_saving_there)
+        result += *state.power_saving_there ? " power_saving_there=1" : " power_saving_there=0";
     return result + " number=" + std::to_string(state.number) + " busy=" + (busy ? "1" : "0");
 }

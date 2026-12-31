@@ -1272,6 +1272,9 @@ const analysis = (() => {
     const [clockShort, clockLong] = it ? recordings.clockText(it) : ["", ""];
     setText($("analysis-clock"), clockShort);
     $("analysis-clock").title = clockLong;
+    const [savingShort, savingLong] = it ? recordings.savingText(it) : ["", ""];
+    setText($("analysis-power-saving"), savingShort);
+    $("analysis-power-saving").title = savingLong;
   }
 
   // ---- What recordings_1_0.js uses ----

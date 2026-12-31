@@ -9,7 +9,8 @@
 --
 -- All channels together have 1/c_total_decimation of the rate. With a sample in every clock one comes out in every
 -- c_total_decimation-th clock, and one block follows the other without a pause. With pauses at the input there is
--- more time for a block, and g_pace can be larger: up to c_total_decimation times the clocks for each wide sample.
+-- more time for a block, and g_pace can be larger: up to c_total_decimation times the clocks for each wide sample. i_fast is for
+-- a clock that has pauses itself in some modes: then there is a sample in every clock again.
 --
 -- Everything runs from the reset on, whether somebody wants samples or not: i_run only decides if they come
 -- out, always from the beginning of a block. So blocks begin at multiples of c_period wide samples, the phases of
@@ -57,6 +58,7 @@ entity channelizer_1_0 is
     i_i           : in  std_logic_vector(15 downto 0);
     i_q           : in  std_logic_vector(15 downto 0);
 
+    i_fast        : in  std_logic := '0';               -- high: c_total_decimation clocks for each sample, and not g_pace. Only changes in reset
     i_run         : in  std_logic;                      -- samples come out from the next block on, until it is low
     i_ready       : in  std_logic := '1';               -- low: the reading waits. At most 5 samples still come, 2 if g_pace is 5 or more
     o_valid       : out std_logic;
@@ -119,6 +121,7 @@ architecture rtl of channelizer_1_0 is
   signal written_over     : std_logic_vector(c_channels'range) := (others => '0');
   signal ready            : std_logic := '1';
   signal go_on            : std_logic;          -- the sample at this address has been read, or is read now
+  signal first_pace       : natural range 0 to g_pace-1;  -- counts down from here
   signal pace             : natural range 0 to g_pace-1 := 0;
   signal reading          : std_logic := '0';
   signal page             : std_logic := '0';
@@ -325,7 +328,10 @@ begin
         end if;
         read_index <= to_integer(address) + c_count when page = '1' and address < c_count else
                       to_integer(address) when address < c_count else 0;
-        ram_word   <= ram(read_index);
+        -- Only for a sample that goes out. Vivado adds this by itself if there is one clock for all, but not in clock_correction with its three
+        if read(1).valid = '1' then
+          ram_word <= ram(read_index);
+        end if;
         word(k)    <= ram_word;
       end if;
     end process;
@@ -362,7 +368,8 @@ begin
   -- just when the block before has been read. Each sample waits for i_ready before it is read. If nobody gets the samples, it does
   -- not matter how long: the next block begins anyway.
   ------------------------------------------------------------------------------
-  go_on <= '1' when ready = '1' or pace /= g_pace - 1 else '0';
+  first_pace <= c_total_decimation - 1 when i_fast = '1' else g_pace - 1;
+  go_on      <= '1' when ready = '1' or pace /= first_pace else '0';
 
   process (i_clk)
   begin
@@ -382,7 +389,7 @@ begin
           else
             address <= address + 1;
           end if;
-          pace <= g_pace - 1;
+          pace <= first_pace;
         else
           pace <= pace - 1;
         end if;
@@ -399,7 +406,7 @@ begin
         channel <= 0;
         address <= (others => '0');
         first   <= '1';
-        pace    <= g_pace - 1;
+        pace    <= first_pace;
         sending <= i_run;
       end if;
       if i_run = '0' or i_reset = '1' then
@@ -409,7 +416,7 @@ begin
         reading <= '0';
       end if;
 
-      read(1).valid   <= reading and sending and go_on when pace = g_pace - 1 else '0';
+      read(1).valid   <= reading and sending and go_on when pace = first_pace else '0';
       read(1).first   <= first;
       read(1).channel <= channel;
       read(2 to 3)    <= read(1 to 2);

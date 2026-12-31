@@ -14,7 +14,8 @@
  *                       that is on
  *     STAND_IN_FPGA     none: the FPGA has no channelizer. size: one with other blocks. stuck: its registers do not keep what is written.
  *                       old: it does not measure the oscillator. uncorrected: it has no correction of the clock
- *                       left: somebody has left the correction switched on
+ *                       first: one of version 1.0, from before there was power saving. wasteful: a later one that was made without it
+ *                       left: somebody has left the correction switched on, with power saving. saving: only that
  *     STAND_IN_CLOCK    what the oscillator and the correction of the clock do, see clock_correction_1_0.hpp
  *     STAND_IN_EVENTS   "8180 overflow 500,20000 jump 7": at sample 8180, or at the next packet after it, UHD says that there was an overflow, and
  *                       500 samples are missing. In their order. The others are
@@ -435,7 +436,7 @@ void wb_iface::poke32(uint32_t address, uint32_t value) {
         must_be_set("a word of the version");
     wait_for_answer();
     const std::lock_guard<std::mutex> lock(in_use);
-    if (address / 4 == 112 && !value && clock_block.corrects())
+    if (address / 4 == 112 && !(value & 1) && clock_block.corrects())
         answer("switch_correction_off");
     if (std::strcmp(environment("STAND_IN_FPGA"), "stuck") != 0)
         clock_block.write(address / 4, value);
@@ -492,9 +493,12 @@ multi_usrp::sptr multi_usrp::make(const device_addr_t &arguments) {
     if (!clock_known) { /* UHD resets a real FPGA each time. Here it goes on, which is harder: what the program has left on is still on */
         clock_known = true;
         has_clock = clock_block.set(environment("STAND_IN_CLOCK"));
-        clock_block.there = std::strcmp(environment("STAND_IN_FPGA"), "uncorrected") != 0;
-        if (!std::strcmp(environment("STAND_IN_FPGA"), "left"))
-            clock_block.leave_on();
+        const auto is = [](const char *name) { return !std::strcmp(environment("STAND_IN_FPGA"), name); };
+        clock_block.there = !is("uncorrected");
+        clock_block.minor = !is("first");
+        clock_block.can_save_power = !is("wasteful");
+        if (is("left") || is("saving"))
+            clock_block.leave_on(is("left"));
     }
     clock_block.run(false);
     return std::make_shared<multi_usrp>();

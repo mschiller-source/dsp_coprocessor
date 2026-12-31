@@ -231,6 +231,7 @@
       <label id="analysis-recordings"><span>Recording</span> <select id="analysis-recording"></select></label>
       <span id="analysis-files" class="choice" role="radiogroup" aria-label="File of this recording"></span>
       <span id="analysis-clock"></span>
+      <span id="analysis-power-saving"></span>
       <span id="analysis-note"></span>
     </div>
     <p id="analysis-state" role="status"></p>
@@ -330,6 +331,31 @@
     <p id="image-name"></p>
     <p id="image-about"><span id="image-made"></span> <span id="image-changed" title="Some files were not as in the commit">with changes</span></p>
     <details id="image-more"><summary>All it says</summary><pre id="image-text" tabindex="0" aria-label="Text in the image"></pre></details>
+  </section>
+
+  <section id="power-saving" aria-labelledby="power-saving-title">
+    <h2 id="power-saving-title">Power saving</h2>
+    <form id="power-saving-form" autocomplete="off">
+      <fieldset id="power-saving-fields" disabled>
+        <legend class="unseen">Power saving in the FPGA</legend>
+        <span class="choice" role="radiogroup" aria-labelledby="power-saving-title" aria-describedby="power-saving-hint power-saving-why power-saving-about">
+          <label><input type="radio" name="power-saving" value="off"><span>Off</span></label>
+          <label><input type="radio" name="power-saving" value="on"><span>On</span></label>
+        </span>
+        <button type="submit" id="power-saving-apply" disabled>Apply</button>
+        <span id="power-saving-hint" class="hint"></span>
+      </fieldset>
+      <p id="power-saving-why" class="hint"></p>
+      <p id="power-saving-about">Off is safer for this board: with less load its core voltage goes up. For when the FPGA gets too warm. Can make weak lines in the
+        spectrum.</p>
+      <p class="note" id="power-saving-note"></p>
+      <div id="power-saving-end-question" class="question" role="group" aria-labelledby="power-saving-end-text" hidden>
+        <p id="power-saving-end-text">This ends the recording.</p>
+        <button type="button" id="power-saving-end-no">Keep recording</button>
+        <button type="button" id="power-saving-end-yes">Apply and end it</button>
+      </div>
+      <p id="power-saving-answer" role="status"></p>
+    </form>
   </section>
 
   <section id="correction" aria-labelledby="correction-title">

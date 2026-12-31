@@ -52,6 +52,7 @@ dsp_coproc.files = [
   "ip/clock_correction/hdl/clock_correction_path_1_0.vhd",
   "ip/clock_correction/hdl/clock_correction_registers_1_0.vhd",
   "ip/clock_correction/hdl/clock_correction_times_1_0.vhd",
+  "ip/clock_correction/testbench/bufgce.vhd",
   "ip/clock_correction/testbench/clock_correction_cocotb_1_0.vhd",
   "ip/dsp_coproc/hdl/dsp_coproc_1_0.vhd",
   "ip/dsp_coproc_loopback/hdl/dsp_coproc_loopback_1_0.vhd",

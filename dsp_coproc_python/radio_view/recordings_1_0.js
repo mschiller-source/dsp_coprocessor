@@ -61,6 +61,9 @@ const recordings = (() => {
     return ["clock corrected", `${how}: ${isSame ? `${first} ppm` : `${first} ppm at the beginning, ${last} ppm at the end`}`];
   }
 
+  // Only if it was on: most recordings are without it
+  const savingText = ({power_saving: it}) => it ? ["with power saving", "The FPGA of the radio saved power. That can make weak lines in the spectrum"] : ["", ""];
+
   function make(kind, name = "", text = "") {
     const element = document.createElement(kind);
     if (name) element.className = name;
@@ -331,19 +334,32 @@ const recordings = (() => {
   const byHand = () => state.places.filter(place => place.others).map(place => place.name);
   const isAnyRunning = () => Boolean(state && (state.running || byHand().length));
 
-  function askToEnd(wanted) {
+  // name: of the question. There is one in the settings, and one where the tab Status has a setting
+  function askToEnd(wanted, name = "end") {
     if (!isAnyRunning() || Object.entries(wanted).every(([name, value]) => name === "gain" || value === null)) return false;
-    setText($("end-text"), state.running ? "This ends the recording." : `This can end a recording that was started by hand, on ${byHand().join(" and ")}.`);
-    $("end-question").hidden = false;
-    $("end-no").focus();
-    $("end-question").scrollIntoView({block: "nearest"});
+    setText($(`${name}-text`), state.running ? "This ends the recording." : `This can end a recording that was started by hand, on ${byHand().join(" and ")}.`);
+    $(`${name}-question`).hidden = false;
+    $(`${name}-no`).focus();
+    $(`${name}-question`).scrollIntoView({block: "nearest"});
     return true;
   }
 
-  function closeQuestion(focus = false) {
-    if ($("end-question").hidden) return;
-    $("end-question").hidden = true;
-    if (focus) $("apply").focus();
+  // button: gets the focus back
+  function closeQuestion(name = "end", button = "") {
+    if ($(`${name}-question`).hidden) return;
+    $(`${name}-question`).hidden = true;
+    if (button) $(button).focus();
+  }
+
+  // button: what was pressed before the question. go: does it in spite of the recording. fields: where another choice makes the question an old one
+  function setUpQuestion(name, button, go, fields) {
+    $(`${name}-no`).addEventListener("click", () => closeQuestion(name, button));
+    $(`${name}-yes`).addEventListener("click", () => {
+      closeQuestion(name);
+      go();
+    });
+    $(`${name}-question`).addEventListener("keydown", event => { if (event.key === "Escape") closeQuestion(name, button); });
+    $(fields).addEventListener("input", () => closeQuestion(name));
   }
 
   // ---- The list ----
@@ -479,6 +495,8 @@ const recordings = (() => {
     if (it.problem) about.append(make("span", "bad", asSentence(it.problem)));
     const [clockShort, clockLong] = clockText(it);
     if (clockShort) about.append(Object.assign(make("span", "", clockShort), {title: clockLong}));
+    const [savingShort, savingLong] = savingText(it);
+    if (savingShort) about.append(Object.assign(make("span", "", savingShort), {title: savingLong}));
     if (!it.clock_set) about.append(make("span", "bad", "No time server had set the clock of the computer, so this time may be wrong"));
     const info = make("div", "info");
     info.append(head, about);
@@ -565,7 +583,7 @@ const recordings = (() => {
     if (state.running && !ran) say("");  // how the one before has ended
     // The server knows nothing of a recording that has ended together with the one before it
     if (ran && !state.running) say(state.last ? resultText(state.last) : "The recording has ended: see Recordings");
-    if (!isAnyRunning()) closeQuestion();
+    if (!isAnyRunning()) for (const name of ["end", "power-saving-end"]) closeQuestion(name);
     loadIfNew();
     showState();
   }
@@ -601,17 +619,10 @@ const recordings = (() => {
     });
     for (const id of ["record-length", "record-unit"]) $(id).addEventListener("change", takeWish);
     $("record-number").addEventListener("input", takeWish);
-    $("end-no").addEventListener("click", () => closeQuestion(true));
-    $("end-yes").addEventListener("click", () => {
-      closeQuestion();
-      send(true);
-    });
-    $("end-question").addEventListener("keydown", event => { if (event.key === "Escape") closeQuestion(true); });
-    // The question was about other settings
-    $("fields").addEventListener("input", () => closeQuestion());
+    setUpQuestion("end", "apply", () => send(true), "fields");
     for (const id of ["undo", "presets"]) $(id).addEventListener("click", () => closeQuestion());
   }
 
-  return {take, show, askToEnd, makeWay, setUp, query: () => shown === "live" ? "" : "&spectra=0", NEVER_ANSWERED, refusal, make, timeText, lengthText, lossText,
-          clockText, isAnyRunning};
+  return {take, show, askToEnd, setUpQuestion, makeWay, setUp, query: () => shown === "live" ? "" : "&spectra=0", NEVER_ANSWERED, refusal, make, timeText,
+          lengthText, lossText, clockText, savingText, isAnyRunning};
 })();

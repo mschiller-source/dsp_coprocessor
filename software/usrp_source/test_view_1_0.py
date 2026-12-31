@@ -242,6 +242,38 @@ class Together(unittest.TestCase):
             self.check(page, USUAL_BANDS[0], LEVEL + FILTERS[0])
             recorded({"mode": "off"})
 
+    def test_power_saving(self):
+        """In the FPGA: chosen in the page, and what a recording says that this ends"""
+        subprocess.run(["make", "-s", "-C", str(FOLDER.parent / "sample_ring"), f"BUILD={self.build}"], check=True)
+        place = self.build / "recordings with power saving"
+        place.mkdir()
+        _, self.port = self.view("--records", f"Disk={place}", "--recorder", self.build / "record_samples")
+        radio = self.radio()
+        page = self.page()
+
+        def power_saving(**expected) -> None:
+            page.next("radio", true=lambda event: event["running"] and not event["changing"] and event["power_saving"] == expected)
+
+        power_saving(on=False, there=True)
+        for before in (False, True):
+            self.request("/record", {"place": "Disk", "channels": [0]})
+            page.next("recording", true=lambda event: event["running"] and event["seconds"] > 0)
+            self.set(power_saving=not before)
+            page.next("recording", true=lambda event: not event["running"])
+            self.assertIs(self.request("/recordings")["recordings"][0]["power_saving"], before)
+            power_saving(on=not before, there=True)
+            self.check(page, USUAL_BANDS[0], LEVEL + FILTERS[0])
+        self.set(mode="wide")
+        power_saving(on=False, there=True)
+        self.set(power_saving=True)
+        power_saving(on=True, there=True)
+        radio.terminate()
+        radio.communicate(timeout=PATIENCE)
+        self.radio(STAND_IN_FPGA="first")
+        power_saving(on=False, there=False)
+        self.assertIn("has no power saving", self.set(409, power_saving=True))
+        self.set(power_saving=False)
+
 
 if __name__ == "__main__":
     unittest.main()

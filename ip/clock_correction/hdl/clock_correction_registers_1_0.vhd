@@ -30,7 +30,8 @@ entity clock_correction_registers_1_0 is
     g_channelizer_base : natural  := 96;   -- the first of 9 addresses
     g_base             : natural  := 112;  -- the first of 12
     g_period           : positive := 7680; -- wide samples in a block
-    g_samples          : positive := 3840  -- samples of all channels in a block
+    g_samples          : positive := 3840; -- samples of all channels in a block
+    g_power_saving     : boolean  := true  -- false: it is not there
   );
   port (
     i_clk              : in  std_logic;
@@ -45,6 +46,7 @@ entity clock_correction_registers_1_0 is
     i_run              : in  std_logic;                      -- somebody takes samples
     o_on               : out std_logic;                      -- the channelizer
     o_correct          : out std_logic;                      -- the correction
+    o_power_saving     : out std_logic;                      -- a part of the settings, too
 
     -- The path of the samples
     o_reset_path       : out std_logic;                      -- it has to go into reset, or to stay there
@@ -87,13 +89,15 @@ architecture rtl of clock_correction_registers_1_0 is
 
   constant c_count           : positive := c_channels'length;
   constant c_channelizer     : std_logic_vector(63 downto 0) := x"4348414E" & x"0001" & x"0001";  -- "CHAN", version 1.1
-  constant c_name            : std_logic_vector(63 downto 0) := x"434C4B43" & x"0001" & x"0000";  -- "CLKC", version 1.0
+  constant c_name            : std_logic_vector(63 downto 0) := x"434C4B43" & x"0001" & x"0001";  -- "CLKC", version 1.1
 
   constant c_one             : unsigned(63 downto 0) := x"0100000000000000";
   constant c_limit           : unsigned(63 downto 0) := x"00000346DC5D6388";  -- 50 ppm of it, rounded down
 
   signal on_register         : std_logic := '0';
   signal correct             : std_logic := '0';
+  signal power_saving        : std_logic := '0';
+  signal power_saving_there  : std_logic;
   subtype t_steps is std_logic_vector(48*c_count-1 downto 0);
   signal steps               : t_steps := f_phase_steps;
   type t_lower is array (0 to c_count-1) of std_logic_vector(31 downto 0);
@@ -136,10 +140,12 @@ begin
 
   o_on               <= on_register;
   o_correct          <= correct;
+  o_power_saving     <= power_saving;
   o_settings_correct <= correct;
   o_settings_step    <= settings_step;
   o_settings_phase   <= settings_phase;
 
+  power_saving_there <= '1' when g_power_saving else '0';
   allowed            <= '1' when unsigned(step) >= c_one - c_limit and unsigned(step) <= c_one + c_limit else '0';
 
   o_reset_path       <= starting or not on_register;
@@ -157,6 +163,7 @@ begin
     variable new_steps   : t_steps;
     variable new_correct : std_logic;
     variable new_step    : std_logic_vector(63 downto 0);
+    variable possible    : boolean;
     variable take        : boolean;  -- there are new settings
     variable begins      : boolean;  -- the registers show the beginning of a path,
     variable begins_with : std_logic_vector(63 downto 0);  -- which has this step
@@ -235,21 +242,23 @@ begin
       if i_write = '1' then
         case address is
           when 0 =>
-            if i_write_data(0) /= correct then
-              if i_run = '1' then
+            if i_write_data(0) /= correct or i_write_data(1) /= power_saving then
+              possible := i_run = '0' and (g_power_saving or i_write_data(1) = '0');
+              if not possible then
                 switch_refused <= '1';
               end if;
               if i_write_data(0) = '1' and allowed = '0' then
                 step_refused <= '1';
               end if;
-              if i_run = '0' and (i_write_data(0) = '0' or allowed = '1') then
-                new_correct := i_write_data(0);
-                new_step    := step when new_correct = '1' else std_logic_vector(c_one);
-                take        := true;
-                begins      := true;
-                begins_with := new_step;
-                pending     <= '0';
-                starting    <= on_register;
+              if possible and (i_write_data(0) = '0' or allowed = '1') then
+                new_correct  := i_write_data(0);
+                power_saving <= i_write_data(1) and power_saving_there;
+                new_step     := step when new_correct = '1' else std_logic_vector(c_one);
+                take         := true;
+                begins       := true;
+                begins_with  := new_step;
+                pending      <= '0';
+                starting     <= on_register;
               end if;
             end if;
           when 1 =>
@@ -303,6 +312,7 @@ begin
       if i_reset = '1' then
         on_register     <= '0';
         correct         <= '0';
+        power_saving    <= '0';
         steps           <= f_phase_steps;
         was_saturated   <= (others => '0');
         step            <= (others => '0');
@@ -355,8 +365,8 @@ begin
       address := to_integer(unsigned(i_read_address)) - g_base;
       case address is
         when 0  => o_read_data <= c_name;
-        when 1  => o_read_data <= std_logic_vector(changes) & std_logic_vector(starts) & x"00" & apply_refused & i_snapshot_pending
-                                  & switch_refused & step_saturated & i_fault & step_refused & pending & correct;
+        when 1  => o_read_data <= std_logic_vector(changes) & std_logic_vector(starts) & "000000" & power_saving_there & power_saving & apply_refused
+                                  & i_snapshot_pending & switch_refused & step_saturated & i_fault & step_refused & pending & correct;
         when 2  => o_read_data <= step_in_use;
         when 3  => o_read_data <= change_number;
         when 4  => o_read_data <= change_whole;

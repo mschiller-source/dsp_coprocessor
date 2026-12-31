@@ -66,6 +66,7 @@ class Path:
     start: Settings
     commands: list = field(default_factory=list)  # [(N in the clock of the write, Settings), ...]
     end: Optional[int] = None                     # the clock of the write that stops it
+    power_saving: bool = False
     faulty: bool = False                          # something gets lost, so it ends by itself
 
 
@@ -74,6 +75,7 @@ class Registers:
     """What software sees, but for what the hardware decides when: see Bench._watch"""
     on: bool = False
     correct: bool = False
+    power_saving: bool = False
     steps: list = None
     lower: list = field(default_factory=lambda: [0, 0, 0])
     step: int = 0
@@ -89,9 +91,12 @@ class Registers:
 
 
 class Bench:
-    def __init__(self, dut, period: int = None, jitter: int = 0, dsp_period: int = DSP_PERIOD, inside=None):
+    def __init__(self, dut, period: int = None, jitter: int = 0, dsp_period: int = DSP_PERIOD, inside=None, power_saving: bool = False):
         # inside: clock_correction_1_0, if it is not the top. Some things depend on the clocks, and are taken from there
+        # power_saving: what software wants after each reset, and with each switch()
         self.dut, self.inside, self.rng = dut, dut if inside is None else inside, random.Random(cocotb.RANDOM_SEED)
+        self.power_saving, self.can_save = power_saving, str(dut.g_power_saving.value).lower() in ("1", "true")
+        assert self.can_save or not power_saving
         self.model = ClockCorrection(int(dut.g_block.value))
         self.period, self.samples = self.model.period, self.model.channelizer.samples
         if period is None:
@@ -189,11 +194,14 @@ class Bench:
     def _watch(self):
         """Two things happen at a time that depends on the clocks: a start of the path, and the answer to an APPLY. Everything else follows from the writes"""
         registers = self.registers
+        assert self.now == 0 or self.dut.o_power_saving.value == registers.power_saving, "o_power_saving"
         running = self.inside.running.value == 1
         if running and self.path is None:
             assert registers.on, "the path runs, but the channelizer is off"
-            self.path = Path(self.now, registers.settings)
+            self.path = Path(self.now, registers.settings, power_saving=registers.power_saving)
             self.paths.append(self.path)
+            path = self.inside.path
+            assert path.power_saving.value == registers.power_saving and path.correct.value == registers.correct, "not as software wants it"
             registers.starts = (registers.starts + 1) % (1 << 16)
             registers.begins()
         elif self.path is not None:
@@ -250,11 +258,11 @@ class Bench:
             registers.steps[number] = (value & 0xFFFF) << 32 | registers.lower[number]
             if not registers.correct:
                 self._take(Settings(tuple(registers.steps)))
-        elif address == CORRECT and bool(value & 1) != registers.correct:
-            good = is_allowed(registers.step) or registers.correct
-            registers.status |= self.run << 5 | (not good) << 2
-            if good and not self.run:
-                registers.correct = not registers.correct
+        elif address == CORRECT and (bool(value & 1), bool(value & 2)) != (registers.correct, registers.power_saving):
+            good, possible = not value & 1 or is_allowed(registers.step), not self.run and (self.can_save or not value & 2)
+            registers.status |= (not possible) << 5 | (not good) << 2
+            if good and possible:
+                registers.correct, registers.power_saving = bool(value & 1), bool(value & 2)
                 registers.settings = Settings(tuple(registers.steps), registers.step if registers.correct else None)
                 registers.begins()
                 self._stop()
@@ -281,6 +289,10 @@ class Bench:
         self.write_now = (address, value & 0xFFFFFFFF)
         await self.next()
 
+    async def switch(self, correct: bool):
+        """The correction, on or off"""
+        await self.write(CORRECT, correct | self.power_saving << 1)
+
     async def read(self, address: int) -> int:
         self.dut.i_read_address.value = address
         await self.next()
@@ -299,6 +311,8 @@ class Bench:
         self.reset = True
         await self.next(clocks)
         self.reset = False
+        if self.power_saving:
+            await self.switch(False)
 
     async def write_oscillator(self, number: int, step: int):
         await self.write(STEPS + 2 * number, step & 0xFFFFFFFF)
@@ -340,9 +354,10 @@ class Bench:
         assert await self.read(SATURATED) == registers.on
         assert [await self.read(STEPS + 2 * number) for number in range(3)] == registers.steps
         assert await self.read(SIZE) == self.period << 32 | self.samples
-        assert await self.read(CLKC) == int.from_bytes(b"CLKC", "big") << 32 | 1 << 16
+        assert await self.read(CLKC) == int.from_bytes(b"CLKC", "big") << 32 | 1 << 16 | 1
         status = await self.read(STATUS) & ~(1 << 6)
-        expected = registers.changes << 32 | registers.starts << 16 | registers.status | self.pending << 1 | registers.correct
+        expected = (registers.changes << 32 | registers.starts << 16 | self.can_save << 9 | registers.power_saving << 8 | registers.status | self.pending << 1
+                    | registers.correct)
         assert status == expected, f"status {status:x}, not {expected:x}"
         number, position, step = registers.change
         values = [await self.read(address) for address in (IN_USE, FIRST, WHOLE, FRACTION)]

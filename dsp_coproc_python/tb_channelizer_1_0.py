@@ -4,7 +4,7 @@
 BLOCKS = (640, 64)
 # Tests with pauses between the samples: (block, clocks for each sample at the output). 6 is what fits to 200 MHz and 61.44 MSPS
 PAUSES = {"with_pauses": ((64, 1), (64, 2), (64, 6)), "new_steps": ((64, 2),), "radio_clocks": ((640, 6), (64, 6)), "overrun": ((64, 2), (64, 6)),
-          "run_and_ready": ((64, 6),), "short_reset": ((64, 2), (64, 6))}
+          "overrun_fast": ((64, 6),), "run_and_ready": ((64, 6),), "short_reset": ((64, 2), (64, 6))}
 
 
 def setup(library) -> None:

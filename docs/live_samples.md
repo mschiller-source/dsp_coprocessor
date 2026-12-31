@@ -387,7 +387,8 @@ kill %1
   Without `--seconds` the recording is complete then.
 - **When the power goes off,** the samples up to a few seconds before that can be used: `recording.json` is written again every 2 s, after its samples are on the disk.
 - **`--control /dev/shm/radio-control`,** the socket of `usrp_source --control`, lets it ask the program with the radio
-  [if the clock of the samples is corrected](#was-the-clock-corrected). Then `recording.json` says so, and each line too. The page always does that.
+  [if the clock of the samples is corrected](#was-the-clock-corrected). Then `recording.json` says so, and each line too. The page always does that. In the same way
+  it hears if the FPGA was saving power. That is only in `recording.json`.
 - **`hard`** in the line with `mount` is what NFS does by itself: when the server is away for a moment, the program only waits. With `soft` that is an error, and the
   recording ends.
 - **An existing recording is never written over.** Other files may be in the folder, such as `radio.nmea` here.
@@ -421,6 +422,7 @@ instants, as those of the radio do. The bands that the front end of the coproces
 | `utc` | When the first sample came, by the clock of the computer. [Over a network](#when-something-breaks) that can be seconds after it was taken |
 | `utc_remark` | How exact that is, as far as Linux knows. A Raspberry Pi has no clock that goes on without power, so without a network this may be wrong by any amount |
 | `clock_correction` | [Whether the clock of the samples was corrected](#was-the-clock-corrected). Only if the program with the radio has said it |
+| `power_saving` | `true` if the FPGA of the radio was [saving power](../software/usrp_source/README.md#power-saving), which can make weak lines in the spectrum. `false` if not. The samples are the same otherwise. Not there if nobody knows, as with `clock_correction` |
 | `files` | An entry for each file, with what follows |
 | `name`, `format`, `rate`, `center`, `bits` | `rate` and `center` in Hz. `bits` is what the radio had for I and for Q each |
 | `begin` | The time of the first sample in seconds, as the ring counts it. It is the same for all files. Sample n of the file was taken n / `rate` seconds later. With `usrp_source --correct`, its [exact time](../software/usrp_source/README.md#the-log-of-the-correction) needs this number |

@@ -71,8 +71,8 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 | `--analysis-threads N` | How many processors [an analysis](#what-an-analysis-costs) may use, 1 to 4. If not given, all but one |
 | `--benchmark` | Nothing but a table of what [a zoom costs](#what-a-zoom-costs) on this computer. It takes some seconds, and needs no radio and no other option |
 
-**Without a radio** there is a demonstration. Its samples, position, satellites, voltages, clock correction and version are all made up, and so are the temperatures,
-but for that of the computer:
+**Without a radio** there is a demonstration. Its samples, position, satellites, voltages, clock correction, power saving and version are all made up, and so are the
+temperatures, but for that of the computer:
 
 ```
 python3 -m dsp_coproc_python.radio_view_demo_1_0 --listen 127.0.0.1:8080
@@ -229,6 +229,8 @@ The tab `Recordings` has all recordings in all places, the newest first, also th
 - **`clock corrected`, or `clock not corrected`,** says if the samples have [the error of the oscillator](live_samples.md#was-the-clock-corrected). With a mouse on
   it, one sees the ppm. `clock only partly corrected: 0 to −0.4 ppm` began too early: the correction was still on its way to the value. If nothing is there, nobody
   knows. `Analysis` has the same words beside the file.
+- **`with power saving`:** the FPGA was [saving power](../software/usrp_source/README.md#power-saving), so weak lines at multiples of 0.32 MHz can come from there. It is
+  only there if it was so. Also beside the file in `Analysis`.
 - **`Delete`** asks first. It deletes the samples and `recording.json`, and nobody can bring them back. If there is something else in the folder, that stays.
 - **What is not there:** folders without a right `recording.json`. Nobody can get anything of them. If a place is away, the page says so.
 - **With hundreds of thousands of gaps** `recording.json` can have more than 16 MB. Such a recording is in the list and can be deleted, but not downloaded.
@@ -374,9 +376,17 @@ On a Raspberry Pi 4 with 3 threads, which is what it takes if nothing else is gi
 The last tab has what nobody needs to look at a spectrum. Its address ends with `#status`. While it is open, this page gets no spectra.
 
 - **Temperatures and voltages.** Those of the FPGA also have the lowest and the highest value since its image was loaded. What is outside of its limits has a word
-  below it, such as `too warm`. If it is so now, the line at the top says it too, for at least 10 s. If it was only so once, there is nothing but this word.
+  below it, such as `too warm`. If it is so now, the line at the top says it too, for at least 10 s. If it was only so once, there is nothing but this word. Neither is
+  there for a voltage that is [`a little high`](#a-voltage-that-is-a-little-high).
+- **From 75 °C of the FPGA on** it says `Power saving can be switched on` below its temperature, if it is off and this radio can do it. Nothing switches by itself. The
+  line at the top only comes above 85 °C.
 - **`FPGA image`** is the version of the image in the radio, to compare it with that of the file. `with changes`: some files were not as in the commit. An image from
   before there were versions has none.
+- **[`Power saving`](../software/usrp_source/README.md#power-saving)** lets parts of the FPGA stand still while they have nothing to do. It is off at first, because the
+  board gives [more voltage](#a-voltage-that-is-a-little-high) when the FPGA needs less power. So it is for when the FPGA gets too warm. It can also make weak lines in
+  the spectrum. `Apply` sends what is chosen. As with the settings in `Live`, there are new samples then, and it asks before it ends a recording. What is typed in `Live`
+  stays there. While something else is chosen than what the radio has, `now off` or `now on` is beside it. If this radio cannot do it, there is nothing to choose, and
+  it says why. A new start of `usrp_source` begins with what its options say, and that is off without `--power-saving on`.
 - **`Clock correction`** is what it does now. It is chosen in `Live`. The gears `fast` and `slow` are
   [those of `usrp_source`](../software/usrp_source/README.md#as-if-the-oscillator-had-been-right). Without pulses for 30 s, as in a tunnel, the last value stays, and it
   says so. `GPS says` is from now, and `Last from GPS` can be old: also from the file of `--correction-memory`, or because the server has no `--gps` to know better.
@@ -385,16 +395,23 @@ The last tab has what nobody needs to look at a spectrum. Its address ends with 
 | | Limits | From |
 | --- | --- | --- |
 | FPGA | 0 to 85 °C | DS182 v2.17, table 2: the junction of a part of the commercial grade (C). Nobody can read the grade of a part, and this is the lowest upper limit. E and I may have 100 °C |
-| `VCCINT`, `VCCBRAM` | 0.97 to 1.03 V | The same table: -1, -2, -3, and -2LE with 1.0 V. A -2LI, or a -2LE with 0.9 V, would need others |
+| `VCCINT`, `VCCBRAM` | 0.97 to 1.03 V. Below 1.08 V it is only [`a little high`](#a-voltage-that-is-a-little-high) | The same table: -1, -2, -3, and -2LE with 1.0 V. A -2LI, or a -2LE with 0.9 V, would need others |
 | `VCCAUX` | 1.71 to 1.89 V | The same table |
 | Radio chip | Up to 110 °C | AD9361 data sheet, revision F, table 11: the highest temperature of its junction. The 85 °C there are for the air around it |
 | Computer | Up to 80 °C on a Raspberry Pi, otherwise none | From there on it makes its processor slower: "Frequency management and thermal control" in its documentation. For a PC 80 °C are nothing special |
 
 The sensors are not exact either. Those of the FPGA can be wrong by 4 °C and by 1 % (DS182, XADC): 0.965 V can be 0.97 V.
 
-**A highest `VCCINT` or `VCCBRAM` that is `too high`** is normal for the B210 with a Kintex-7 that was tried: its regulator gives more when the FPGA does less.
-Both were 1.008 V with the subchannels, 1.028 V with the full radio, and up to 1.049 V when nothing ran, right after the image was loaded. The absolute maximum is
-1.1 V (DS182, table 1).
+### A voltage that is a little high
+
+A `VCCINT` or `VCCBRAM` between 1.03 and 1.08 V is normal for the B210 with a Kintex-7 that was tried: the board gives more voltage when the FPGA needs less power.
+Both were 1.008 V with the subchannels, 1.028 V with the full radio, and up to 1.049 V when nothing ran, right after the image was loaded. With `Power saving` it is
+still more, and that is why it is off if nobody asks for it. By calculation that would be about 1.03, 1.05 and 1.07 V, which nobody has measured yet. So this tab can
+say `a little high` with the subchannels too then.
+
+DS182 recommends at most 1.03 V (table 2), and 1.1 V is the absolute maximum (table 1). So this tab says `a little high`, at the value of now and at the highest one.
+From 1.08 V on it is `too high`, and only then the line at the top says so. As the sensor can be wrong by 1 %, 1.08 V can be 1.09 V. That is still below the
+absolute maximum.
 
 ## Who can use it
 
@@ -404,7 +421,7 @@ Both were 1.008 V with the subchannels, 1.028 V with the full radio, and up to 1
 | --- | --- |
 | sees | the spectrum, the settings, the temperatures and which image the FPGA has, and with `--gps` where the antenna is, to some metres, and the satellites |
 | gets, with `--records` | all recordings in these places. **Those of navigation satellites show where the antenna was,** also without `--gps` |
-| can change, but not with `--view-only` | the frequencies, the mode, the gain and the clock correction. That interrupts the samples for all programs that use them |
+| can change, but not with `--view-only` | the frequencies, the mode, the gain, the clock correction and power saving. That interrupts the samples for all programs that use them |
 | can do with `--records`, but not with `--view-only` | record, stop a recording of somebody else, and delete recordings |
 | cannot | get other files, see their paths, or see who else looks |
 
@@ -604,6 +621,7 @@ tuned or gets another mode. While it is not in the channel, the spectrum is that
   | `gain_range`, `center_range` | `[least, most]`, or `null` as above |
   | `control`, `changing` | Whether settings can be changed, and whether a change is on its way |
   | `correction` | Of the clock: `mode` (`off`, `gps` or `fixed`; with `wide`, for when the bands come back), `there` (whether this radio can do it), `ppm` in use, `gear`, `seconds` of GPS that it stands on, `known_ppm` and `known_seconds` (what GPS says, also while it is off), and `most`, the ppm that are possible. What is not known is `null`, and so is all of it if `usrp_source` is older than this |
+  | `power_saving` | In the FPGA: `on`, and `there` (whether this radio can do it, `null` if nobody knows). `null` if `usrp_source` is older than this |
   | `channels` | For each ring `center`, `rate`, `level` (dB, `null` if it is not known yet), `lost` (seconds) and `gaps`. Empty before the first program |
   | `seconds` | Of samples since the rings were made |
 
@@ -669,10 +687,9 @@ tuned or gets another mode. While it is not in the channel, the spectrum is that
 curl -H 'Content-Type: application/json' -d '{"center": 1582.5e6, "bands": [null, 1561.098e6, null], "gain": 50}' http://192.0.2.1:8080/set
 ```
 
-All of `mode`, `center`, `bands`, `gain`, `correct` (`off`, `gps` or `fixed`) and `ppm` can be left out or `null`. It answers `{"ok": true}` when the new samples
-come. 400 says that a value is not
-possible, 403 that nobody may change something, or that another web site asks, and 409 that the radio has refused it, does not answer, or is busy with another
-change.
+All of `mode`, `center`, `bands`, `gain`, `correct` (`off`, `gps` or `fixed`), `ppm` and `power_saving` (`true` or `false`) can be left out or `null`. It answers
+`{"ok": true}` when the new samples come. 400 says that a value is not possible, 403 that nobody may change something, or that another web site asks, and 409 that the
+radio has refused it, does not answer, or is busy with another change.
 
 **Recordings,** only with `--records`. The errors are the same, with 404 for what is not there, and 503 for a place that does not answer, too many downloads, or none
 because of a recording:
@@ -680,7 +697,7 @@ because of a recording:
 | | |
 | --- | --- |
 | `POST /record` | `{"place": "NAS", "channels": [0, 1, 2], "seconds": 60}` begins one, and answers with its `folder` when samples come into the files. `seconds` can be `null`. `{"stop": true}` ends it. If it hangs, a second one after 10 s kills it |
-| `GET /recordings` | `recordings`, the newest first, and `away`, the places that are not there. Each recording has `utc`, `clock_set` (`false` if no time server had set it), `seconds`, `state` (also `running`, or `interrupted` after a loss of power), `reason`, `problem`, what is lost, [`clock_correction`](live_samples.md#was-the-clock-corrected) or `null`, and `files` with `channel`, `center`, `rate`, `bytes`, `name` and `url` |
+| `GET /recordings` | `recordings`, the newest first, and `away`, the places that are not there. Each recording has `utc`, `clock_set` (`false` if no time server had set it), `seconds`, `state` (also `running`, or `interrupted` after a loss of power), `reason`, `problem`, what is lost, [`clock_correction`](live_samples.md#was-the-clock-corrected) or `null`, [`power_saving`](live_samples.md#what-is-in-the-folder) (`true`, `false` or `null`), and `files` with `channel`, `center`, `rate`, `bytes`, `name` and `url` |
 | `GET /recordings/PLACE/FOLDER/FILE` | A file, at the `url` from the list. With `Range` for a part of it. `HEAD` answers the same without the file. The text of an error is in the header `Problem` then, with `%20` and so on |
 | `DELETE /recordings/PLACE/FOLDER` | Deletes a recording. `kept` says if other files are in the folder |
 
@@ -772,7 +789,7 @@ all of it, that are older or have an older image, that end while they are asked,
 `python -m unittest software/usrp_source/test_view_1_0.py` runs it with the real `usrp_source`, and a stand-in for UHD that receives a carrier. Whatever is tuned, in
 both modes, the carrier has to be at its own frequency in the spectrum. It also takes a frequency that is not possible, a radio that refuses one, another gain, the
 satellites, temperatures and versions, also of another image after the radio was opened again, and programs that are killed and started again. And it switches the
-correction of the clock on and off, and looks at what each recording says about it.
+correction of the clock and power saving on and off, and looks at what each recording says about them.
 
 The page has no test of its own here. By hand, it has been through all of that in Chrome, with the real programs, on a large screen and as on a phone, with
 two pages at the same time and with seven tabs, and with `send_samples` and `receive_samples` beside it. The zoom was tried in the same way with scripts that
@@ -792,6 +809,10 @@ carrier was right to a tenth of a bin or to its last digit, in all of 48 cases f
 The tab `Status` and the choice of the correction were tried in Chrome with a made-up server: 20 states, such as an old image, an old program, no radio and values
 outside of their limits, in five sizes of the window from 320 to 1440 pixels, light and dark. And with the demonstration, and with `usrp_source` and its stand-in: from
 the fast gear to the slow one, a fixed value, off, the full radio and back, and a recording with each of them.
+
+With `Power saving` and `a little high` it was tried again, in 32 states and ten widths of the window. The change itself was tried at 1440 pixels: applied, refused,
+made by another page, with the arrow keys and Enter, without a connection, with the full radio, and while a recording ran, which the change ended or not. With the
+demonstration too, but not with a real radio.
 
 With a real radio on a Raspberry Pi 4, for a few minutes each:
 

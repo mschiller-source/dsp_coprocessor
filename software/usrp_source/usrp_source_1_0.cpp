@@ -86,9 +86,12 @@ void on_signal(int) {
                "                     for each radio\n"
                "  --correction-log FILE   puts behind the end of this file what --correct does, and when the pulses of the GPS receiver came. From it\n"
                "                     clock_log_1_0.py calculates which sample of the radio each one was, and its time. Also only with --control\n"
+               "  --power-saving on|off   with on, parts of the FPGA stand still while they have nothing to do. off if not given: with less load the core voltage\n"
+               "                     of the B210 with a Kintex-7 goes up, so off is safer for it. on is for when its FPGA gets too warm. It can make weak lines\n"
+               "                     in the spectrum\n"
                "  --control PATH     makes a Unix socket there, over which other programs of the same user can ask for the settings and change them while\n"
-               "                     samples come: the center, that of each band, the gain, wide or --channelizer, and what --correct says. Not with\n"
-               "                     --cached. See README.md\n"
+               "                     samples come: the center, that of each band, the gain, wide or --channelizer, and what --correct and --power-saving say.\n"
+               "                     Not with --cached. See README.md\n"
                "  --seconds X        stop after so much time. Without it, it runs until SIGINT or SIGTERM\n"
                "  --report X         seconds between two lines about losses and level: 10 if not given\n",
                code ? stderr : stdout);
@@ -264,7 +267,9 @@ constexpr uint32_t name = 0x434C4B43, major = 1;    /* "CLKC" */
 enum : uint32_t { ON = 112, STEP = 113, APPLY = 115, CLEAR = 117 };                                         /* to write */
 enum : uint32_t { NAME = 112, STATE = 113, STEP_IN_USE = 114, FIRST = 115, WHOLE = 116, FRACTION = 117,     /* to read */
                   PULSE_SAMPLE = 121, PULSE_CLOCK = 122, PULSE = 123 };
-enum : uint64_t { IS_ON = 1, PENDING = 2, STEP_REFUSED = 4, OVERFLOWN = 8, SATURATED = 16, SWITCH_REFUSED = 32, APPLY_REFUSED = 128 };
+constexpr uint32_t CORRECT = 1, SAVE_POWER = 2;     /* to write to ON. Whoever writes it says both */
+enum : uint64_t { IS_ON = 1, PENDING = 2, STEP_REFUSED = 4, OVERFLOWN = 8, SATURATED = 16, SWITCH_REFUSED = 32, APPLY_REFUSED = 128,
+                  SAVES_POWER = 256, CAN_SAVE_POWER = 512 };    /* Both are 0 with an image from before there was power saving */
 constexpr double limit = 50;                        /* ppm. The FPGA takes no more */
 constexpr uint64_t one = uint64_t{1} << 56;         /* the step of an oscillator that is right */
 constexpr uint64_t first_position = 17;             /* Corrected sample 0 is this one of the radio: the filters need those before it */
@@ -359,6 +364,7 @@ struct settings {
     uint32_t bits = 8;
     bool cached = false, channelizer = false, has_stream = false;
     bool correct = false, correct_with_gps = false;     /* for the bands. The wide stream is as the radio takes it */
+    bool power_saving = false;  /* in the FPGA. For the wide stream too */
     double ppm = 0;     /* to begin with */
     int64_t ppm_seconds = 0;    /* of GPS that this comes from */
     bool knows_ppm = false;     /* that is what somebody has said or measured, and not only a beginning */
@@ -372,7 +378,7 @@ struct settings {
     double band(size_t n) const { return center + away[n]; }
 
     /* Else UHD has no way to the registers that somebody added to the FPGA */
-    bool can_use_registers() const { return channelizer || !gps.empty() || !control.empty(); }
+    bool can_use_registers() const { return channelizer || power_saving || !gps.empty() || !control.empty(); }
 
     std::string ring_file() const { return !ring.empty() ? ring : channelizer ? "/dev/shm/dsp-coproc-radio" : "/dev/shm/dsp-coproc-samples"; }
 
@@ -419,7 +425,7 @@ public:
     /* set() has to follow. Also for a radio that is open, if nobody else uses it: that takes some seconds, but UHD begins with all of its chips anew */
     void open(const settings &wanted) {
         close();
-        correction_there = unknown; /* There can be another image in the FPGA */
+        correction_there = power_saving_there = unknown;    /* There can be another image in the FPGA */
         /* Then a sample is one period of its clock, and nothing in the radio changes the rate */
         const std::string arguments = wanted.device + (wanted.device.empty() ? "" : ",") + text("master_clock_rate=%.0f", wanted.rate) +
                                       (wanted.can_use_registers() ? ",enable_user_regs=1" : "");
@@ -455,7 +461,7 @@ public:
         if (std::fabs(rate - wanted.rate) > 1 || std::fabs(center - wanted.center) > 100)
             throw failure(text("the radio has a rate of %.3f Hz and a frequency of %.3f Hz, and not what was asked for", rate, center));
         if (!registers && wanted.can_use_registers()) { /* Later another thread may use them */
-            const bool needed = wanted.channelizer || !wanted.gps.empty();  /* and not only for the version and the sensors of the FPGA */
+            const bool needed = wanted.channelizer || wanted.power_saving || !wanted.gps.empty();   /* and not only for the version and the sensors of the FPGA */
             try {
                 registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
             } catch (const failure &) {
@@ -469,6 +475,15 @@ public:
             throw failure(no_receiver);
         if (wanted.channelizer)
             switch_channelizer_on(wanted);
+        else if (wanted.power_saving)
+            save_power();
+        else if (registers && power_saving_there == unknown) {
+            /* Nobody has asked for anything of it, so a radio that does not answer is no reason to end. Then the next one who wants something looks */
+            try {
+                find_correction();
+            } catch (const failure &) {
+            }
+        }
         uhd::stream_args_t stream("sc16", wanted.format);
         stream.args = uhd::device_addr_t(wanted.stream_arguments());
         stream.channels = {0};
@@ -516,7 +531,7 @@ public:
             write(channelizer::ON, 0);
         channelizes = false;
         if (correction_off.needed)
-            switch_correction(false);
+            switch_correction(false, false);
         correction_off.needed = false;
     }
 
@@ -550,27 +565,34 @@ public:
         result.correct = !now.correct ? correction_mode::off : now.correct_with_gps ? correction_mode::gps : correction_mode::fixed;
         result.most_ppm = correction::limit;
         result.correct_there = can_correct(now);
+        result.power_saving = now.power_saving;
+        result.power_saving_there = can_save_power();
         result.no_bands = now.rate == channelizer::rate ? "" : "the mode bands is only for --rate 61.44e6";
         result.number = number;
         return result;
     }
 
-    /* For somebody who wants to switch the correction of the clock on: whether that is possible, before the samples stop for it. From any thread, but not from that
-     * of the samples, as it can take some time. In the wide stream nobody has looked for the correction before */
-    correction_found look_for_correction(const settings &now, bool with_gps) {
-        if (now.rate != channelizer::rate)
-            return {false, "the correction of the clock is only for the bands, and those are only for --rate 61.44e6"};
+    /* For somebody who wants to switch the correction of the clock or power saving on: whether that is possible, before the samples stop for it. From any thread, but
+     * not from that of the samples, as it can take some time. If the radio did not answer when it was set, nobody has looked at the image before */
+    image_abilities look_at_image(const settings &now, const radio_settings &wish) {
+        if (wish.correct != correction_mode::off && now.rate != channelizer::rate)
+            return {false, can_save_power(), "the correction of the clock is only for the bands, and those are only for --rate 61.44e6"};
+        std::string why_not;
         try {
             if (!registers)
-                return {false, "this version of UHD has no way to the registers of the radio"};
+                return {false, false, "this version of UHD has no way to the registers of the radio"};
             if (correction_there == unknown)
-                correction_there = has_channelizer() && has_correction();
-            if (!correction_there)
-                return {false, no_correction};
-            return {true, with_gps && !has_receiver() ? no_receiver : ""};
+                find_correction();
+            if (wish.correct != correction_mode::off && !correction_there)
+                why_not = no_correction;
+            else if (wish.power_saving && !power_saving_there)
+                why_not = no_power_saving;
+            else if (wish.correct == correction_mode::gps && !has_receiver())
+                why_not = no_receiver;
         } catch (const failure &problem) {
-            return {can_correct(now), problem.what()};
+            why_not = problem.what();
         }
+        return {can_correct(now), can_save_power(), why_not};
     }
 
     /* A register that somebody added to the FPGA. From any thread */
@@ -646,7 +668,7 @@ public:
 
 private:
     /* The correction does not stay on when the radio is closed, however that happens: a program that does not know about it would get other bands than it
-     * wants */
+     * wants. Neither does power saving, as the board is safer without it */
     struct off_switch {
         radio &usrp;
         bool needed = false;
@@ -654,11 +676,11 @@ private:
             for (int tries = 3; needed && tries; tries--) {
                 try {
                     usrp.write(channelizer::ON, 0);
-                    usrp.switch_correction(false);
+                    usrp.switch_correction(false, false);
                     needed = false;
                 } catch (const std::exception &problem) {
                     if (tries == 1)
-                        std::fprintf(stderr, "usrp_source: the correction of the clock is still on: %s\n", problem.what());
+                        std::fprintf(stderr, "usrp_source: the correction of the clock, or power saving, is still on: %s\n", problem.what());
                 }
             }
             needed = false;
@@ -669,6 +691,8 @@ private:
     static constexpr const char *no_receiver = "the FPGA of this radio has no registers for a GPS receiver. The image of the FPGA is fpga= in --device";
     static constexpr const char *no_correction =
         "the FPGA of this radio has no correction of the clock of version 1, so --correct is not possible. The image of the FPGA is fpga= in --device";
+    static constexpr const char *no_power_saving =
+        "the FPGA of this radio has no power saving, so --power-saving on is not possible. The image of the FPGA is fpga= in --device";
 
     bool has_channelizer() {
         const uint64_t found = read(channelizer::ON);
@@ -680,15 +704,27 @@ private:
         return found >> 32 == correction::name && (found >> 16 & 0xFFFF) == correction::major;
     }
 
+    /* And whether it can save power. That is not only in its version: an image can be made without it */
+    void find_correction() {
+        const bool corrects_clock = has_channelizer() && has_correction(), saves_power = corrects_clock && (read(correction::STATE) & correction::CAN_SAVE_POWER);
+        correction_there = corrects_clock;
+        power_saving_there = saves_power;
+    }
+
     bool has_receiver() {
         const uint64_t found = read(gps::NAME);
         return found >> 32 == gps::name && (found >> 16 & 0xFFFF) == gps::major && (found & 0xFFFF) >= gps::least_minor;
     }
 
-    /* Nothing as long as nobody has looked */
+    /* Nothing as long as nobody knows what the image can do, and the same for the next one */
     std::optional<bool> can_correct(const settings &now) const {
         const int there = correction_there;
         return now.rate != channelizer::rate ? std::optional<bool>(false) : there == unknown ? std::nullopt : std::optional<bool>(there);
+    }
+
+    std::optional<bool> can_save_power() const {
+        const int there = power_saving_there;
+        return there == unknown ? std::nullopt : std::optional<bool>(there);
     }
 
     /* With registers_in_use */
@@ -704,7 +740,7 @@ private:
     std::mutex registers_in_use;
     bool started = false, channelizes = false, corrects = false;
     static constexpr int unknown = -1;
-    std::atomic<int> correction_there{unknown};     /* in the FPGA, or 0 */
+    std::atomic<int> correction_there{unknown}, power_saving_there{unknown};    /* in the FPGA, or 0 */
     double band_centers[channelizer::number_of_bands] = {};
     off_switch correction_off{*this};   /* the last one, as it needs the others */
 
@@ -734,19 +770,31 @@ private:
         write(channelizer::STEPS + 2 * band + 1, static_cast<uint32_t>(step >> 32));
     }
 
-    void switch_correction(bool on) {
+    /* Both are in one register */
+    void switch_correction(bool on, bool power_saving) {
         using namespace correction;
         for (int tries = 0; tries < 20; tries++) {
             write(CLEAR, 1);
-            write(ON, on);
+            write(ON, (on ? CORRECT : 0) | (power_saving ? SAVE_POWER : 0));
             const uint64_t state = read(STATE);
-            if (((state & IS_ON) != 0) == on)
+            if (((state & IS_ON) != 0) == on && ((state & SAVES_POWER) != 0) == power_saving)
                 return;
             if (state & STEP_REFUSED)
                 throw failure(text("the FPGA of the radio takes no step that is more than %.0f ppm away from 1", limit));
             std::this_thread::sleep_for(std::chrono::milliseconds(10)); /* A stream has to end first */
         }
-        throw failure(text("cannot switch the correction of the clock %s", on ? "on" : "off"));
+        throw failure(text("the FPGA of the radio does not take the new settings: correction of the clock %s, power saving %s", on ? "on" : "off",
+                           power_saving ? "on" : "off"));
+    }
+
+    /* For the wide stream. With the bands it is switched on together with them */
+    void save_power() {
+        find_correction();
+        if (!power_saving_there)
+            throw failure(no_power_saving);
+        correction_off.needed = true;
+        switch_correction(false, true);
+        spoken().add("power saving: on");
     }
 
     /* It begins with corrected sample 0, and the steps are those that were written */
@@ -771,15 +819,18 @@ private:
             throw failure("the FPGA of this radio has no channelizer of version 1. The image of the FPGA is fpga= in --device");
         if (read(SIZE) != (static_cast<uint64_t>(period) << 32 | samples))
             throw failure("the channelizer of this radio has blocks of another size");
-        correction_there = has_correction();
+        find_correction();
         if (wanted.correct && !correction_there)
             throw failure(no_correction);
+        if (wanted.power_saving && !power_saving_there)
+            throw failure(no_power_saving);
         const double ppm = wanted.correct ? wanted.ppm : 0; /* Without the correction the bands are where the radio takes them to be */
-        if (wanted.correct || (correction_there && (read(correction::STATE) & correction::IS_ON))) { /* A program that was killed has left it on */
-            correction_off.needed = wanted.correct;
+        /* Or a program that was killed has left something on */
+        if (wanted.correct || wanted.power_saving || (correction_there && (read(correction::STATE) & (correction::IS_ON | correction::SAVES_POWER)))) {
+            correction_off.needed = wanted.correct || wanted.power_saving;
             write(ON, 0);
             write_resampler_step(wanted.correct ? resampler_step(ppm) : correction::one);
-            switch_correction(false); /* While it is off, the oscillators take their steps without APPLY */
+            switch_correction(false, wanted.power_saving); /* While it is off, the oscillators take their steps without APPLY */
         }
         for (uint32_t n = 0; n < number_of_bands; n++) {
             const uint64_t step = oscillator_step(n, ppm);
@@ -789,7 +840,7 @@ private:
         }
         uint64_t before = 0;
         if (wanted.correct) {
-            switch_correction(true);
+            switch_correction(true, wanted.power_saving);
             before = read(correction::STATE);
         }
         /* The clock has its rate now, and the channelizer begins cleanly */
@@ -799,6 +850,8 @@ private:
             wait_for_correction(before & 0xFFFFFFFF, ppm);
             say("correction of the clock: on, %+.4f ppm%s", ppm, wanted.correct_with_gps ? " until the GPS receiver knows more" : "");
         }
+        if (wanted.power_saving)
+            spoken().add("power saving: on");
     }
 };
 
@@ -2122,6 +2175,15 @@ void read_correction(const char *value, settings &wanted) {
     }
 }
 
+/* --power-saving */
+bool read_power_saving(const char *value) {
+    if (std::strcmp(value, "on") && std::strcmp(value, "off")) {
+        std::fprintf(stderr, "usrp_source: --power-saving is on or off, and not %s\n", value);
+        std::exit(2);
+    }
+    return !std::strcmp(value, "on");
+}
+
 /* Whether both are names of one file, which may not be there yet */
 bool same_file(const std::string &a, const std::string &b) {
     if (a.empty() || b.empty())
@@ -2138,7 +2200,8 @@ settings read_options(int argc, char **argv) {
                                      {"format", 1, nullptr, 'f'}, {"antenna", 1, nullptr, 'a'}, {"clock", 1, nullptr, 'k'},  {"device", 1, nullptr, 'd'},
                                      {"stream", 1, nullptr, 's'}, {"seconds", 1, nullptr, 'S'}, {"report", 1, nullptr, 'e'}, {"channelizer", 0, nullptr, 'n'},
                                      {"gps", 1, nullptr, 'G'},    {"help", 0, nullptr, 'h'},    {"control", 1, nullptr, 'O'}, {"correct", 1, nullptr, 'o'},
-                                     {"correction-log", 1, nullptr, 'l'}, {"correction-memory", 1, nullptr, 'M'}, {nullptr, 0, nullptr, 0}};
+                                     {"correction-log", 1, nullptr, 'l'}, {"correction-memory", 1, nullptr, 'M'}, {"power-saving", 1, nullptr, 'P'},
+                                     {nullptr, 0, nullptr, 0}};
     settings wanted;
     bool has_repeat = false;
     for (int found; (found = getopt_long(argc, argv, "", options, nullptr)) != -1;) {
@@ -2164,6 +2227,7 @@ settings read_options(int argc, char **argv) {
         case 'o': read_correction(optarg, wanted); break;
         case 'l': wanted.correction_log = optarg; break;
         case 'M': wanted.correction_memory = optarg; break;
+        case 'P': wanted.power_saving = read_power_saving(optarg); break;
         case 'h': usage(0);
         default: usage(2);
         }
@@ -2212,6 +2276,7 @@ settings with(settings result, const radio_settings &wish) {
         result.away[n] = wish.band[n] - wish.center;
     result.correct = wish.correct != correction_mode::off;
     result.correct_with_gps = wish.correct == correction_mode::gps;
+    result.power_saving = wish.power_saving;
     return result;
 }
 
@@ -2294,7 +2359,8 @@ void say_correction(const settings &now) {
  *
  * The correction of the clock begins anew in both cases, but with the error of the oscillator that it had, and what was measured: that does not change with
  * the settings. If somebody knows the error, it begins with that, and what was measured still says if it is right. In the wide stream nothing is corrected, so
- * there the samples go on when only the correction changes, and that is for the bands when they come back */
+ * there the samples go on when only the correction changes, and that is for the bands when they come back. For power saving they stop there too: the FPGA only
+ * switches it while there is no stream */
 std::string change(radio &usrp, const change_of_radio &wish, settings &now, const sample_memory &memory, reception &running) {
     if (running.correction) {
         running.correction->finish();   /* because its thread uses what changes now */
@@ -2305,7 +2371,7 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
     }
     const settings before = with(now, wish.from);
     settings wanted = with(now, wish.to);
-    if (!before.channelizer && !wanted.channelizer && before.center == wanted.center) {
+    if (!before.channelizer && !wanted.channelizer && before.center == wanted.center && before.power_saving == wanted.power_saving) {
         usrp.gain = before.gain;    /* The control socket may have changed it */
         try {
             if (wanted.gain != before.gain)
@@ -2354,6 +2420,8 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
     running.sensors->go_on(!problem.empty());
     if (before.correct != now.correct && !(now.correct && now.channelizer))
         say_correction(now);
+    if (before.power_saving && !now.power_saving)
+        spoken().add("power saving: off");
     say("new settings%s, rings number %" PRIu64 ": the bands are at %.6f, %.6f and %.6f MHz%s", problem.empty() ? "" : " refused", running.number,
                 now.band(0) / 1e6, now.band(1) / 1e6, now.band(2) / 1e6, now.channelizer ? "" : ", when they are switched on");
     return problem;
@@ -2392,7 +2460,7 @@ void run(settings wanted, const sample_memory &memory) {
         usrp.start();
         if (control) {
             control->begin(usrp.state(wanted, running.number), [&](double gain) { return usrp.set_gain(gain); }, [now = running.clock] { return now->state(); },
-                           [&](bool with_gps) { return usrp.look_for_correction(wanted, with_gps); },
+                           [&](const radio_settings &wish) { return usrp.look_at_image(wanted, wish); },
                            {{"sensors", [found = running.found] { return found->sensors(); }}, {"version", [found = running.found] { return found->version(); }}});
         }
         for (double next = wanted.report; !stop && running.seconds() < wanted.seconds;) {

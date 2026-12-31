@@ -569,6 +569,19 @@ class Correction(NamedTuple):
                    None if seconds is None else int(seconds), known, None if known is None or known_seconds is None else int(known_seconds))
 
 
+class PowerSaving(NamedTuple):
+    """In the FPGA of the radio, as the program with the radio says it"""
+    on: bool
+    there: Optional[bool]                  # whether this radio can do it. None: not known
+
+    @classmethod
+    def of(cls, values: dict) -> Optional["PowerSaving"]:
+        """None if the program is older than this"""
+        if values.get("power_saving") not in ("on", "off"):
+            return None
+        return cls(values["power_saving"] == "on", {"1": True, "0": False}.get(values.get("power_saving_there")))
+
+
 class State(NamedTuple):
     """What the program with the radio says about itself"""
     mode: str
@@ -584,7 +597,8 @@ class State(NamedTuple):
     band1: int
     band2: int
     busy: int
-    correction: Optional[Correction] = None        # not from a program that is older than this
+    correction: Optional[Correction] = None        # not from a program that is older than this, as the next one
+    power_saving: Optional[PowerSaving] = None
 
     @classmethod
     def of(cls, line: str) -> "State":
@@ -595,7 +609,7 @@ class State(NamedTuple):
             raise ValueError(f"no state: {line[:200]}")
         kinds = cls.__annotations__
         numbers = {name: values[name] if kinds[name] is str else kinds[name](float(values[name])) for name in names}
-        return cls(**numbers, correction=Correction.of(values))
+        return cls(**numbers, correction=Correction.of(values), power_saving=PowerSaving.of(values))
 
     @property
     def bands(self) -> list:
@@ -690,7 +704,7 @@ class Control:
                 raise Refused(400, f"{what} can be from {least / scale:g} to {most / scale:g} {unit}, and not {value / scale:g}")
             return value
 
-        unknown = set(wanted) - {"mode", "center", "bands", "gain", "correct", "ppm"}
+        unknown = set(wanted) - {"mode", "center", "bands", "gain", "correct", "ppm", "power_saving"}
         if unknown:
             raise Refused(400, f"there is no setting {sorted(unknown)[0][:50]!r}")
         wanted = {name: value for name, value in wanted.items() if value is not None}
@@ -726,10 +740,18 @@ class Control:
             # In the fast gear the value is only on its way to another one
             if correct != now.mode or ppm is not None and (ppm != now.ppm or now.gear == "fast"):
                 correction = [f"correct={correct}"] + ([f"ppm={ppm:.10g}"] if ppm is not None else [])
+        power_saving = []
+        if "power_saving" in wanted:
+            if not isinstance(wanted["power_saving"], bool):
+                raise Refused(400, "power saving is true or false")
+            if state.power_saving is None:
+                raise Refused(409, "the program with the radio is too old for that: it knows nothing of power saving")
+            if wanted["power_saving"] != state.power_saving.on:
+                power_saving = [f"power_saving={'on' if wanted['power_saving'] else 'off'}"]
         moved = center != state.center
         return ([f"mode={mode}"] if mode != state.mode else []) + ([f"center={center}"] if moved else []) + [
             f"band{n}={place}" for n, (place, old) in enumerate(zip(places, state.bands)) if moved or place != old] + (
-            [f"gain={gain:g}"] if gain != state.gain else []) + correction
+            [f"gain={gain:g}"] if gain != state.gain else []) + correction + power_saving
 
 
 class Gps:
@@ -1004,6 +1026,7 @@ class View:
             "center_range": state and [state.least_center, state.most_center], "bands": state and state.bands,
             "bits": rings.rings[0].bits if rings.rings else state and state.bits, "control": state is not None and not self.view_only, "changing": changing,
             "correction": correction and {name: correction[name] for name in ("mode", "there")},
+            "power_saving": state.power_saving._asdict() if state and state.power_saving else None,
             "problem": None if changing else problem or self.control.problem}
         return settled, {"channels": channels, "seconds": round(rings.rings[0].written / rings.rings[0].rate, 3) if rings.rings else 0, "correction": correction}
 

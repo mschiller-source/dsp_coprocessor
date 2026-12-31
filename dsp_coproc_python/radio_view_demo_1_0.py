@@ -53,7 +53,8 @@ HOME = 908.42e6, 916.0e6                   # Hz
 PACKETS = ((0.3012, 0, 0.0042), (0.3097, 0, 0.0018), (0.4425, 1, 0.0061), (0.4532, 1, 0.0018), (0.8031, 0, 0.0083), (0.8154, 0, 0.0018),
            (0.9250, 1, 0.0042), (1.2806, 0, 0.0025), (1.2871, 0, 0.0025), (1.6518, 1, 0.0096), (1.6655, 1, 0.0018))    # begin, frequency, seconds
 GAP = 1.4, 0.0256                          # seconds: where it begins, and how long it is
-KEYS = ("mode", "center", "band0", "band1", "band2", "gain", "correct", "ppm")
+KEYS = ("mode", "center", "band0", "band1", "band2", "gain", "correct", "ppm", "power_saving")
+FPGA = ("correct", "ppm", "power_saving")  # those of Clock
 OSCILLATOR = -0.664                        # ppm: how wrong that of the radio is
 
 
@@ -187,7 +188,7 @@ def make_recording(place: Path) -> Path:
     (folder / "recording.json").write_text(json.dumps({
         "program": "record_samples", "version": 1, "state": "complete", "reason": "the time is over", "seconds": SECONDS,
         "utc": begun.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "utc_remark": "The clock of the computer. The samples were made by the demonstration",
-        "clock_correction": {"mode": "gps", "ppm_first": -0.6632, "ppm_last": -0.6635},
+        "clock_correction": {"mode": "gps", "ppm_first": -0.6632, "ppm_last": -0.6635}, "power_saving": False,
         "files": files}, indent=1))
     return folder
 
@@ -248,11 +249,12 @@ class Board:
     VERSION = ("v1.2.3-4-g89abcdef\ncommit 89abcdef0123456789abcdef0123456789abcdef\nmade 2026-12-28 12:34:56 UTC by hand\n"
                "a radio that is not there\nno Vivado either\n")
     REGISTERS = {"date": 2026 << 16 | 28 << 8 | 12, "time": 12 << 16 | 34 << 8 | 56, "release": 1 << 16 | 2 << 8 | 3, "options": 0, "commit": 0x89ABCDEF}
-    USUAL = {"fpga": (47.0, 3.0), "vccint": (0.998, 0.004), "vccaux": (1.803, 0.006), "vccbram": (0.999, 0.004)}    # the mean, and how far it goes from there
+    USUAL = {"fpga": (47.0, 3.0), "vccint": (1.008, 0.004), "vccaux": (1.803, 0.006), "vccbram": (1.009, 0.004)}    # the mean, and how far it goes from there
+    AT_FIRST = {"vccint": 1.048, "vccbram": 1.048}      # Before the samples come, the FPGA has little to do, and the board gives it more
 
     def __init__(self, new_image: bool = True):
         """new_image: False for an FPGA from before there was all this. Then only the radio chip has a temperature"""
-        self.new_image, self.begun, self.lowest, self.highest = new_image, time.time(), {}, {}
+        self.new_image, self.begun, self.lowest, self.highest = new_image, time.time(), {}, dict(self.AT_FIRST)
 
     def sensors(self) -> str:
         def wave(period: float) -> float:
@@ -277,10 +279,12 @@ class Refused(Exception):
 
 
 class Clock:
-    """The correction of the clock of the radio, as usrp_source says it. Nothing happens to the samples"""
+    """The correction of the clock of the radio, and power saving in its FPGA, as usrp_source says it. Nothing happens to the samples"""
     FIRST, MOST, SPEED, NEAR = 10, 120, 0.02, 0.05          # seconds of GPS, ppm a second in the fast gear, and ppm that are no reason for it
 
-    def __init__(self, there: bool = True):
+    def __init__(self, there: bool = True, power_saving_there: Optional[bool] = True):
+        """power_saving_there: None as a program that is older than that"""
+        self.power_saving_there, self.power_saving = power_saving_there and there, False
         self.there, self.begun = there, time.monotonic()    # begun: since when GPS measures the oscillator
         self.mode, self.start, self.since = "off", 0.0, 0.0  # with which ppm the correction has begun, and when
 
@@ -321,12 +325,23 @@ class Clock:
         new.mode, new.start, new.since = mode, ppm or 0.0, time.monotonic()
         return new
 
+    def with_power_saving(self, wanted: str) -> "Clock":
+        if wanted not in ("on", "off"):
+            raise Refused("power_saving is on or off")
+        if wanted == "on" and not self.power_saving_there:
+            raise Refused("the FPGA of this radio has no power saving")
+        new = copy.copy(self)
+        new.power_saving = wanted == "on"
+        return new
+
     def words(self) -> str:
         known, words = self.known(), [f"correct={self.mode} correct_there={self.there:d}"]
         if self.mode != "off":
             words.append("ppm={:.6g} gear={} gps_seconds={}".format(*self.now()))
         if known:
             words.append("known_ppm={:.6g} known_seconds={}".format(*known))
+        if self.power_saving_there is not None:
+            words.append(f"power_saving={'on' if self.power_saving else 'off'} power_saving_there={self.power_saving_there:d}")
         return " ".join(words)
 
 
@@ -483,15 +498,17 @@ class FakeRadio:
         wanted = {}
         for word in words:
             key, _, value = word.partition("=")
-            if key not in KEYS or key in ("correct", "ppm") and not self.clock:
+            if key not in KEYS or key in FPGA and not self.clock or key == "power_saving" and self.clock.power_saving_there is None:
                 raise Refused(f"unknown setting {key}")
-            wanted[key] = value if key in ("mode", "correct") else float(value)
+            wanted[key] = value if key in ("mode", "correct", "power_saving") else float(value)
         if not wanted:
             raise Refused("nothing to set")
         with self.changes:
-            clock, others = self.clock, {key: value for key, value in wanted.items() if key not in ("correct", "ppm")}
-            if others != wanted:
+            clock, others = self.clock, {key: value for key, value in wanted.items() if key not in FPGA}
+            if "correct" in wanted or "ppm" in wanted:
                 clock = clock.changed(wanted.get("correct"), wanted.get("ppm"))
+            if "power_saving" in wanted:
+                clock = clock.with_power_saving(wanted["power_saving"])
             new = self.settings | others
             if "center" in wanted:
                 new |= {f"band{n}": self.settings[f"band{n}"] + wanted["center"] - self.settings["center"] for n in range(3) if f"band{n}" not in wanted}
@@ -503,7 +520,8 @@ class FakeRadio:
             self.busy = True
             try:
                 # In the mode `wide`, the correction is only for later
-                old, again = self.settings, bool(set(others) - {"gain"}) or clock is not self.clock and new["mode"] == "bands"
+                old, saves = self.settings, clock is not None and clock.power_saving != self.clock.power_saving
+                again = bool(set(others) - {"gain"}) or saves or clock is not self.clock and new["mode"] == "bands"
                 if again:
                     with self.writing:
                         self._end()

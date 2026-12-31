@@ -3,7 +3,7 @@
 """clock_correction with the correction switched off, next to channelizer_registers, which it replaces: the same samples with the same times"""
 from vcst.utils import set_top_level
 
-from dsp_coproc_python.coco_clock_correction_1_0 import CORRECT, FASTEST, ON, STEPS, Bench
+from dsp_coproc_python.coco_clock_correction_1_0 import FASTEST, ON, STEPS, Bench
 from dsp_coproc_python.coco_helpers_1_0 import parameterize_test
 
 set_top_level("clock_correction_cocotb_1_0", "entity", "dsp_coproc")
@@ -51,9 +51,9 @@ class Both(Bench):
                 self.late.append((self.now + DELAY, ON, 0))
 
 
-async def against_the_old_one(dut, starts: int, most_blocks: int):
+async def against_the_old_one(dut, starts: int, most_blocks: int, power_saving: bool):
     """New frequencies before each start. The old block has its samples at times that are those of i_time, the new one has them in o_time"""
-    bench = Both(dut, period=FASTEST, jitter=100)
+    bench = Both(dut, power_saving=power_saving, period=FASTEST, jitter=100)
     rng = bench.rng
     await bench.do_reset()
     compared = 0
@@ -80,26 +80,19 @@ async def against_the_old_one(dut, starts: int, most_blocks: int):
     dut._log.info(f"{compared} samples are the same, with the same times")
 
 
-async def all_the_time(dut):
-    await against_the_old_one(dut, 5, 4)
-
-
-async def one_long_one(dut):
-    await against_the_old_one(dut, 1, 1)
-
-
-async def same_registers(dut):
+async def same_registers(dut, power_saving):
     """A program for the old block does not see another one, but for the version"""
-    bench = Both(dut)
+    bench = Both(dut, power_saving=power_saving)
     await bench.do_reset()
     await bench.new_oscillators()
-    await bench.write(CORRECT, 0)
+    await bench.switch(0)
     await bench.next(2 * DELAY)
     for address in (*range(96, 105), 95, 105, 200):
         value = await bench.read(address)
         assert value == dut.o_old_read_data.value.to_unsigned() + (address == ON), f"address {address}"
 
 
-parameterize_test(all_the_time, "old", limit_ms=30)
-parameterize_test(one_long_one, "real_blocks", limit_ms=30)
-parameterize_test(same_registers, "old_registers", limit_ms=30)
+for saving, end in ((False, ""), (True, "_power_saving")):
+    parameterize_test(against_the_old_one, "old" + end, starts=5, most_blocks=4, power_saving=saving, limit_ms=30)
+    parameterize_test(against_the_old_one, "real_blocks" + end, starts=1, most_blocks=1, power_saving=saving, limit_ms=30)
+    parameterize_test(same_registers, "old_registers" + end, power_saving=saving, limit_ms=30)

@@ -100,6 +100,19 @@ class Words(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 Recording(json.dumps(described(entry(), clock_correction=wrong)).encode())
 
+    def test_power_saving(self):
+        """The same, in the FPGA"""
+        for value in (True, False, None):
+            for large in (False, True):
+                content = described(power_saving=value) | {"files": [entry()]}
+                content["files"] = content.pop("files")
+                with self.subTest(value=value, large=large):
+                    self.assertIs(Recording(json.dumps(content).encode(), large).power_saving, value)
+        self.assertIsNone(Recording(json.dumps(described(entry())).encode()).power_saving)
+        for wrong in (0, 1, 1.0, "true", "", [], {}):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                Recording(json.dumps(described(entry(), power_saving=wrong)).encode())
+
     def test_ranges(self):
         for text, part in ((None, None), ("", None), ("bytes=0-0", (0, 1)), ("bytes=0-", (0, 100)), ("bytes=10-19", (10, 10)), ("bytes=99-", (99, 1)),
                            ("bytes=-1", (99, 1)), ("bytes=-500", (0, 100)), ("bytes=90-500", (90, 10)), (" Bytes = 1 - 2 ", (1, 2)),
@@ -324,7 +337,7 @@ class Files(Program):
         self.assertEqual(self.list(), {"recordings": [], "away": []})
         make(self.nas / "one", entry(lost_by_radio=[[5, 1536], [9999, 1536]], unlisted_gaps_of_radio=3, lost_by_recorder=[[1, 15360]]),
              entry(1, 500, "sc16", 5.12e6, 1561.098e6), seconds=1.23456, utc_remark="The clock of the computer. A time server had set it",
-             clock_correction={"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312})
+             clock_correction={"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, power_saving=True)
         make(self.places["SD card"] / "Fenster \u00fc%2F?#", entry(rate=61.44e6), utc="2026-12-29T12:28:08.000Z", state="stopped", reason="stopped by a signal")
         make(self.nas / "third", entry(rate=2e6), utc="2020-01-01T00:00:00.000Z", state="running",
              utc_remark="The clock of the computer. No time server had set it, so nobody knows how wrong it was")
@@ -333,7 +346,7 @@ class Files(Program):
             "place": "NAS", "folder": "one", "url": "/recordings/NAS/one", "utc": "2026-12-29T12:28:07.912Z", "clock_set": True,
             "seconds": 1.235, "state": "complete",
             "reason": "the time is over", "problem": None, "lost_by_radio": 0.0002, "gaps": 5, "lost_by_recorder": 0.001,
-            "clock_correction": {"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, "bytes": 3000, "files": [
+            "clock_correction": {"mode": "gps", "ppm_first": -0.7309, "ppm_last": -0.7312}, "power_saving": True, "bytes": 3000, "files": [
                 {"channel": 0, "center": 1575.42e6, "rate": 15.36e6, "bytes": 2000, "name": GPS_FILE, "url": "/recordings/NAS/one/samples-0.sc8"},
                 {"channel": 1, "center": 1561.098e6, "rate": 5.12e6, "bytes": 1000, "name": "2026-12-29_122807Z_1561.098MHz_5.12MSPS.sc8",
                  "url": "/recordings/NAS/one/samples-1.sc16"}],
@@ -342,7 +355,7 @@ class Files(Program):
                          ("SD card", "Fenster \u00fc%2F?#", "/recordings/SD%20card/Fenster%20%C3%BC%252F%3F%23", "stopped",
                           "it was stopped, or the view of the radio has ended", "wide"))
         self.assertEqual((third["state"], third["files"][0]["channel"], third["clock_set"]), ("interrupted", None, False))
-        self.assertEqual((first["clock_correction"], third["clock_correction"]), (None, None))          # Nobody knows
+        self.assertEqual((first["clock_correction"], third["clock_correction"], third["power_saving"]), (None, None, None))     # Nobody knows
         self.assertIn("the power went off", third["reason"])
         for each in (first, second, third):     # All addresses lead somewhere
             for file in (*each["files"], each["description"]):
@@ -970,6 +983,19 @@ class Recorded(Program):
         self.record({"place": "NAS", "channels": [0], "seconds": 0.2})
         until(lambda: not self.view.recordings.job)
         self.assertIsNone(self.list()["recordings"][0]["clock_correction"])
+
+    def test_with_power_saving(self):
+        """The same way for power saving in its FPGA"""
+        self.radio()
+        talker = self.says("correct=off correct_there=1 power_saving=on power_saving_there=1")
+        self.serve("--control", str(self.folder / "control"))
+        page = self.page()
+        for words, expected in ((talker.words, True), ("correct=off correct_there=1 power_saving=off power_saving_there=1", False), ("correct=off correct_there=1", None)):
+            with self.subTest(words=words):
+                talker.words = words
+                folder = self.record({"place": "NAS", "channels": [0], "seconds": 0.2})["folder"]
+                page.next("recording", true=lambda event, folder=folder: event["last"] and event["last"]["folder"] == folder)
+                self.assertIs(self.list()["recordings"][0]["power_saving"], expected)
 
     def test_by_hand_with_16_bits(self):
         self.radio(bits=12)

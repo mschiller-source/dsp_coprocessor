@@ -68,9 +68,10 @@ class Switched(control.WithLog):
     # ------------------------------------------------------------ what it says
 
     def test_state(self):
-        """Without --correct it is off. Whether the radio can do it is only known if somebody has looked, or if the rate is another one"""
+        """Without --correct it is off. Whether the radio can do it is known in the wide stream too, but not if the radio does not answer to that"""
         for bands, options, environment, there in ((True, (), {}, "1"), (True, (), dict(STAND_IN_FPGA="uncorrected"), "0"), (True, (), dict(STAND_IN_FPGA="left"), "1"),
-                                                   (False, (), {}, None), (False, (), dict(STAND_IN_FPGA="none"), None), (False, ("--rate", "1e6"), {}, "0")):
+                                                   (False, (), {}, "1"), (False, (), dict(STAND_IN_FPGA="none"), "0"), (False, (), dict(STAND_IN_FPGA="uncorrected"), "0"),
+                                                   (False, (), dict(STAND_IN_REFUSE="peek64 1 1"), None), (False, ("--rate", "1e6"), {}, "0")):
             with self.subTest(bands=bands, options=options, **environment):
                 program = self.start(*options, bands=bands, **environment)
                 state = self.client(program).state()
@@ -117,7 +118,8 @@ class Switched(control.WithLog):
                 self.assertRegex(client.ask(line), f"^error .*({message})")
                 state = client.state()
                 self.assertEqual((state.pop("correct_there", None), self.inodes()), (there, inodes))
-                self.assertEqual(state, {key: value for key, value in before.items() if key != "correct_there"})
+                state.pop("power_saving_there", None)   # Whoever looks for one sees both
+                self.assertEqual(state, {key: value for key, value in before.items() if key not in ("correct_there", "power_saving_there")})
                 self.assertEqual(self.stop(program).count("streams"), 1)
         program = self.start(bands=False, STAND_IN_REFUSE="peek64")     # Then nobody knows it
         client = self.client(program)
@@ -255,11 +257,10 @@ class Switched(control.WithLog):
     # ------------------------------------------------------------ the wide stream
 
     def test_wide(self):
-        """There the samples go on, and all of it is for the bands. Nobody has looked for the block before"""
+        """There the samples go on, and all of it is for the bands"""
         program = self.start("--correction-log", str(self.log), bands=False, STAND_IN_FPGA="left")
         client = self.client(program)
         ring = self.open("ring")
-        self.assertNotIn("correct_there", client.state())
         state = client.state("set correct=fixed ppm=-0.7 gain=20")
         self.assertEqual((state["number"], state["correct_there"], state["gain"], *self.look(state)), ("1", "1", "20", "fixed", -0.7, "fixed", 0))
         self.assertEqual(self.look(client.state("set ppm=-0.71")), ["fixed", -0.71, "fixed", 0])
@@ -281,27 +282,27 @@ class Switched(control.WithLog):
             self.assertIn(f"\ncorrection of the clock: {text}\n", output)
 
     def test_radio_is_opened_again(self):
-        """There can be another image in its FPGA then, so nobody knows any more what that can do"""
+        """There can be another image in its FPGA then, so the program looks again what that can do"""
         program = self.start(bands=False, STAND_IN_REFUSE="set_rx_freq 2 2")
         client = self.client(program)
         self.assertEqual(client.state("set correct=fixed ppm=1")["correct_there"], "1")
         self.assertRegex(client.ask("set center=1590e6"), "^error ")
-        self.assertEqual((client.state().get("correct_there"), *self.look(client.state())), (None, "fixed", 1, "fixed", 0))
+        self.assertEqual((client.state().get("correct_there"), *self.look(client.state())), ("1", "fixed", 1, "fixed", 0))
         self.assertEqual(client.state("set mode=bands")["correct_there"], "1")
         self.stop(program, problems="set_rx_freq was refused")
 
     def test_wide_and_a_slow_radio(self):
-        """The samples do not wait for the question whether the radio has the block, and neither does the next packet for its answer"""
+        """The samples do not wait for the question whether the radio has registers for its receiver, and neither does the next packet for its answer"""
         program = self.start(bands=False, STAND_IN_SLOW=f"peek64 {self.hold}", STAND_IN_CARRIER="1577e6 -30")
         client = self.client(program)
         ring = self.open("ring")
         self.hold.touch()
-        client.send("set correct=fixed ppm=1")
+        client.send("set correct=gps ppm=1")
         said = self.hear(program, "peek64 takes long")
         ring.wait(ring.written + 1000000, PATIENCE)
         self.assertEqual(select.select([client.socket], [], [], 0)[0], [])
         self.hold.unlink()
-        self.assertRegex(client.hear(), "^ok .* correct=fixed correct_there=1 ppm=1 ")
+        self.assertRegex(client.hear(), "^ok .* correct=gps correct_there=1 ppm=1 ")
         self.stop(program, said=said)
 
     # ------------------------------------------------------------ what goes wrong

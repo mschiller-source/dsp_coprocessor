@@ -1003,6 +1003,24 @@ class Corrected(Case):
             self.says("correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=30", "wide")
             self.assertEqual(self.record("--seconds", 0.01, name="wide")[0]["clock_correction"], {"mode": "off"})
 
+    def test_power_saving(self):
+        """In the FPGA, for the wide stream too. An older program says nothing about it"""
+        with self.radio().running():
+            for number, (words, mode, expected) in enumerate((
+                    ("correct=off power_saving=on power_saving_there=1", "bands", True), ("correct=off power_saving=off power_saving_there=1", "bands", False),
+                    ("correct=off power_saving=off power_saving_there=0", "bands", False),
+                    ("correct=gps ppm=-0.5 gear=slow power_saving=on power_saving_there=1", "bands", True),
+                    ("correct=off power_saving=on power_saving_there=1", "wide", True), ("correct=gps ppm=-0.5 gear=slow power_saving=off", "wide", False),
+                    ("correct=off", "bands", None), ("correct=off power_saving=", "bands", None), ("power_saving=on", "bands", None))):
+                with self.subTest(words=words, mode=mode):
+                    self.says(words, mode)
+                    found, output = self.record("--seconds", 0.01, name=f"choice {number}")
+                    self.assertIs(found.get("power_saving"), expected)
+                    self.assertEqual("power_saving" in found, expected is not None)
+                    self.assertNotIn("saving", output)
+                    if expected is not None:
+                        self.assertLess(list(found).index("power_saving"), list(found).index("files"))
+
     def test_on_its_way(self):
         """In the fast gear, and not near to what GPS says, or GPS has said nothing. One such answer is enough, whatever comes later"""
         gps = "correct=gps correct_there=1 ppm={} gear={} gps_seconds=14"

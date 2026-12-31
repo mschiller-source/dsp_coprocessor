@@ -105,14 +105,14 @@ connection. A line to it has at most 1000 bytes with its end, `\n`. An answer ca
 
 | Line | Answer |
 | --- | --- |
-| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=120 known_ppm=-0.73 known_seconds=120 number=1 busy=0` |
+| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=120 known_ppm=-0.73 known_seconds=120 power_saving=off power_saving_there=1 number=1 busy=0` |
 | `set KEY=VALUE`, and more of them | The same with the new settings, as soon as samples come with them. Or `error` and why, and then all is as before |
 | `sensors` | `ok opened=1 radio_there=1 radio=38.50 radio_age=2.1 fpga_there=1 fpga=47.23 ...`: [how warm the radio is](#how-warm-the-radio-is-and-which-image-it-has), and the voltages in its FPGA |
 | `version` | `ok there=1 date=07ea1c0c time=100c2238 ... text=v1.2.3%0A...`: which image the FPGA of the radio has, see there |
 | Anything else | `error` and why |
 
-- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, `gain` in dB, and `correct` and `ppm` for the
-  [correction of the clock](#switched-on-and-off-over-the-socket). All of a line happen together, or none.
+- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, `gain` in dB, `correct` and `ppm` for the
+  [correction of the clock](#switched-on-and-off-over-the-socket), and [`power_saving`](#power-saving). All of a line happen together, or none.
 - **The bands move with `center`,** but for those that are in the same line. A band has to be inside the wide stream: at most 23.04, 28.16 and 25.6 MHz from the center.
 - **`number`** counts how often there were new rings, and `busy=1` says that a change is on its way. In the mode `wide`, the bands are where they would be.
 - **The gain changes at once,** and the samples go on. So do the bands, `correct` and `ppm` while the mode is `wide`, and what is as asked for already changes nothing.
@@ -123,7 +123,7 @@ connection. A line to it has at most 1000 bytes with its end, `\n`. An answer ca
   receiver in the radio could stay off after a frequency that did not work, and nothing would say so. If this does not work either, the program ends as after any other error of
   the radio.
 - **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state`, `sensors` and `version` do not wait for it. Only the look for the
-  correction, up to four registers of the FPGA, comes before everybody's next answer.
+  correction and power saving, up to four registers of the FPGA, comes before everybody's next answer.
 - **A program that says nothing, or does not read its answers,** disturbs nobody. There can be 16 connections. Then a new one takes the place of the one that was silent for the
   longest time.
 - **The mode `bands` needs** 61.44 MSPS and the channelizer in the FPGA, also here.
@@ -320,7 +320,7 @@ Each of them begins new rings, also if the value is only a little different. In 
 | In the answer to `state` | |
 | --- | --- |
 | `correct` | `off`, `gps` or `fixed`: what is chosen, also in the mode `wide` |
-| `correct_there` | 1 if this radio can do it. 0 if `rate` is not 61440000, or if the image of its FPGA has no [clock correction](../../ip/clock_correction/docs/clock_correction_1_0.md). Missing if nobody has looked yet: the program looks when the bands are switched on, and when somebody wants the correction |
+| `correct_there` | 1 if this radio can do it. 0 if `rate` is not 61440000, or if the image of its FPGA has no [clock correction](../../ip/clock_correction/docs/clock_correction_1_0.md). Missing if the radio did not answer when the program began. Then the program looks again at the next change |
 | `ppm` | The correction now. Not there with `off`, as the next two |
 | `gear` | `fixed`, `fast` or `slow` |
 | `gps_seconds` | How many seconds of GPS the value comes from. 0 if somebody has only said it, and in the first seconds of `gps` |
@@ -415,6 +415,47 @@ The clock of the computer only says which second a pulse was. It must not be wro
 `python -m dsp_coproc_python.clock_log_1_0 clock.log` says for each start when it was and with which frequencies, and how many corrected samples there were from pulse to
 pulse. It should be 61,440,000.
 
+## Power saving
+
+```
+build/software/usrp_source --channelizer --power-saving on --memory /dev/dsp-coproc-bands --device type=b200,fpga=b210_k7.bin
+```
+
+**It is off if nobody asks for it, and off is safer for the board.** `on` is for when the FPGA [gets too warm](#how-warm-the-radio-is-and-which-image-it-has).
+
+With `--power-saving on`, parts of the FPGA stand still while they have nothing to do: the channelizer and the [correction before
+it](../../ip/clock_correction/docs/clock_correction_1_0.md) between two samples, or all the time without the bands, and the filters of UHD while nobody uses them.
+The samples are the same.
+
+| By the estimate of Vivado for the image with this switch, without what the FPGA always needs | Off | On |
+| --- | --- | --- |
+| The bands | 1.35 W | 0.88 W |
+| The bands with the correction | 1.47 W | 1.01 W |
+| The wide stream | 0.77 W | 0.40 W |
+| No samples | 0.62 W | 0.19 W |
+
+Nobody has measured the power on a board.
+
+- **With less load the core voltage of the FPGA goes up,** at least on the B210 with a Kintex-7 that was tried. `VCCINT` was 1.008 V with the bands, 1.028 V with the wide
+  stream and 1.048 V without samples, and its data sheet recommends at most 1.03 V (DS182, table 2). With power saving that would be about 1.03, 1.05 and 1.07 V. This is
+  only calculated from the estimates above. The absolute maximum is 1.1 V.
+- **It can make weak lines in the spectrum,** at multiples of 0.32 MHz: the clocks of these parts come in a pattern then, and the power that the FPGA takes changes with it.
+  Nobody has looked yet whether a radio shows them.
+- **With `--control`** it can be changed at any time: `set power_saving=on` and `set power_saving=off`. Each change begins [new rings](#other-settings-while-samples-come),
+  also in the mode `wide`. If the mode or the correction of the clock changes, it stays as it is.
+- **At the end** the program switches it off, together with the correction, so that the next program finds the FPGA as after a reset. If the radio does not answer then, or
+  the program was killed, it stays on until the next program opens the radio, whichever that is: UHD resets the FPGA then. Until then the core voltage can be the one
+  without samples, the highest of the three above.
+
+| In the answer to `state` | |
+| --- | --- |
+| `power_saving` | `on` or `off` |
+| `power_saving_there` | 1 if this radio can do it, and 0 if the image of its FPGA cannot. That is one from before there was power saving, or one that was made without it. Missing if nobody knows, as with `correct_there` |
+
+If the FPGA cannot do it, `--power-saving on` ends the program, and `set power_saving=on` answers `error` before the samples stop. `off` is always possible.
+
+This was only tried with the stand-in, and not with a real radio.
+
 ## Without a KR260, on a PC
 
 A radio can be tested with a PC that has USB 3, and without an antenna for navigation satellites: 2.4 GHz is full of Wi-Fi and Bluetooth. The
@@ -466,8 +507,9 @@ It ends with the state "failed" if the radio sends nothing for a second, if UHD 
 ## Test
 
 `python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change,
-`test_switched_correction_1_0.py` for the correction that is switched on and off, `test_satellites_1_0.py` for the satellites, and `test_sensors_1_0.py` for the
-temperatures and the version of the image. `test_view_1_0.py` runs the program together with the [view in a web browser](../../docs/radio_view.md). They use the
-stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a GPS receiver, one that receives a carrier, one with
+`test_switched_correction_1_0.py` for the correction that is switched on and off, `test_power_saving_1_0.py` for power saving,
+`test_satellites_1_0.py` for the satellites, and `test_sensors_1_0.py` for the temperatures and the version of the image. `test_view_1_0.py` runs the program
+together with the [view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a
+GPS receiver, one that receives a carrier, one with
 [sensors and a version](stand_in/fpga_blocks_1_0.hpp), or one with a [clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that:
 `make -C software/usrp_source UHD=stand_in`.

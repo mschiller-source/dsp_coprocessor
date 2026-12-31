@@ -15,7 +15,8 @@ library dsp_coproc;
 
 entity clock_correction_cocotb_1_0 is
   generic (
-    g_block             : positive := 64
+    g_block             : positive := 64;
+    g_power_saving      : boolean  := true
   );
   port (
     i_radio_clk         : in  std_logic;
@@ -32,6 +33,7 @@ entity clock_correction_cocotb_1_0 is
     i_pps               : in  std_logic;
     i_run               : in  std_logic;
     o_on                : out std_logic;
+    o_power_saving      : out std_logic;
     o_valid             : out std_logic;
     o_sample            : out std_logic_vector(31 downto 0);
     o_time              : out std_logic_vector(63 downto 0);
@@ -53,7 +55,7 @@ architecture sim of clock_correction_cocotb_1_0 is
 begin
 
   correction : entity dsp_coproc.clock_correction_1_0
-    generic map (g_block => g_block)
+    generic map (g_block => g_block, g_power_saving => g_power_saving)
     port map (
       i_radio_clk     => i_radio_clk,
       i_radio_reset   => i_radio_reset,
@@ -68,6 +70,7 @@ begin
       i_pps           => i_pps,
       i_run           => i_run,
       o_on            => o_on,
+      o_power_saving  => o_power_saving,
       o_valid         => o_valid,
       o_sample        => o_sample,
       o_time          => o_time

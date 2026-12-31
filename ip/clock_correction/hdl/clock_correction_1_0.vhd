@@ -10,9 +10,13 @@
 -- gives, with the same times.
 --
 -- The samples go through a FIFO into a faster clock, as the corrected ones can be more than the radio has clocks, and through another
--- one back. Between them all runs without a pause while the channelizer is on, whether somebody takes samples or not. The FIFOs lose nothing.
+-- one back. Between them all goes on while the channelizer is on, whether somebody takes samples or not. The FIFOs lose nothing.
 -- So the number of a raw sample is counted before the first one, and that of a sample at the output behind the second one, and nothing
 -- depends on what a crossing takes. If something is lost nevertheless, the output stops.
+--
+-- With power saving the resampler and the channelizer have a clock only when there is something to do, see clock_correction_path. Software switches it on. Without
+-- it all clocks have all edges, and the block draws the same power as one that cannot save any. That is the way after a reset. The buffers of all three clocks are
+-- here. T, the PPS and the crossings have the one that always runs. A radio can use o_power_saving for what else it can save.
 --
 -- The .xdc files of sync_bits, sync_handshake and fifo_async have the constraints of all crossings but for i_pps.
 --------------------------------------------------------------------------------
@@ -30,12 +34,15 @@ entity clock_correction_1_0 is
   generic (
     g_channelizer_base : natural  := 96;                      -- the first of 9 addresses
     g_base             : natural  := 112;                     -- the first of 12
-    g_block            : positive := 640                      -- see channelizer_1_0
+    g_block            : positive := 640;                     -- see channelizer_1_0
+    -- false: without power saving, one clock for all, and no buffer here. For parts and clocks where the enables of the buffers would come too late
+    g_power_saving     : boolean  := true
   );
   port (
     i_radio_clk        : in  std_logic;                       -- 5 to 61.44 MHz
     i_radio_reset      : in  std_logic;                       -- synchronous, active high
-    i_dsp_clk          : in  std_logic;                       -- 200 MHz. Its reset is made inside
+    i_dsp_clk          : in  std_logic;                       -- 200 MHz, straight from the clock manager, or from a buffer. Its reset is made inside
+    i_dsp_clk_on       : in  std_logic := '1';                -- for the enables of the clock buffers, so it has to be in time for them
 
     -- Registers, radio_clk
     i_write            : in  std_logic;
@@ -50,6 +57,7 @@ entity clock_correction_1_0 is
     i_pps              : in  std_logic;                       -- asynchronous
     i_run              : in  std_logic;                       -- samples come out from the next block on, until it is low
     o_on               : out std_logic;
+    o_power_saving     : out std_logic;                       -- software has switched it on. Never changes while i_run is high, but in a reset
     o_valid            : out std_logic;
     o_sample           : out std_logic_vector(31 downto 0);
     o_time             : out std_logic_vector(63 downto 0)    -- of this sample: its S with the correction, or else the time as i_time counts it
@@ -57,6 +65,14 @@ entity clock_correction_1_0 is
 end entity;
 
 architecture rtl of clock_correction_1_0 is
+
+  component BUFGCE is
+    port (
+      I  : in  std_logic;
+      CE : in  std_logic;
+      O  : out std_logic
+    );
+  end component;
 
   function f_slowest return positive is
     variable result : positive := 1;
@@ -85,13 +101,14 @@ architecture rtl of clock_correction_1_0 is
   signal running             : std_logic;
   signal correct             : std_logic;
   signal channelizer_on      : std_logic;
+  signal power_saving        : std_logic;
   signal number              : unsigned(63 downto 0) := (others => '0');  -- N: of the raw sample in this clock
   signal mark                : std_logic;
   signal raw_valid           : std_logic;
   signal raw_ready           : std_logic;
   signal fault               : std_logic := '0';
 
-  signal settings            : std_logic_vector(c_steps_width+64 downto 0);
+  signal settings            : std_logic_vector(c_steps_width+65 downto 0);
   signal settings_valid      : std_logic;
   signal settings_ready      : std_logic;
   signal changed             : std_logic;
@@ -106,7 +123,13 @@ architecture rtl of clock_correction_1_0 is
   signal pps_t               : std_logic_vector(63 downto 0);
   signal pps_count           : std_logic_vector(34 downto 0);
 
-  -- dsp_clk
+  -- dsp_clk, and the same clock twice, which can have pauses. Each has a buffer, also in a simulation, so their edges come at the same time
+  signal dsp_clk             : std_logic;
+  signal resampler_clk       : std_logic;
+  signal channelizer_clk     : std_logic;
+  signal resampler_clk_on    : std_logic;
+  signal channelizer_clk_on  : std_logic;
+  signal channelizer_reset   : std_logic;
   signal dsp_reset           : std_logic;
   signal dsp_settings        : std_logic_vector(settings'range);
   signal dsp_raw_valid       : std_logic;
@@ -149,16 +172,39 @@ architecture rtl of clock_correction_1_0 is
 begin
 
   ------------------------------------------------------------------------------
+  -- Clocks
+  ------------------------------------------------------------------------------
+  gen_buffers : if g_power_saving generate
+    signal resampler_enable   : std_logic;
+    signal channelizer_enable : std_logic;
+  begin
+    resampler_enable   <= resampler_clk_on and i_dsp_clk_on;
+    channelizer_enable <= channelizer_clk_on and i_dsp_clk_on;
+
+    buffer_dsp         : component BUFGCE port map (I => i_dsp_clk, CE => i_dsp_clk_on, O => dsp_clk);
+    buffer_resampler   : component BUFGCE port map (I => i_dsp_clk, CE => resampler_enable, O => resampler_clk);
+    buffer_channelizer : component BUFGCE port map (I => i_dsp_clk, CE => channelizer_enable, O => channelizer_clk);
+  else generate
+    assert i_dsp_clk_on /= '0' report "without g_power_saving i_dsp_clk_on cannot stop the clock: that is for its buffer outside" severity failure;
+    dsp_clk            <= i_dsp_clk;
+    resampler_clk      <= i_dsp_clk;
+    channelizer_clk    <= i_dsp_clk;
+  end generate;
+
+  ------------------------------------------------------------------------------
   -- Registers, and the start of the path
   ------------------------------------------------------------------------------
-  o_on <= channelizer_on;
+  o_on                       <= channelizer_on;
+  o_power_saving             <= power_saving;
+  settings(settings'high-1)  <= power_saving;
 
   registers : entity dsp_coproc.clock_correction_registers_1_0
     generic map (
       g_channelizer_base => g_channelizer_base,
       g_base             => g_base,
       g_period           => c_period,
-      g_samples          => c_samples
+      g_samples          => c_samples,
+      g_power_saving     => g_power_saving
     )
     port map (
       i_clk              => i_radio_clk,
@@ -171,6 +217,7 @@ begin
       i_run              => i_run,
       o_on               => channelizer_on,
       o_correct          => correct,
+      o_power_saving     => power_saving,
       o_reset_path       => reset_path,
       i_path_reset       => radio_reset,
       o_running          => running,
@@ -204,7 +251,7 @@ begin
       i_clk_a   => i_radio_clk,
       i_reset_a => reset_path,
       o_reset_a => radio_reset,
-      i_clk_b   => i_dsp_clk,
+      i_clk_b   => dsp_clk,
       i_reset_b => '0',
       o_reset_b => dsp_reset
     );
@@ -218,7 +265,7 @@ begin
       i_data      => settings,
       i_valid     => settings_valid,
       o_ready     => settings_ready,
-      i_clk_out   => i_dsp_clk,
+      i_clk_out   => dsp_clk,
       i_reset_out => '0',
       o_data      => dsp_settings,
       o_valid     => open
@@ -249,7 +296,7 @@ begin
       i_valid            => raw_valid,
       o_ready            => raw_ready,
       o_count            => open,
-      i_clk_out          => i_dsp_clk,
+      i_clk_out          => dsp_clk,
       i_reset_out        => dsp_reset,
       o_data             => dsp_raw,
       o_valid            => dsp_raw_valid,
@@ -260,11 +307,17 @@ begin
   -- Resampler and channelizer
   ------------------------------------------------------------------------------
   path : entity dsp_coproc.clock_correction_path_1_0
-    generic map (g_block => g_block, g_period => c_period)
+    generic map (g_block => g_block, g_period => c_period, g_power_saving => g_power_saving)
     port map (
-      i_clk             => i_dsp_clk,
+      i_clk             => dsp_clk,
       i_reset           => dsp_reset,
+      i_resampler_clk   => resampler_clk,
+      o_resampler_on    => resampler_clk_on,
+      i_channelizer_clk => channelizer_clk,
+      o_channelizer_on  => channelizer_clk_on,
+      o_reset           => channelizer_reset,
       i_correct         => dsp_settings(settings'high),
+      i_power_saving    => dsp_settings(settings'high-1),
       i_step            => dsp_settings(c_steps_width+63 downto c_steps_width),
       i_phase_steps     => dsp_settings(c_steps_width-1 downto 0),
       i_valid           => dsp_raw_valid,
@@ -288,9 +341,9 @@ begin
       o_sample          => dsp_word(31 downto 0)
     );
 
-  process (i_dsp_clk)
+  process (dsp_clk)
   begin
-    if rising_edge(i_dsp_clk) then
+    if rising_edge(dsp_clk) then
       if dsp_change_ready = '1' then
         dsp_change_valid <= '0';
       end if;
@@ -300,8 +353,13 @@ begin
       if dsp_reset = '1' then
         dsp_change_valid <= '0';
       end if;
+    end if;
+  end process;
 
-      dsp_go_on          <= '1' when dsp_word_count < c_almost_full else '0';
+  process (channelizer_clk)
+  begin
+    if rising_edge(channelizer_clk) then
+      dsp_go_on <= '1' when dsp_word_count < c_almost_full else '0';
     end if;
   end process;
 
@@ -309,7 +367,7 @@ begin
   change_to_radio : entity dsp_coproc.sync_handshake_1_0
     generic map (g_width => change'length)
     port map (
-      i_clk_in    => i_dsp_clk,
+      i_clk_in    => dsp_clk,
       i_reset_in  => dsp_reset,
       i_data      => dsp_change,
       i_valid     => dsp_change_valid,
@@ -327,7 +385,7 @@ begin
     port map (
       i_radio_clk        => i_radio_clk,
       i_radio_reset      => i_radio_reset,
-      i_dsp_clk          => i_dsp_clk,
+      i_dsp_clk          => dsp_clk,
       i_pps              => i_pps,
       i_running          => running,
       i_number           => std_logic_vector(number),
@@ -348,8 +406,8 @@ begin
   samples_to_radio : entity dsp_coproc.fifo_async_1_0
     generic map (g_width => c_word_width, g_depth_log2 => c_fifo_log2)
     port map (
-      i_clk_in    => i_dsp_clk,
-      i_reset_in  => dsp_reset,
+      i_clk_in    => channelizer_clk,
+      i_reset_in  => channelizer_reset,
       i_data      => dsp_word,
       i_valid     => dsp_word_valid,
       o_ready     => dsp_word_ready,

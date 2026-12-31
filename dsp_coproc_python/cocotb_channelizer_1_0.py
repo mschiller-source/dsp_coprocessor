@@ -80,6 +80,12 @@ class PausedBench(Bench):
         self.sent, self.ready, self.overruns = [], [], []  # clock of each wide sample, i_ready in each clock, clocks with o_overrun
         dut.i_valid.value, dut.i_change.value, dut.i_ready.value = 0, 0, 1
 
+    def set_fast(self, fast: bool):
+        """From the next reset on. Without effect if g_pace is not larger than what i_fast brings"""
+        slow, total = int(self.dut.g_pace.value), self.channelizer.total_decimation
+        self.dut.i_fast.value = int(fast and slow > total)
+        self.pace = total if fast and slow > total else slow
+
     async def reset(self, clocks: int = 40):
         """The steps at the end of the reset are the first ones"""
         dut = self.dut
@@ -277,6 +283,7 @@ async def pauses(dut):
     dut.i_run.value = 1
     for blocks in (2, 5):
         channelizer.steps = random_steps(rng)
+        bench.set_fast(blocks == 5)
         await bench.reset(rng.randrange(2, 60))  # the very first edge of the clock comes before the inputs have a value
         count = (blocks + 2) * channelizer.period + bench.last
         i, q = signal(channelizer, count, rng.randrange(1 << 32))
@@ -335,9 +342,10 @@ async def radio(dut):
         bench.check(i, q, range(1, blocks + 2))
 
 
-async def just_in_time(dut):
+async def just_in_time(dut, fast=False):
     """i_ready is low so long that each sample is read just before it is too late, and then a clock longer. That is what Channelizer.spare_clocks says"""
     bench = PausedBench(dut)
+    bench.set_fast(fast)
     channelizer, rng, pace = bench.channelizer, bench.rng, bench.pace
     dut.i_run.value = 1
     await bench.reset()
@@ -418,6 +426,7 @@ async def reset_in_a_pause(dut):
     dut.i_run.value = 1
     for number in range(4):
         channelizer.steps = random_steps(rng)
+        bench.set_fast(number % 2 == 1)
         await bench.reset(rng.randrange(1, 4) if number else 40)
         # The next reset comes while block 2 is read. Its first sample comes PIPELINE + 1 clocks after the wide sample that ends it
         count = 2 * channelizer.period + bench.last + rng.randrange(PIPELINE + 2, channelizer.period)
@@ -500,5 +509,6 @@ parameterize_test(pauses, "with_pauses")
 parameterize_test(in_every_clock, "new_steps")
 parameterize_test(radio, "radio_clocks")
 parameterize_test(just_in_time, "overrun")
+parameterize_test(just_in_time, "overrun_fast", fast=True)
 parameterize_test(nobody_listens, "run_and_ready")
 parameterize_test(reset_in_a_pause, "short_reset")

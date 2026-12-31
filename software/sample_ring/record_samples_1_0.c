@@ -80,12 +80,13 @@ typedef struct {
     uint64_t position, place, units; /* place: from the beginning of the buffer */
 } piece;
 
-/* What the program with the radio has said about the correction of its clock */
+/* What the program with the radio has said about the correction of its clock, and about power saving in its FPGA */
 typedef struct {
     uint64_t units;                  /* that were there when the answer had come. If there are more in the files, it was about these samples */
     const char *mode;                /* off, gps or fixed */
     double ppm;                      /* that were in use, if it is not off */
     int unsettled;                     /* with gps: it was not there yet, or GPS had not measured anything. Also if that is only true for an answer before */
+    int power_saving;                /* 1: on, 0: off, -1: this program is older than that */
 } correction;
 
 typedef struct {
@@ -155,7 +156,7 @@ static _Noreturn void usage(int code) {
           "  --keep BYTES       ends when no more than that is free on the disk, also if other programs have filled it\n"
           "  --parent PID       ends as with SIGINT when the program that has started this one, with this process ID, has ended or was killed\n"
           "  --control PATH     the socket of the program that writes these rings, usrp_source --control. Then recording.json also says if the clock\n"
-          "                     of the samples was corrected\n"
+          "                     of the samples was corrected, and if the FPGA of the radio was saving power\n"
           "\n"
           "It ends with 0 if the recording is complete, with 3 if it is, but this program was too slow for some of the samples or to note all\n"
           "that the radio has lost, and with 1 if it has stopped early or could not begin.\n",
@@ -474,7 +475,7 @@ static double ppm_in(const char *text) {
 /* 0 if nobody knows: no program answers, or it is older than the word `correct` */
 static int ask_for_correction(const recording *it, correction *said) {
     char answer[4096], *rest = NULL;
-    const char *mode = "", *correct = "", *ppm = "", *gear = "", *measured = "";
+    const char *mode = "", *correct = "", *ppm = "", *gear = "", *measured = "", *power_saving = "";
     if (!get_state(it, answer, sizeof answer))
         return 0;
     const char *word = strtok_r(answer, " \r", &rest);
@@ -491,6 +492,8 @@ static int ask_for_correction(const recording *it, correction *said) {
             gear = word + 5;
         else if (!strncmp(word, "known_ppm=", 10))
             measured = word + 10;
+        else if (!strncmp(word, "power_saving=", 13))
+            power_saving = word + 13;
     }
     said->ppm = ppm_in(ppm);
     const int known = !isnan(said->ppm);
@@ -504,6 +507,7 @@ static int ask_for_correction(const recording *it, correction *said) {
         return 0;
     /* In the fast gear it is on its way to the value. But if there are no more pulses then, as in a tunnel, it stays in this gear when it is there */
     said->unsettled = !strcmp(said->mode, "gps") && !strcmp(gear, "fast") && !(fabs(said->ppm - ppm_in(measured)) <= NEAR);
+    said->power_saving = !*power_saving ? -1 : !strcmp(power_saving, "on");
     return 1;
 }
 
@@ -788,6 +792,8 @@ static int describe(recording *it, const char *state, const char *reason) {
             fprintf(out, ", \"ppm_first\": %.10g, \"ppm_last\": %.10g%s", it->first_said.ppm, last->ppm, last->unsettled ? ", \"settled\": false" : "");
         fputs("},\n ", out);
     }
+    if (last && it->first_said.power_saving >= 0) /* Another choice means new rings, so it stays the same in a recording */
+        fprintf(out, "\"power_saving\": %s,\n ", it->first_said.power_saving ? "true" : "false");
     fputs("\"files\": [", out);
     for (int n = 0; n < it->number; n++) {
         stream *from = &it->streams[n];
