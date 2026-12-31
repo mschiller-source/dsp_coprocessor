@@ -330,13 +330,16 @@ const recordings = (() => {
 
   // ---- A change of the settings that would end the recording ----
 
+  // Another gain does not, and a preset also sends the connector that the radio has already
+  const endsIt = ([name, value]) => name !== "gain" && value !== null && !(name === "connector" && value === settings.known.connector);
+
   // Places where somebody has started one by hand, which this server cannot stop, but does not disturb with downloads either
   const byHand = () => state.places.filter(place => place.others).map(place => place.name);
   const isAnyRunning = () => Boolean(state && (state.running || byHand().length));
 
   // name: of the question. There is one in the settings, and one where the tab Status has a setting
   function askToEnd(wanted, name = "end") {
-    if (!isAnyRunning() || Object.entries(wanted).every(([name, value]) => name === "gain" || value === null)) return false;
+    if (!isAnyRunning() || !Object.entries(wanted).some(endsIt)) return false;
     setText($(`${name}-text`), state.running ? "This ends the recording." : `This can end a recording that was started by hand, on ${byHand().join(" and ")}.`);
     $(`${name}-question`).hidden = false;
     $(`${name}-no`).focus();
@@ -493,6 +496,7 @@ const recordings = (() => {
     if (it.state !== "running") about.append(make("span", it.state === "interrupted" ? "bad" : "", stateText(it)));
     if (lossText(it)) about.append(make("span", "bad", asSentence(lossText(it))));
     if (it.problem) about.append(make("span", "bad", asSentence(it.problem)));
+    if (it.connector) about.append(make("span", "", connectorText(it.connector, it.antenna)));
     const [clockShort, clockLong] = clockText(it);
     if (clockShort) about.append(Object.assign(make("span", "", clockShort), {title: clockLong}));
     const [savingShort, savingLong] = savingText(it);

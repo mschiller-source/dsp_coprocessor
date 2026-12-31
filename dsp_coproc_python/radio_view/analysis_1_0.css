@@ -10,8 +10,8 @@
 #analysis-files span { gap: 8px; }
 #analysis-files b { font-weight: 600; }
 #analysis-files small { font-size: 12px; }
-#analysis-note, #analysis-clock, #analysis-power-saving { color: var(--ink-2); }
-#analysis-clock:empty, #analysis-power-saving:empty { display: none; }
+#analysis-note, #analysis-connector, #analysis-clock, #analysis-power-saving { color: var(--ink-2); }
+#analysis-connector:empty, #analysis-clock:empty, #analysis-power-saving:empty { display: none; }
 #analysis-note:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; background: var(--warning); }
 
 #analysis-work { display: flex; flex-direction: column; gap: 6px; }

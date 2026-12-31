@@ -7,8 +7,8 @@
 Then http://127.0.0.1:8080/ has the page. It ends with Ctrl+C, and leaves nothing behind: recordings go into two folders that are deleted then, one of which
 takes no more than an SD card. FakeRadio takes the place of usrp_source: the same rings, the same
 lines at the control socket, the same kind of file as --gps. The signals of navigation satellites are drawn far above the noise. Real ones are below it, and
-nobody sees them in a spectrum. PAIR is what the zoom is for: in the spectrum of a whole channel it is one carrier, with any number of bins. In a zoom to some
-100 kHz around it there are two.
+nobody sees them in a spectrum. Each connector of the radio has carriers of its own beside them. PAIR is what the zoom is for: in the spectrum of a whole
+channel it is one carrier, with any number of bins. In a zoom to some 100 kHz around it there are two.
 
 One recording is there from the beginning, for the analysis: PACKETS, as devices for the home send them, and a gap.
 """
@@ -53,9 +53,11 @@ HOME = 908.42e6, 916.0e6                   # Hz
 PACKETS = ((0.3012, 0, 0.0042), (0.3097, 0, 0.0018), (0.4425, 1, 0.0061), (0.4532, 1, 0.0018), (0.8031, 0, 0.0083), (0.8154, 0, 0.0018),
            (0.9250, 1, 0.0042), (1.2806, 0, 0.0025), (1.2871, 0, 0.0025), (1.6518, 1, 0.0096), (1.6655, 1, 0.0018))    # begin, frequency, seconds
 GAP = 1.4, 0.0256                          # seconds: where it begins, and how long it is
-KEYS = ("mode", "center", "band0", "band1", "band2", "gain", "correct", "ppm", "power_saving")
+KEYS = ("mode", "connector", "center", "band0", "band1", "band2", "gain", "correct", "ppm", "power_saving")
 FPGA = ("correct", "ppm", "power_saving")  # those of Clock
 OSCILLATOR = -0.664                        # ppm: how wrong that of the radio is
+CONNECTORS = ("A-TXRX", "A-RX2", "B-RX2", "B-TXRX")          # The first one has the number 1 in a ring
+ANTENNAS = "A-TXRX:900_MHz,A-RX2:GNSS:40,B-RX2:2.4_GHz"     # as usrp_source says them, one with the gain that it needs
 
 
 def _hump(frequency: np.ndarray, center: float, width: float, strength: float) -> np.ndarray:
@@ -72,11 +74,11 @@ def air(frequency: np.ndarray) -> np.ndarray:
     return power
 
 
-def carriers(low: float, high: float) -> list:
-    """(frequency, dB above the noise in 1 kHz): always the same ones at the same places, over all that a radio can do"""
+def carriers(low: float, high: float, connector: int) -> list:
+    """(frequency, dB above the noise in 1 kHz): with the same connector always the same ones at the same places, over all that a radio can do"""
     found = []
     for n in range(math.floor(low / 3.1e6), math.ceil(high / 3.1e6)):
-        maker = random.Random(n)
+        maker = random.Random(n + 10000 * connector)
         found.append(((n + maker.random()) * 3.1e6, maker.uniform(5, 35)))
     return [(frequency, level) for frequency, level in found if low < frequency < high]
 
@@ -94,7 +96,8 @@ def shape_of(center: float, decimation: int) -> np.ndarray:
 class Signal:
     """The samples of one channel, int16, I and Q in turns, that go on for ever without a line in the spectrum that comes from a repetition"""
 
-    def __init__(self, center: float, decimation: int, gain: float, bits: int, maker: np.random.Generator):
+    def __init__(self, center: float, decimation: int, gain: float, bits: int, maker: np.random.Generator, connector: int = 0):
+        """connector: its number in the ring"""
         rate, shape = WIDE / decimation, shape_of(center, decimation)
         self.count, self.maker, self.least = len(shape), maker, 1 << 16 - bits
         # -33 dB of full scale in the wide stream, if I and Q alone are counted, with a gain of 50 dB
@@ -107,7 +110,7 @@ class Signal:
                 spectrum[place] += shape[place] * np.sqrt(density * 1e3 * 10 ** (level / 10)) * np.exp(2j * np.pi * (frequency * 1e-3 % 1))
             return np.fft.ifft(spectrum) * self.count
         place, distance, level = PAIR
-        fixed = lines(carriers(center - rate / 2, center + rate / 2) + [(center + place * rate + side * distance / 2, level) for side in (-1, 1)])
+        fixed = lines(carriers(center - rate / 2, center + rate / 2, connector) + [(center + place * rate + side * distance / 2, level) for side in (-1, 1)])
         # One carrier moves, and one comes and goes. All of them fit into a block a whole number of times, so blocks can follow each other
         steps = [fixed + lines([(center + (0.13 + 0.01 * step) * rate, 24.0), (center - 0.21 * rate, 20.0)][:2 if step & 2 else 1]) for step in range(STEPS)]
         # 0.6 ms of something that is 1 MHz wide
@@ -189,6 +192,7 @@ def make_recording(place: Path) -> Path:
         "program": "record_samples", "version": 1, "state": "complete", "reason": "the time is over", "seconds": SECONDS,
         "utc": begun.isoformat(timespec="milliseconds").replace("+00:00", "Z"), "utc_remark": "The clock of the computer. The samples were made by the demonstration",
         "clock_correction": {"mode": "gps", "ppm_first": -0.6632, "ppm_last": -0.6635}, "power_saving": False,
+        "connector": "A-TXRX", "antenna": "900_MHz",
         "files": files}, indent=1))
     return folder
 
@@ -345,6 +349,28 @@ class Clock:
         return " ".join(words)
 
 
+class Connectors:
+    """Those of the radio, and which antennas are there, as usrp_source says it"""
+
+    def __init__(self, there: tuple = CONNECTORS, bands_on_b: Optional[bool] = True, antennas: str = ANTENNAS):
+        """bands_on_b: whether the FPGA can make the bands from RF B. None: nobody knows"""
+        self.there, self.bands_on_b, self.antennas = there, bands_on_b, antennas
+
+    def check(self, settings: dict) -> None:
+        now = settings["connector"]
+        if now not in CONNECTORS:
+            raise Refused(f"connector is one of {', '.join(CONNECTORS[:-1])} and {CONNECTORS[-1]}, and not {now}")
+        if now not in self.there:
+            raise Refused(f"this radio has no connector {now}. It has {' and '.join(self.there)}")
+        if now[0] == "B" and settings["mode"] == "bands" and not self.bands_on_b:
+            raise Refused("the FPGA of this radio makes the bands only from RF A. The wide stream works with this connector too, and the bands with another "
+                          "image: fpga= in --device")
+
+    def words(self, now: str) -> str:
+        return " ".join([f"connector={now} connectors={','.join(self.there)}", *([] if self.bands_on_b is None else [f"bands_on_b_there={self.bands_on_b:d}"]),
+                         *([f"connected={self.antennas}"] if self.antennas else [])])
+
+
 class FakeRadio:
     """In the place of usrp_source. folder: gets the rings radio-0 to radio-2 and samples, the memory, the socket control, and radio.nmea"""
 
@@ -357,8 +383,9 @@ class FakeRadio:
         self.maker = np.random.default_rng(seed)
         self.board: Optional[Board] = Board()                   # None: as a program that is older than these requests
         self.clock: Optional[Clock] = Clock()                   # None: the same
+        self.connectors: Optional[Connectors] = Connectors()    # None: the same
         self.connections = []
-        self.settings = {"mode": mode, "center": USUAL_CENTER, "gain": 50.0, **{f"band{n}": band for n, band in enumerate(USUAL_BANDS)}}
+        self.settings = {"mode": mode, "connector": "A-RX2", "center": USUAL_CENTER, "gain": 50.0, **{f"band{n}": band for n, band in enumerate(USUAL_BANDS)}}
         self.number, self.busy, self.refuse = 0, False, None    # refuse: the next change ends with this text
         self.rings, self.signals = [], []
         self.ends, self.changes = threading.Event(), threading.Lock()
@@ -403,8 +430,12 @@ class FakeRadio:
             return [(self.wide_file, self.settings["center"], 1)]
         return [(f"{self.rings_file}-{n}", self.settings[f"band{n}"], decimation) for n, decimation in enumerate(DECIMATIONS)]
 
+    def _connector(self) -> int:
+        """Its number in the ring, 0 if this program does not say it"""
+        return CONNECTORS.index(self.settings["connector"]) + 1 if self.connectors else 0
+
     def _make_signals(self) -> list:
-        return [Signal(center, decimation, self.settings["gain"], self.bits, np.random.default_rng(self.maker.integers(1 << 32)))
+        return [Signal(center, decimation, self.settings["gain"], self.bits, np.random.default_rng(self.maker.integers(1 << 32)), self._connector())
                 for _, center, decimation in self._channels()]
 
     def _begin(self) -> None:
@@ -412,7 +443,8 @@ class FakeRadio:
         for file, center, decimation in channels:
             part = int(self.size / decimation / sum(1 / decimation for _, _, decimation in channels)) // 256 * 256
             repeat = 65536 if decimation == 1 else math.ceil(WIDE / decimation * 0.020 / 64) * 64
-            rings.append(SampleRing.create(str(file), str(self.memory), WIDE / decimation, center, repeat, self.bits, size=part, offset=offset))
+            rings.append(SampleRing.create(str(file), str(self.memory), WIDE / decimation, center, repeat, self.bits, size=part, offset=offset,
+                                           connector=self._connector()))
             offset += part
         with self.writing:
             self.rings, self.signals = rings, signals
@@ -492,15 +524,17 @@ class FakeRadio:
         return (f"ok mode={now['mode']} center={now['center']:.0f} rate={WIDE:.0f} gain={now['gain']:g} least_gain={GAINS[0]} most_gain={GAINS[1]} "
                 f"least_center={CENTERS[0]:.0f} most_center={CENTERS[1]:.0f} bits={self.bits} antenna=RX2 "
                 f"band0={now['band0']:.0f} band1={now['band1']:.0f} band2={now['band2']:.0f} "
-                f"{self.clock.words() + ' ' if self.clock else ''}number={self.number} busy={self.busy:d}")
+                f"{self.clock.words() + ' ' if self.clock else ''}{self.connectors.words(now['connector']) + ' ' if self.connectors else ''}"
+                f"number={self.number} busy={self.busy:d}")
 
     def _set(self, words: list) -> None:
         wanted = {}
         for word in words:
             key, _, value = word.partition("=")
-            if key not in KEYS or key in FPGA and not self.clock or key == "power_saving" and self.clock.power_saving_there is None:
+            if key not in KEYS or key in FPGA and not self.clock or key == "power_saving" and self.clock.power_saving_there is None or (
+                    key == "connector" and not self.connectors):
                 raise Refused(f"unknown setting {key}")
-            wanted[key] = value if key in ("mode", "correct", "power_saving") else float(value)
+            wanted[key] = value if key in ("mode", "connector", "correct", "power_saving") else float(value)
         if not wanted:
             raise Refused("nothing to set")
         with self.changes:
@@ -514,6 +548,8 @@ class FakeRadio:
                 new |= {f"band{n}": self.settings[f"band{n}"] + wanted["center"] - self.settings["center"] for n in range(3) if f"band{n}" not in wanted}
             if new["mode"] not in ("bands", "wide") or not CENTERS[0] <= new["center"] <= CENTERS[1] or not GAINS[0] <= new["gain"] <= GAINS[1]:
                 raise Refused("the radio cannot do that")
+            if self.connectors:
+                self.connectors.check(new)
             for n, decimation in enumerate(DECIMATIONS):
                 if abs(new[f"band{n}"] - new["center"]) + WIDE / decimation / 2 > WIDE / 2:
                     raise Refused(f"band {n} is not inside the wide stream")

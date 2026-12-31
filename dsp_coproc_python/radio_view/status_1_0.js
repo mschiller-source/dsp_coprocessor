@@ -4,7 +4,7 @@
 // The tab Status on the page of radio_view_1_0.py: temperatures, voltages, the image of the FPGA, power saving, what the correction of the clock does, and GPS.
 // The place of the antenna only leaves this page when somebody clicks on the link to the map.
 // radio_view_1_0.js comes after this file and uses only the last lines of it. What is used from there: $, setText, the numbers as text, radio, lost,
-// whyNotCorrected, settings, isChanging, change, showState and showSettings.
+// TOO_OLD, whyNotCorrected, settings, isChanging, change, showState and showSettings.
 "use strict";
 
 const radioStatus = (() => {
@@ -149,7 +149,7 @@ const radioStatus = (() => {
   // As whyNotCorrected(). If nobody knows yet whether the radio can do it, the program with the radio looks when somebody wants it
   function whyNoPowerSaving() {
     const it = radio && radio.power_saving;
-    if (!it) return radio && Number.isFinite(radio.center) ? "usrp_source is too old for it: compile it again" : "";
+    if (!it) return radio && Number.isFinite(radio.center) ? TOO_OLD : "";
     return it.there === false ? "This FPGA image cannot do it" : null;
   }
 
@@ -158,7 +158,7 @@ const radioStatus = (() => {
     if (before && before !== radio && !radio.changing) [before, chosen] = [null, undefined];
     if (radio && !radio.changing) {
       // Somebody else has changed something, or another program has the radio. Then the answer is not true any more, also that another change is on its way
-      const now = JSON.stringify([radio.mode, radio.center, radio.bands, radio.correction && radio.correction.mode, savesPower()]);
+      const now = JSON.stringify([radio.mode, radio.connector && radio.connector.now, radio.center, radio.bands, radio.correction && radio.correction.mode, savesPower()]);
       if (now !== known && !isOwn) say("");
       known = now;
     }

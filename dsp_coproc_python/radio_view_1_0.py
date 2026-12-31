@@ -42,8 +42,8 @@ from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
 from dsp_coproc_python.radio_status_1_0 import Status
 from dsp_coproc_python.radio_status_1_0 import number as said_number
-from dsp_coproc_python.recordings_1_0 import Recordings, RecordingsHandler, Refused
-from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing
+from dsp_coproc_python.recordings_1_0 import ANTENNA, Recordings, RecordingsHandler, Refused
+from dsp_coproc_python.sample_ring_1_0 import FAILED, KNOWN_GAPS, RUNS, SOURCES, RingMemory, SampleRing, connector_name, connector_names
 from dsp_coproc_python.zoom_1_0 import Filter, Layout, benchmark, narrowest_span, plan, prepare
 
 PAGE = Path(__file__).resolve().parent / "radio_view"
@@ -110,6 +110,7 @@ class Ring:
         count = 2 * self.ring.capacity
         self.samples = np.frombuffer((ctypes.c_int16 * count).from_address(self.ring.library.sample_ring_samples(self.ring.ring, 0)), np.int16)
         self.rate, self.center, self.bits, self.capacity = self.ring.rate, self.ring.center, self.ring.bits, self.ring.capacity
+        self.connector = connector_name(self.ring.connector)               # None: the program that writes there has not said it
         self.written = self.ring.written
         self.gaps, self.known, self.unsure = collections.deque(), 0, 0     # unsure: before this sample there can be other gaps
         self.level: Optional[float] = None
@@ -348,7 +349,8 @@ class Spectrum:
             low, step = self._scale(mean)
             about = self._describe()
             result = event("spectrum", {
-                **{name: about.pop(name) for name in ("channel", "center", "rate")}, "bins": self.choice.bins, "time": round(time.time(), 3),
+                **{name: about.pop(name) for name in ("channel", "center", "rate")}, "connector": self.ring.connector, "bins": self.choice.bins,
+                "time": round(time.time(), 3),
                 "seconds": round(self.looked / self.ring.rate, 6), "low": low, "step": step,
                 **{name: base64.b64encode(np.clip(np.rint((level - low) / step), 0, 255).astype(np.uint8).tobytes()).decode()
                    for name, level in (("mean", mean), ("peak", peak))}, **about})
@@ -582,6 +584,28 @@ class PowerSaving(NamedTuple):
         return cls(values["power_saving"] == "on", {"1": True, "0": False}.get(values.get("power_saving_there")))
 
 
+class Connector(NamedTuple):
+    """Where the samples come into the radio, as the program with the radio says it. The names are those of connector_names()"""
+    now: str
+    all: list                              # that this radio has
+    bands_on_b: Optional[bool]             # whether its FPGA can make the bands from RF B. None: not known
+    connected: dict                        # connector -> the name of its antenna, and the gain in dB that this one needs, or None
+
+    @classmethod
+    def of(cls, values: dict) -> Optional["Connector"]:
+        """None if the program is older than this"""
+        known, connected = connector_names(), {}
+        if values.get("connector") not in known:
+            return None
+        for part in values.get("connected", "").split(","):
+            connector, antenna, gain = (part.split(":") + ["", ""])[:3]
+            if connector in known and ANTENNA.fullmatch(antenna):
+                connected[connector] = {"name": antenna, "gain": said_number({"gain": gain}, "gain", 0, 200)}
+        there = values.get("connectors", "").split(",")
+        return cls(values["connector"], [name for name in known if name in there or name == values["connector"]],
+                   {"1": True, "0": False}.get(values.get("bands_on_b_there")), connected)
+
+
 class State(NamedTuple):
     """What the program with the radio says about itself"""
     mode: str
@@ -597,8 +621,9 @@ class State(NamedTuple):
     band1: int
     band2: int
     busy: int
-    correction: Optional[Correction] = None        # not from a program that is older than this, as the next one
+    correction: Optional[Correction] = None        # not from a program that is older than this, as the next two
     power_saving: Optional[PowerSaving] = None
+    connector: Optional[Connector] = None
 
     @classmethod
     def of(cls, line: str) -> "State":
@@ -609,7 +634,7 @@ class State(NamedTuple):
             raise ValueError(f"no state: {line[:200]}")
         kinds = cls.__annotations__
         numbers = {name: values[name] if kinds[name] is str else kinds[name](float(values[name])) for name in names}
-        return cls(**numbers, correction=Correction.of(values), power_saving=PowerSaving.of(values))
+        return cls(**numbers, correction=Correction.of(values), power_saving=PowerSaving.of(values), connector=Connector.of(values))
 
     @property
     def bands(self) -> list:
@@ -704,7 +729,7 @@ class Control:
                 raise Refused(400, f"{what} can be from {least / scale:g} to {most / scale:g} {unit}, and not {value / scale:g}")
             return value
 
-        unknown = set(wanted) - {"mode", "center", "bands", "gain", "correct", "ppm", "power_saving"}
+        unknown = set(wanted) - {"mode", "connector", "center", "bands", "gain", "correct", "ppm", "power_saving"}
         if unknown:
             raise Refused(400, f"there is no setting {sorted(unknown)[0][:50]!r}")
         wanted = {name: value for name, value in wanted.items() if value is not None}
@@ -713,6 +738,15 @@ class Control:
         mode, bands = wanted.get("mode", state.mode), wanted.get("bands", [None] * 3)
         if mode not in ("bands", "wide"):
             raise Refused(400, "the mode is bands or wide")
+        connector = []
+        if "connector" in wanted:
+            if wanted["connector"] not in connector_names():
+                raise Refused(400, f"the connector is one of {', '.join(connector_names())}")
+            if state.connector is None:
+                raise Refused(409, "the program with the radio is too old for that: it knows nothing of connectors")
+            # Whether the radio has it, and can make the bands from there, is for the program to say: it knows why not
+            if wanted["connector"] != state.connector.now:
+                connector = [f"connector={wanted['connector']}"]
         if not isinstance(bands, list) or len(bands) != 3:
             raise Refused(400, "bands has to be a list of three numbers, with null for those that stay")
         center = round(number(wanted.get("center", state.center), "the center", state.least_center, state.most_center, "MHz", 1e6))
@@ -749,7 +783,7 @@ class Control:
             if wanted["power_saving"] != state.power_saving.on:
                 power_saving = [f"power_saving={'on' if wanted['power_saving'] else 'off'}"]
         moved = center != state.center
-        return ([f"mode={mode}"] if mode != state.mode else []) + ([f"center={center}"] if moved else []) + [
+        return ([f"mode={mode}"] if mode != state.mode else []) + connector + ([f"center={center}"] if moved else []) + [
             f"band{n}={place}" for n, (place, old) in enumerate(zip(places, state.bands)) if moved or place != old] + (
             [f"gain={gain:g}"] if gain != state.gain else []) + correction + power_saving
 
@@ -818,6 +852,7 @@ class Viewer:
     def put(self, kind: str, data: bytes) -> None:
         with self.lock:
             if self.signal >= 0:
+                self.events.pop(kind, None)     # The new one comes last: what is said about the radio must not be older than the spectrum before it
                 self.events[kind] = data
                 os.eventfd_write(self.signal, 1)
 
@@ -1019,8 +1054,11 @@ class View:
         channels = [{"center": ring.center, "rate": ring.rate, "level": None if ring.level is None else round(ring.level, 1),
                      "lost": round(ring.ring.missing[1] / ring.rate, 6), "gaps": ring.known + ring.ring.unlisted} for ring in rings.rings]
         correction = state.correction._asdict() if state and state.correction else None
+        # That of the samples, also if they do not say it: they can be from another program than the state, which can be older too, and is only there with --control
+        connector = rings.rings[0].connector if rings.runs else state and state.connector and state.connector.now
+        about = state.connector._asdict() if state and state.connector else {"all": None, "bands_on_b": None, "connected": {}}
         settled = {
-            "running": rings.runs, "mode": mode, "center": state and state.center,
+            "running": rings.runs, "mode": mode, "connector": {**about, "now": connector} if connector else None, "center": state and state.center,
             "rate": rings.rings[0].rate if rings.rings and rings.mode == "wide" else WIDE_RATE,
             "gain": state and state.gain, "gain_range": state and [state.least_gain, state.most_gain],
             "center_range": state and [state.least_center, state.most_center], "bands": state and state.bands,

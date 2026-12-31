@@ -37,6 +37,9 @@ const asSentence = text => text.charAt(0).toUpperCase() + text.slice(1);  // the
 const levelText = (value, digits = 1) => minus(value.toFixed(digits));
 const measuredPpm = value => `${levelText(value, 3)} ppm`;                // no more than that is known: README of usrp_source
 const givenPpm = value => String(Number(value.toFixed(4)));              // as somebody types it
+// Where the samples come into the radio, as on its front. antenna: its name with a _ for each space, or nothing
+const portText = name => `RF ${name[0]} ${name.slice(2).replace("TXRX", "TX/RX")}`;
+const connectorText = (name, antenna) => `${name ? portText(name) : ""}${name && antenna ? ` (${antenna.replace(/_/g, " ")})` : ""}`;
 const clock = seconds => new Date(seconds * 1000).toISOString().slice(11, 19);
 
 // Hz as MHz: every digit that is there, and at least so many
@@ -209,6 +212,7 @@ function takeRadio(event) {
   settings.known.center = radio.center;
   settings.known.gain = radio.gain;
   settings.known.mode = radio.mode;
+  settings.known.connector = radio.connector ? radio.connector.now : undefined;
   settings.known.correct = radio.correction ? radio.correction.mode : undefined;
   settings.known.ppm = settings.known.correct === "fixed" ? radio.correction.ppm : undefined;
   showState();
@@ -241,6 +245,7 @@ function showState() {
 
   if (!radio) return;
   showZoom();
+  setText($("fact-connector"), nameOfConnector(settings.known.connector) || "–");
   setText($("fact-center"), Number.isFinite(radio.center) ? `${megahertz(radio.center, 3)} MHz` : "–");
   setText($("fact-gain"), Number.isFinite(radio.gain) ? `${radio.gain} dB` : "–");
   setText($("fact-samples"), Number.isFinite(radio.bits) && radio.running ? `${radio.bits} bits for ${duration(radio.seconds || 0)}` : "–");
@@ -281,6 +286,7 @@ function showChannels() {
     put("center", Number.isFinite(channel.center) ? megahertz(channel.center, 3) : "–");
     put("width", `${(channel.rate / MHZ).toFixed(2)} MSPS`);
     put("level", Number.isFinite(channel.level) ? `${levelText(channel.level)} dBFS` : "–");
+    if (!Number.isFinite(channel.level)) highOrLow[n] = "";      // New samples, and what was said about the old ones is not true any more
     put("hint", Number.isFinite(channel.level) ? hint(n, channel.level) : "");
     const milliseconds = (channel.lost || 0) * 1000;
     const missing = milliseconds < 1000 ? `${milliseconds.toFixed(milliseconds < 10 ? 1 : 0)} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
@@ -429,7 +435,7 @@ function takeSpectrum(event) {
   if (line.mean.length !== line.bins || line.peak.length !== line.bins) return;
   // Only the other event knows the channel around a zoom
   const channel = line.zoom ? radio && radio.channels && radio.channels[line.channel] || whole || line : line;
-  const isTuned = whole && whole.center !== channel.center;
+  const isTuned = whole && whole.center !== channel.center || latest && latest.connector !== line.connector;
   const isLate = latest && line.time - latest.time > 3 * Math.max(line.period || 0, latest.period || 0, 1 / choice.rate) + 1;
   const isNew = shown !== sent;
   const key = `${line.channel} ${channel.rate}`;
@@ -888,7 +894,8 @@ function showReadout() {
     if (line) bin = Math.round((marker.frequency - line.center) / line.rate * line.bins + line.bins / 2);
     what = "Marker";
     if (!isSeen(axisNow())) time = "not in view";
-    else if (marker.y !== null) time = line ? `${clock(line.time)} UTC` : "no samples";
+    // At the same center nothing else tells two antennas apart
+    else if (marker.y !== null) time = line ? `${clock(line.time)} UTC${line.connector ? `, ${portText(line.connector).replace(/ /g, "\u00a0")}` : ""}` : "no samples";
   } else bin = strongest();
   const there = line && bin >= 0 && bin < line.bins, isCoarse = line && line.rate / line.bins > 2 * axisNow().bin;
   const digits = Math.max(4, digitsFor(axisNow().bin)), frequency = marker && (isCoarse || !there) ? marker.frequency : there ? frequencyOf(line, bin) : NaN;
@@ -1228,13 +1235,18 @@ function setUpOptions() {
 const settings = {known: {}, typed: {}, checked: {}, sending: false, accepted: false, answer: "", bad: false};
 const NUMBERS = ["center", ...BANDS, "gain"], FIELDS = [...NUMBERS, "ppm"];
 const CORRECTED_RATE = 61440000;    // samples a second: with another one the FPGA makes no subchannels, and corrects nothing
+const TOO_OLD = "usrp_source is too old for it: compile it again";
 
-let waterfallBefore = "";   // what the waterfall showed before a preset that is not sent yet, for Undo
+// Of a preset that is not sent yet: what the waterfall showed before it, for Undo, and its gain, or undefined
+let waterfallBefore = "", presetGain;
+let isFilled = false;       // the gain in its field is that of the antenna or of the preset, and nobody has typed another one since then
 
-// all: otherwise the choice of the correction stays, for the presets, which say nothing about it
+// all: otherwise the choice of the connector and of the correction stays, for the presets, which say nothing about them
 function forget(all = true) {
-  const kept = all ? [] : Object.entries(settings.typed).filter(([field]) => field === "correct" || field === "ppm");
+  const kept = all ? [] : Object.entries(settings.typed).filter(([field]) => ["connector", "correct", "ppm"].includes(field));
   waterfallBefore = "";
+  presetGain = undefined;
+  isFilled = false;
   settings.typed = Object.fromEntries(kept);
   settings.checked = {};
 }
@@ -1294,12 +1306,54 @@ function wrong(field) {
 
 const changed = field => settings.typed[field] !== undefined && valueOf(field) !== settings.known[field] && (field !== "ppm" || isFixed());
 
+// ---- Connector ----
+
+const antennaAt = name => radio && radio.connector && radio.connector.connected[name] || {};
+const nameOfConnector = name => connectorText(name, antennaAt(name).name);
+// What is chosen here, or undefined. Another program with the radio can have fewer of them, or be too old for it
+const chosenConnector = () => (radio && radio.connector && radio.connector.all || []).find(name => name === settings.typed.connector);
+const connectorNow = () => chosenConnector() || settings.known.connector;
+const isOtherConnector = () => connectorNow() !== settings.known.connector;
+
+function wrongConnector() {
+  const isPossible = (settings.typed.mode || settings.known.mode) !== "bands" || !radio.connector || radio.connector.bands_on_b !== false;
+  return isPossible || connectorNow()[0] !== "B" ? "" : "RF B only with Full radio: this FPGA image makes the subchannels from RF A";
+}
+
+function showConnector() {
+  const select = $("connector"), it = radio && radio.connector, names = it ? it.all || [it.now] : [""], error = wrongConnector();
+  const options = names.map(name => [name, nameOfConnector(name) || "–"]), content = JSON.stringify(options);
+  // Only if it is new, as this closes the list if somebody has it open
+  if (select.dataset.content !== content) {
+    select.dataset.content = content;
+    select.replaceChildren(...options.map(([value, text]) => Object.assign(document.createElement("option"), {value, textContent: text})));
+  }
+  if (select.value !== (connectorNow() || "")) select.value = connectorNow() || "";
+  select.disabled = !it;
+  select.classList.toggle("changed", isOtherConnector());
+  setText($("connector-hint"), isOtherConnector() ? `now ${portText(settings.known.connector)}` : !it && radio && Number.isFinite(radio.center) ? "the samples do not say it: is usrp_source too old?" : "");
+  setText($("connector-error"), error);
+  if (error) select.setAttribute("aria-invalid", "true");
+  else select.removeAttribute("aria-invalid");
+}
+
+// For another connector or a preset. What an antenna needs goes before what the preset says. Without both, it is the gain of now or what somebody has typed.
+// Back at the connector that is on, a gain that was typed for another antenna is not for this one if it needs one of its own. Then it is the one of now
+function fillGain() {
+  const isPreset = presetGain !== undefined, needed = antennaAt(connectorNow()).gain, own = isPreset || isOtherConnector() ? needed : null;
+  if (Number.isFinite(own) || isPreset) settings.typed.gain = toText("gain", Number.isFinite(own) ? own : presetGain);
+  else if (isFilled || Number.isFinite(needed)) delete settings.typed.gain;
+  isFilled = Number.isFinite(own) || isPreset;
+  settings.checked.gain = false;
+  $("gain").value = settings.typed.gain || toText("gain", settings.known.gain);
+}
+
 // ---- Correction of the clock ----
 
 // Why it cannot be switched in this mode, null: it can, "": it cannot, but that is said elsewhere
 function whyNotCorrected(mode) {
   const it = radio && radio.correction;
-  if (!it) return radio && Number.isFinite(radio.center) ? "usrp_source is too old for it: compile it again" : "";
+  if (!it) return radio && Number.isFinite(radio.center) ? TOO_OLD : "";
   if (it.there === false) return radio.mode === "wide" && radio.rate !== CORRECTED_RATE ? "Only with 61.44 MSPS" : "This FPGA image cannot do it";
   if (mode === "wide") return "Not with Full radio";
   return it.there ? null : "Not known yet if this radio can do it";
@@ -1344,6 +1398,7 @@ function showSettings() {
   $("fields").disabled = !possible || settings.sending || settings.accepted;
   setText($("settings-note"), !radio || possible ? "Any change but the gain interrupts the samples, and programs that use them begin again."
     : radio.running ? "They can only be looked at from here." : "They cannot be changed while the radio does not run.");
+  showConnector();
   showCorrect();
   for (const field of FIELDS) {
     const input = $(field), typed = settings.typed[field] !== undefined;
@@ -1360,7 +1415,8 @@ function showSettings() {
     if (field === "ppm") continue;
     const range = limits(field);
     let help = range ? range.map(limit => toText(field, limit)).join("\u2013") : "";
-    if (changed(field) && Number.isFinite(settings.known[field])) help = `now ${toText(field, settings.known[field])}`;
+    if (field === "gain" && isFilled && presetGain !== undefined && valueOf("gain") !== presetGain) help = `preset: ${presetGain}`;
+    else if (changed(field) && Number.isFinite(settings.known[field])) help = `now ${toText(field, settings.known[field])}`;
     else if (!typed && BANDS.includes(field) && changed("center") && Number.isFinite(valueOf("center"))) help = "moves along";
     else if (field === "gain" && highOrLow.includes("too high")) help = "too high: lower it";
     else if (field === "gain" && highOrLow.includes("very low")) help = "very low: raise it";
@@ -1368,7 +1424,7 @@ function showSettings() {
   }
   const mode = settings.typed.mode || settings.known.mode;
   document.querySelectorAll("input[name=mode]").forEach(input => { input.checked = input.value === mode; });
-  const anything = NUMBERS.some(changed) || isOtherCorrection() || (settings.typed.mode !== undefined && settings.typed.mode !== settings.known.mode);
+  const anything = NUMBERS.some(changed) || isOtherConnector() || isOtherCorrection() || (settings.typed.mode !== undefined && settings.typed.mode !== settings.known.mode);
   $("apply").disabled = !anything || busy || Boolean(lost);
   setText($("apply"), busy ? "Changing" : "Apply");
   $("undo").disabled = !Object.keys(settings.typed).length;
@@ -1389,6 +1445,7 @@ function setUpSettings() {
     const input = $(field);
     input.addEventListener("input", () => {
       settings.typed[field] = input.value;
+      if (field === "gain") [isFilled, presetGain] = [false, undefined];
       // No error while somebody is still writing, but it goes away as soon as it is right
       if (settings.checked[field] && !wrong(field)) settings.checked[field] = false;
       answer("");
@@ -1407,11 +1464,19 @@ function setUpSettings() {
       if (event.key !== "Escape") return;
       if (field === "ppm") return chooseCorrect("fixed");     // what it began with
       delete settings.typed[field];
+      if (field === "gain") [isFilled, presetGain] = [false, undefined];
       settings.checked[field] = false;
       input.value = toText(field, valueOf(field));
       showSettings();
     });
   }
+  $("connector").addEventListener("change", event => {
+    if (event.target.value === settings.known.connector) delete settings.typed.connector;
+    else settings.typed.connector = event.target.value;
+    fillGain();
+    answer("");
+    showSettings();
+  });
   document.querySelectorAll("input[name=mode]").forEach(input => input.addEventListener("change", () => {
     if (input.value === settings.known.mode) delete settings.typed.mode;
     else settings.typed.mode = input.value;
@@ -1427,7 +1492,7 @@ function setUpSettings() {
     showSettings();
   });
   document.querySelectorAll("#presets button").forEach(button => button.addEventListener("click", () => {
-    const {waterfall, ...preset} = PRESETS[button.dataset.preset], before = waterfallBefore || choice.waterfall;
+    const {waterfall, gain, ...preset} = PRESETS[button.dataset.preset], before = waterfallBefore || choice.waterfall, connector = connectorNow();
     forget(false);
     waterfallBefore = before;
     chooseWaterfall(waterfall);
@@ -1435,9 +1500,12 @@ function setUpSettings() {
       settings.typed[field] = field === "mode" ? value : toText(field, value);
       if (field !== "mode") $(field).value = settings.typed[field];
     }
-    // The mode stays typed even if the radio has it: somebody else can change it before this is sent
-    if ((radio && radio.changing) || settings.typed.mode !== settings.known.mode || NUMBERS.some(changed) || isOtherCorrection()) {
-      answer(`Filled in: ${button.textContent}. Apply sends it to the radio.`);
+    // The mode and the connector stay typed even if the radio has them: somebody else can change them before this is sent
+    if (connector) settings.typed.connector = connector;
+    presetGain = gain;
+    fillGain();
+    if ((radio && radio.changing) || settings.typed.mode !== settings.known.mode || NUMBERS.some(changed) || isOtherConnector() || isOtherCorrection()) {
+      answer(`Filled in: ${button.textContent}${connector ? `, on ${nameOfConnector(connector)}` : ""}. ${wrongConnector() || "Apply sends it to the radio"}.`);
     } else {
       forget();
       answer("The radio is there already.");
@@ -1453,7 +1521,7 @@ function setUpSettings() {
 // Whether the last event about the radio has these settings already. If a change took only some milliseconds, it comes before the answer to it
 function isKnown(wanted) {
   const {known} = settings, same = (value, now) => value === undefined || value === null || value === now;
-  return Boolean(radio) && !radio.changing && ["mode", "center", "gain", "correct", "ppm"].every(name => same(wanted[name], known[name])) &&
+  return Boolean(radio) && !radio.changing && ["mode", "connector", "center", "gain", "correct", "ppm"].every(name => same(wanted[name], known[name])) &&
     (wanted.bands || []).every((center, n) => same(center, known[BANDS[n]]));
 }
 
@@ -1483,7 +1551,7 @@ async function change(wanted, say) {
 async function send(sure = false) {
   if ($("apply").disabled) return;
   for (const field of FIELDS) settings.checked[field] = true;
-  const first = FIELDS.find(field => wrong(field));
+  const first = wrongConnector() ? "connector" : FIELDS.find(field => wrong(field));
   if (first) {
     showSettings();
     $(first).focus();
@@ -1491,6 +1559,7 @@ async function send(sure = false) {
   }
   const wanted = {}, typed = field => settings.typed[field] !== undefined;
   if (settings.typed.mode && settings.typed.mode !== settings.known.mode) wanted.mode = settings.typed.mode;
+  if (chosenConnector()) wanted.connector = chosenConnector();
   if (changed("gain")) wanted.gain = valueOf("gain");
   if (changed("center")) wanted.center = valueOf("center");
   // With a new center and some of the subchannels: all of them, as the fields show them. So nobody has to know what happens to the others

@@ -25,9 +25,9 @@ import numpy as np
 from dsp_coproc_python import radio_view_1_0 as radio_view
 from dsp_coproc_python.gnss.nmea_1_0 import sentence
 from dsp_coproc_python.radio_view_1_0 import (BAND_RATES, BINS, LOW, MOST_VIEWERS, WIDE_RATE, Choice, Control, Refused, Ring, Server, Spectrum, State, View,
-                                              Zoom, read_arguments)
-from dsp_coproc_python.radio_view_demo_1_0 import OSCILLATOR, PAIR, USUAL_BANDS, USUAL_CENTER, Clock, FakeRadio
-from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing
+                                              Viewer, Zoom, read_arguments)
+from dsp_coproc_python.radio_view_demo_1_0 import ANTENNAS, CONNECTORS, OSCILLATOR, PAIR, USUAL_BANDS, USUAL_CENTER, Clock, Connectors, FakeRadio
+from dsp_coproc_python.sample_ring_1_0 import ENDED, FAILED, Gap, SampleRing, connector_names
 from dsp_coproc_python.zoom_1_0 import Filter, Layout, plan
 
 LONG = 40                                    # seconds that anything may take before it counts as broken
@@ -727,12 +727,13 @@ class Zooms(Folder):
 class Radio:
     """Writes a carrier into each ring in real time. The one in ring n is at its center plus (n + 1) / 16 of its rate, with -10 (n + 1) dB"""
 
-    def __init__(self, folder: Path, mode: str = "bands", size: int = 1 << 23, center: float = 0.0, memory: str = "memory"):
+    def __init__(self, folder: Path, mode: str = "bands", size: int = 1 << 23, center: float = 0.0, memory: str = "memory", connector: int = 0):
         channels = [(folder / "wide", 6.144e6, USUAL_CENTER)] if mode == "wide" else [(folder / f"bands-{n}", RATES[n], USUAL_BANDS[n]) for n in range(3)]
         self.rings, self.pieces, offset = [], [], 0
         for n, (path, rate, usual) in enumerate(channels):
             part = int(size * rate / sum(rate for _, rate, _ in channels)) // 256 * 256
-            self.rings.append(SampleRing.create(str(path), str(folder / memory), rate, usual + center, 1 << 15, 8, size=part, offset=offset))
+            self.rings.append(SampleRing.create(str(path), str(folder / memory), rate, usual + center, 1 << 15, 8, size=part, offset=offset,
+                                                connector=connector))
             self.pieces.append(words(tone(rate, (n + 1) / 16 * rate, -10 * (n + 1), round(rate / 100) // 16 * 16)))
             offset += part
         self.ends, self.lose = threading.Event(), 0
@@ -1105,6 +1106,27 @@ class Events(Served):
                 self.check(event, 2)
             radio.stop(state)
 
+    def test_connector(self):
+        """Without --control only the rings say it, or nobody does"""
+        self.serve()
+        page = self.page()
+        for mode, number, name in (("bands", 3, "B-RX2"), ("wide", 1, "A-TXRX"), ("bands", 0, None), ("bands", 9, None), ("wide", 4, "B-TXRX")):
+            with self.subTest(mode=mode, number=number):
+                radio = self.radio(mode, connector=number)
+                event = page.next("radio", true=lambda event, mode=mode: event["running"] and event["mode"] == mode)
+                self.assertEqual(event["connector"], name and {"now": name, "all": None, "bands_on_b": None, "connected": {}})
+                self.assertEqual(page.next("spectrum", true=lambda event: event["time"] > time.time() - 0.1)["connector"], name)
+                radio.stop()
+                self.assertIsNone(page.next("radio", true=lambda event: not event["running"])["connector"])
+
+    def test_the_newest_comes_last(self):
+        """What a page has not taken yet is replaced. So that nothing about the old radio comes after a spectrum of the new one"""
+        viewer = Viewer(Choice(0, 256, 1))
+        self.addCleanup(viewer.close)
+        for kind, data in (("spectrum", b"old spectrum,"), ("radio", b"old radio,"), ("spectrum", b"new spectrum,")):
+            viewer.put(kind, data)
+        self.assertEqual(viewer.take(), b"old radio,new spectrum,")
+
     def test_wrong_memory(self):
         self.serve()
         page = self.page()
@@ -1223,7 +1245,7 @@ class ZoomedPages(Served):
         view = self.serve("--share", "0.4")
         ranges = [(0, 0.05, 0.08), (0, 0.0624, 0.0626), (1, 0.0, 0.3), (2, 0.18, 0.19), (0, -0.45, 0.45), (0, 0.05, 0.08)]
         pages = [self.page(self.query(*each)) for each in ranges]
-        plain, names = self.page(), ["channel", "center", "rate", "bins", "time", "seconds", "low", "step", "mean", "peak"]
+        plain, names = self.page(), ["channel", "center", "rate", "connector", "bins", "time", "seconds", "low", "step", "mean", "peak"]
         for page, (channel, low, high) in zip(pages, ranges):
             for _ in range(2):
                 event = page.next("spectrum")
@@ -1585,6 +1607,79 @@ class Settings(Served):
         self.fake.close()
         self.assertIsNone(page.next("radio", true=lambda event: not event["control"])["power_saving"])
 
+    def test_connector(self):
+        self.serve()
+        page = self.page()
+        first = page.next("radio", true=lambda event: event["control"])["connector"]
+        self.assertEqual(first, {"now": "A-RX2", "all": ["A-TXRX", "A-RX2", "B-RX2", "B-TXRX"], "bands_on_b": True, "connected": {
+            "A-TXRX": {"name": "900_MHz", "gain": None}, "A-RX2": {"name": "GNSS", "gain": 40}, "B-RX2": {"name": "2.4_GHz", "gain": None}}})
+        for connector in ("B-TXRX", "B-RX2", "A-TXRX", "A-RX2"):
+            with self.subTest(connector=connector):
+                number = self.fake.number
+                self.assertEqual(self.post({"connector": connector}), (200, {"ok": True}))
+                self.assertEqual((self.fake.settings["connector"], self.fake.number, self.fake.settings["gain"]), (connector, number + 1, 50))
+                self.assertEqual(page.next("spectrum", true=lambda event, connector=connector: event["connector"] == connector)["center"], USUAL_BANDS[0])
+                self.assertEqual(page.next("radio")["connector"], first | {"now": connector})
+                self.assertEqual(self.post({"connector": connector})[0], 200)       # It is there already
+                self.assertEqual(self.fake.number, number + 1)
+        self.assertEqual(self.post({"connector": "B-RX2", "mode": "wide", "center": 1590e6, "gain": 30})[0], 200)
+        self.assertEqual((self.fake.settings["connector"], self.settings()[:2], self.fake.settings["gain"]), ("B-RX2", ["wide", 1590e6], 30))
+        self.assertEqual(page.next("spectrum", true=lambda event: event["rate"] == 61.44e6)["connector"], "B-RX2")
+        # An image that makes the bands only from RF A, a radio with one side, and a program that is older than all this
+        self.fake.connectors = Connectors(bands_on_b=False)
+        self.assertIs(page.next("radio", true=lambda event: not event["connector"]["bands_on_b"])["connector"]["bands_on_b"], False)
+        code, answer = self.post({"mode": "bands"})
+        self.assertEqual((code, answer["error"][:57]), (409, "the FPGA of this radio makes the bands only from RF A. Th"))
+        self.assertEqual(self.post({"mode": "bands", "connector": "A-RX2"})[0], 200)
+        self.fake.connectors = Connectors(CONNECTORS[:2], None, "")
+        event = page.next("radio", true=lambda event: event["connector"]["all"] == ["A-TXRX", "A-RX2"])
+        self.assertEqual(event["connector"], {"now": "A-RX2", "all": ["A-TXRX", "A-RX2"], "bands_on_b": None, "connected": {}})
+        self.assertEqual(self.post({"connector": "B-RX2"}), (409, {"error": "this radio has no connector B-RX2. It has A-TXRX and A-RX2"}))
+        self.fake.connectors = None
+        self.assertEqual(self.post({"center": 1580e6})[0], 200)         # Its new rings do not say it either
+        self.assertEqual(page.next("radio", true=lambda event: event["connector"] is None and event["running"])["center"], 1580e6)
+        self.assertIsNone(page.next("spectrum", true=lambda event: event["center"] == USUAL_BANDS[0] - 2.5e6)["connector"])
+        self.assertEqual(self.post({"connector": "A-RX2"}),
+                         (409, {"error": "the program with the radio is too old for that: it knows nothing of connectors"}))
+
+    def test_samples_that_do_not_say_their_connector(self):
+        """They came through an older program, or are not from the radio that answers. Then what it says is not about them"""
+        view = self.serve()
+        page = self.page()
+        for number in (0, 9):
+            with self.subTest(number=number), mock.patch.object(self.fake, "_connector", return_value=number):
+                self.assertEqual(self.post({"center": USUAL_CENTER + 1e6 * (number + 1)})[0], 200)
+                center = USUAL_BANDS[0] + 1e6 * (number + 1)
+                self.assertIsNone(page.next("spectrum", true=lambda event, center=center: event["center"] == center)["connector"])
+                for _ in range(3):
+                    event = page.next("radio")
+                    self.assertEqual((event["running"], event["control"], event["connector"]), (True, True, None))
+                self.assertEqual(view.control.state.connector.now, "A-RX2")
+        self.fake.close()
+        self.assertIsNone(page.next("radio", true=lambda event: not event["running"] and not event["control"])["connector"])
+
+    def test_connector_that_somebody_else_has_changed(self):
+        """Over the socket. The server asks for the state only once a second, but no page may ever see new samples with the name of the old connector"""
+        view = self.serve("--share", "0.4")
+        old, low, high = "A-RX2", 1577000000, 1577200000
+        pages = [self.page("channel=0&bins=1024&rate=10"), self.page(f"channel=0&bins=1024&rate=10&low={low}&high={high}")]
+        for page in pages:
+            page.next("radio", true=lambda event: event["control"])
+        for new in ("B-RX2", "A-TXRX"):
+            with mock.patch.object(view.control, "ask", return_value=self.fake.command("state")):        # as if a second took very long
+                self.fake.command(f"set connector={new}")
+                for page in pages:
+                    with self.subTest(new=new, zoom=page is pages[1]):
+                        event = page.next("spectrum", true=lambda event, old=old: event["connector"] != old)
+                        self.assertEqual((event["connector"], event.get("zoom")), (new, None if page is pages[0] else True))
+                        for _ in range(3):
+                            event = page.next("radio")
+                            self.assertEqual((event["running"], event["connector"]["now"]), (True, new))
+                            self.assertEqual(page.next("spectrum")["connector"], new)
+                self.assertEqual(view.control.state.connector.now, old)
+            old = new
+        self.assertEqual(CONNECTORS, connector_names())     # The radio of the demonstration has the numbers of the real one
+
     def test_tuned_while_zoomed(self):
         """The range stays where it is as long as the subchannel has it. Else the page gets all of the subchannel"""
         self.serve("--share", "0.4")
@@ -1651,9 +1746,11 @@ class Settings(Served):
         self.serve("--view-only")
         event = self.page().next("radio", true=lambda event: event["center"])
         self.assertEqual((event["control"], event["center"], event["gain"]), (False, 1582500000, 50))
-        code, answer = self.post({"gain": 10})
-        self.assertEqual((code, self.fake.settings["gain"]), (403, 50))
-        self.assertIn("--view-only", answer["error"])
+        self.assertEqual((event["connector"]["now"], len(event["connector"]["all"]), event["connector"]["connected"]["A-RX2"]["name"]), ("A-RX2", 4, "GNSS"))
+        for wanted in ({"gain": 10}, {"connector": "B-RX2"}):
+            code, answer = self.post(wanted)
+            self.assertEqual((code, self.fake.settings["gain"], self.fake.settings["connector"]), (403, 50, "A-RX2"))
+            self.assertIn("--view-only", answer["error"])
 
     def test_the_socket_goes_away(self):
         self.serve()
@@ -1777,6 +1874,49 @@ class Answers(Folder):
         for now, wanted, code, text in (
                 ("off", {"power_saving": "on"}, 400, "is true or false"), ("off", {"power_saving": 1}, 400, "is true or false"),
                 ("old", {"power_saving": 0}, 400, "is true or false"), ("old", {"power_saving": True}, 409, "too old"), ("old", {"power_saving": False}, 409, "too old")):
+            with self.subTest(now=now, wanted=wanted), self.assertRaisesRegex(Refused, text) as caught:
+                Control.words(wanted, state[now])
+            self.assertEqual(caught.exception.code, code)
+
+    def test_connector(self):
+        """What it says about its connectors. What cannot be is left out, and the rest stays"""
+        def found(words: str) -> Optional[tuple]:
+            state = State.of(self.GOOD.replace("number=", words + " number="))
+            json.dumps(state.connector, allow_nan=False)
+            return state.connector and tuple(state.connector)
+
+        everything = ["A-TXRX", "A-RX2", "B-RX2", "B-TXRX"]
+        for words, expected in (
+                ("", None), ("connector=", None), ("connector=RX2", None), ("connector=C-RX2 connectors=C-RX2", None), ("connectors=A-RX2,B-RX2", None),
+                ("connector=B-RX2 connectors=A-TXRX,A-RX2,B-RX2,B-TXRX bands_on_b_there=1 connected=A-RX2:GNSS:30,B-RX2:900_MHz",
+                 ("B-RX2", everything, True, {"A-RX2": {"name": "GNSS", "gain": 30}, "B-RX2": {"name": "900_MHz", "gain": None}})),
+                ("connector=A-RX2 connectors=A-TXRX,A-RX2 bands_on_b_there=0", ("A-RX2", everything[:2], False, {})),
+                ("connector=A-RX2 connectors=B-TXRX,C-RX2,A-RX2 bands_on_b_there=x connected=", ("A-RX2", ["A-RX2", "B-TXRX"], None, {})),
+                ("connector=B-TXRX", ("B-TXRX", ["B-TXRX"], None, {})),
+                ("connector=A-RX2 connectors=A-RX2 connected=C-RX2:x:1,A-RX2,A-TXRX:,B-RX2:a/b,B-TXRX:" + 21 * "x", ("A-RX2", ["A-RX2"], None, {})),
+                ("connector=A-RX2 connectors=A-RX2 connected=A-TXRX:a:nan,A-RX2:b.-:-1,B-RX2:c:30.5:7,B-TXRX:d:x",
+                 ("A-RX2", ["A-RX2"], None, {name: {"name": antenna, "gain": gain} for name, antenna, gain in zip(everything, ("a", "b.-", "c", "d"),
+                                                                                                                  (None, None, 30.5, None))}))):
+            with self.subTest(words=words):
+                self.assertEqual(found(words), expected)
+
+    def test_words_for_the_connector(self):
+        state = {"old": State.of(self.GOOD), "a": State.of(self.GOOD + " connector=A-RX2 connectors=A-TXRX,A-RX2"), "b": State.of(
+            self.GOOD + f" power_saving=off connector=B-RX2 connectors={','.join(CONNECTORS)} bands_on_b_there=0 connected={ANTENNAS}")}
+        for now, wanted, expected in (
+                ("a", {"connector": "A-TXRX"}, ["connector=A-TXRX"]), ("a", {"connector": "A-RX2"}, []), ("b", {"connector": None, "gain": 10}, ["gain=10"]),
+                ("b", {"connector": "A-RX2"}, ["connector=A-RX2"]), ("old", {"connector": None, "gain": 10}, ["gain=10"]),
+                ("b", {"power_saving": True, "gain": 40, "connector": "A-RX2", "center": 1590e6, "mode": "wide"},
+                 ["mode=wide", "connector=A-RX2", "center=1590000000", "band0=1582920000", "band1=1568598000", "band2=1609218750", "gain=40", "power_saving=on"]),
+                # Whether it is there, and whether the image can do it, is for the program to say
+                ("a", {"connector": "B-RX2"}, ["connector=B-RX2"]), ("a", {"connector": "B-TXRX", "mode": "bands"}, ["connector=B-TXRX"])):
+            with self.subTest(now=now, wanted=wanted):
+                self.assertEqual(Control.words(wanted, state[now]), expected)
+        for now, wanted, code, text in (
+                ("a", {"connector": "RX2"}, 400, "^the connector is one of A-TXRX, A-RX2, B-RX2, B-TXRX$"), ("a", {"connector": ""}, 400, "is one of"),
+                ("a", {"connector": 2}, 400, "is one of"), ("a", {"connector": ["B-RX2"]}, 400, "is one of"),
+                ("a", {"connector": "B-RX2 gain=70"}, 400, "is one of"), ("old", {"connector": "x"}, 400, "is one of"),
+                ("old", {"connector": "A-RX2"}, 409, "too old for that: it knows nothing of connectors")):
             with self.subTest(now=now, wanted=wanted), self.assertRaisesRegex(Refused, text) as caught:
                 Control.words(wanted, state[now])
             self.assertEqual(caught.exception.code, code)
@@ -1936,6 +2076,7 @@ class Program(Folder):
             low, high = carriers(zoomed.next("spectrum"))
             self.assertAlmostEqual(low, -distance / 2, delta=30)
             self.assertAlmostEqual(high, distance / 2, delta=30)
+        self.assertEqual(page.next("radio")["connector"]["connected"]["A-RX2"], {"name": "GNSS", "gain": 40})
         event = page.next("gps", true=lambda event: event["position"] and event["satellites"] and event["oscillator"])
         self.assertAlmostEqual(event["position"]["latitude"], 48.1173, delta=1e-3)
         self.assertEqual({satellite["system"] for satellite in event["satellites"]}, {"GPS", "GLONASS", "Galileo", "BeiDou", "QZSS", "SBAS"})

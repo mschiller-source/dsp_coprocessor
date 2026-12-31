@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -25,10 +26,16 @@ from software.usrp_source.test_sensors_1_0 import contents
 FOLDER = Path(__file__).resolve().parent
 CARRIER, LEVEL = 1577.123e6, -40.0      # Hz, and dB of full scale in the wide stream with a gain of 50 dB
 FILTERS = 6.0, 12.0, 6.0                # dB: so much stronger is a carrier in the bands
+CONNECTORS = {"A-TXRX": 1572.5e6, "A-RX2": 1574.25e6, "B-RX2": 1577.123e6, "B-TXRX": 1579.75e6}    # Hz: a carrier for each, all of them in band 0
 RING = 1 << 26                          # bytes, for the wide stream and for each band
 PATIENCE = 60                           # seconds. Only a program that hangs needs them
 # UBX-NAV-SAT: system, number, C/N0, elevation, azimuth, and 8 for those that are used
 SATELLITES = (0, 5, 44, 41, 90, 8), (0, 7, 0, 3, 200, 0), (6, 3, 38, 20, 100, 8), (2, 11, 47, 80, 10, 8), (3, 19, 33, 30, 222, 0)
+
+
+def strongest(event: dict) -> float:
+    """Hz"""
+    return event["center"] + (int(levels(event).argmax()) - event["bins"] / 2) * event["rate"] / event["bins"]
 
 
 class Together(unittest.TestCase):
@@ -52,10 +59,10 @@ class Together(unittest.TestCase):
         self.addCleanup(program.kill)
         return program
 
-    def radio(self, **environment) -> subprocess.Popen:
+    def radio(self, *options, **environment) -> subprocess.Popen:
         return self.start(self.build / "usrp_source", "--channelizer", "--ring", self.folder / "ring", "--memory", self.folder / "memory", "--bytes", RING,
-                          "--control", self.folder / "control", "--gps", self.folder / "radio.nmea", STAND_IN_CARRIER=f"{CARRIER} {LEVEL}",
-                          STAND_IN_GPS=f"40 {self.folder / 'sent'}", STAND_IN_SATELLITES=str(self.folder / "sky"), **environment)
+                          "--control", self.folder / "control", "--gps", self.folder / "radio.nmea", *options, STAND_IN_GPS=f"40 {self.folder / 'sent'}",
+                          STAND_IN_SATELLITES=str(self.folder / "sky"), **{"STAND_IN_CARRIER": f"{CARRIER} {LEVEL}"} | environment)
 
     def view(self, *options) -> tuple:
         """The program, and its port"""
@@ -90,8 +97,7 @@ class Together(unittest.TestCase):
     def check(self, page: Page, center: float, level: float) -> None:
         """The first spectrum with this center, once the level is there, has the carrier where it belongs"""
         event = page.next("spectrum", true=lambda event: event["center"] == center and abs(levels(event).max() - level) < 1.5)
-        found = center + (int(levels(event).argmax()) - event["bins"] / 2) * event["rate"] / event["bins"]
-        self.assertLess(abs(found - CARRIER), 0.6 * event["rate"] / event["bins"])
+        self.assertLess(abs(strongest(event) - CARRIER), 0.6 * event["rate"] / event["bins"])
 
     def test_all(self):
         view, self.port = self.view()
@@ -277,6 +283,64 @@ class Together(unittest.TestCase):
         power_saving(on=False, there=False)
         self.assertIn("has no power saving", self.set(409, power_saving=True))
         self.set(power_saving=False)
+
+    def test_connector(self):
+        """Each has a carrier of its own. Chosen in the page, and what the page and a recording that this ends say about it"""
+        subprocess.run(["make", "-s", "-C", str(FOLDER.parent / "sample_ring"), f"BUILD={self.build}"], check=True)
+        place = self.build / "recordings of all connectors"
+        place.mkdir()
+        _, self.port = self.view("--records", f"Disk={place}", "--recorder", self.build / "record_samples")
+        environment = {"STAND_IN_CARRIER": ",".join(f"{frequency} {LEVEL} {name}" for name, frequency in CONNECTORS.items())}
+        radio = self.radio("--connected", "A-RX2=GNSS:40", "--connected", "B-TXRX=2.4_GHz", **environment)
+        page, recorder = self.page(), self.page()       # The second one is for what the first one leaves out while it waits for spectra
+        about = {"all": list(CONNECTORS), "bands_on_b": True, "connected": {"A-RX2": {"name": "GNSS", "gain": 40}, "B-TXRX": {"name": "2.4_GHz", "gain": None}}}
+        antennas = {"A-RX2": "GNSS", "B-TXRX": "2.4_GHz"}
+
+        def look(connector: str, mode: str = "bands") -> None:
+            """Every spectrum has the carrier of the connector that it names, also the last ones before the change and the first ones after it"""
+            center, level, count = (USUAL_BANDS[0], LEVEL + FILTERS[0], 0) if mode == "bands" else (USUAL_CENTER, LEVEL, 0)
+            end = time.monotonic() + PATIENCE
+            while count < 3:
+                self.assertLess(time.monotonic(), end, f"nothing from {connector}")
+                event = page.next("spectrum")
+                self.assertLess(abs(strongest(event) - CONNECTORS[event["connector"]]), 0.6 * event["rate"] / event["bins"])
+                if (event["connector"], event["center"]) == (connector, center):
+                    self.assertAlmostEqual(levels(event).max(), level, delta=1.5)
+                    count += 1
+
+        def is_there(connector: str, **expected) -> None:
+            page.next("radio", true=lambda event: event["running"] and not event["changing"] and event["connector"] == about | {"now": connector} | expected)
+
+        now = "A-RX2"
+        is_there(now)
+        for connector in ("B-TXRX", "A-TXRX", "B-RX2", "A-RX2"):
+            with self.subTest(before=now, connector=connector):
+                folder = self.request("/record", {"place": "Disk", "channels": [0]})["folder"]
+                recorder.next("recording", true=lambda event: event["running"] and event["seconds"] > 0)
+                self.set(connector=connector)
+                look(connector)
+                is_there(connector)
+                recorder.next("recording", true=lambda event: not event["running"])
+                newest = self.request("/recordings")["recordings"][0]
+                self.assertEqual([newest[name] for name in ("folder", "connector", "antenna")], [folder, now, antennas.get(now)])
+                now = connector
+        for connector in ("A-TXRX", "B-TXRX"):          # B-RX2 below, and A-RX2 is what the other tests have
+            with self.subTest(connector=connector, mode="wide"):
+                self.set(connector=connector, mode="wide")
+                look(connector, "wide")
+                is_there(connector)
+        radio.terminate()
+        self.assertNotIn("too early", radio.communicate(timeout=PATIENCE)[0])
+        with self.subTest("an FPGA that makes the bands only from RF A"):
+            self.radio(STAND_IN_FPGA="only_a", **environment)
+            is_there("A-RX2", bands_on_b=False, connected={})
+            self.assertIn("makes the bands only from RF A", self.set(409, connector="B-RX2"))
+            self.set(connector="B-RX2", mode="wide")
+            look("B-RX2", "wide")
+            is_there("B-RX2", bands_on_b=False, connected={})
+            self.assertIn("makes the bands only from RF A", self.set(409, mode="bands"))
+            self.set(connector="A-TXRX", mode="bands")
+            look("A-TXRX")
 
 
 if __name__ == "__main__":

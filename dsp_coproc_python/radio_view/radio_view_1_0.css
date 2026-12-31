@@ -146,7 +146,7 @@ button[type="submit"]:enabled { background: var(--accent); border-color: var(--a
 #read-what { min-width: 8.5ch; }
 #read-frequency { min-width: 17ch; }
 #readout .level b { display: inline-block; min-width: 8.5ch; }
-#read-time { min-width: 13ch; min-height: 1.4em; }
+#read-time { min-width: 23ch; min-height: 1.4em; }
 .line { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--mean); vertical-align: middle; margin-right: 2px; }
 .line.peak { border-color: var(--peak); }
 
@@ -178,9 +178,16 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
 .field .choice { grid-column: 2 / -1; }
 .field .error { grid-column: 1 / -1; color: var(--error-ink); }
 .field .error:empty { display: none; }
-.field input.changed { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.field input[aria-invalid="true"], #range input[aria-invalid="true"] { border-color: var(--critical); box-shadow: inset 0 0 0 1px var(--critical); }
+.field input.changed, .field select.changed { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.field input[aria-invalid="true"], .field select[aria-invalid="true"], #range input[aria-invalid="true"] {
+  border-color: var(--critical); box-shadow: inset 0 0 0 1px var(--critical);
+}
 .field .hint { white-space: nowrap; font-size: 12px; }
+
+/* The name of an antenna can be long: then the hint comes below */
+#connector-choice { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+#connector { max-width: 100%; text-overflow: ellipsis; }
+#connector-hint { white-space: normal; }
 
 /* The value beside the choice, and below them why there is none */
 #correct { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
@@ -238,13 +245,15 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
   #zoom { font-size: 12px; }
   #zoom div p { line-height: 13px; max-height: 39px; }
   #read-frequency { grid-column: 2 / 4; }
-  #read-time { grid-row: 1; grid-column: 4; min-width: 0; text-align: right; }
-  #readout .level { grid-column: span 2; }
+  #read-time { grid-row: 1 / span 2; grid-column: 4; min-width: 0; text-align: right; white-space: normal; }    /* the connector is below the time */
+  #readout .level { grid-row: 2; grid-column: 1 / span 2; }
+  #readout #read-peak-part { grid-column: 3 / span 2; }
 }
 
 /* The smallest phones: else both modes beside their name are too wide */
 @media (max-width: 359px) {
   .field { grid-template-columns: 84px auto 1fr; column-gap: 6px; }
+  #readout { font-size: 11px; }
   .choice span { padding: 0 7px; }
 }
 

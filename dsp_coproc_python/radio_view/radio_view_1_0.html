@@ -24,6 +24,7 @@
     href="#analysis" id="tab-analysis" hidden>Analysis</a><a href="#status" id="tab-status">Status</a></nav>
   <h1 id="state" role="status" data-state="waiting"><span class="lamp" aria-hidden="true"></span><span id="state-text">Connecting</span></h1>
   <dl id="facts">
+    <div><dt>Connector</dt><dd id="fact-connector">–</dd></div>
     <div class="more"><dt>Center</dt><dd id="fact-center">–</dd></div>
     <div class="more"><dt>Gain</dt><dd id="fact-gain">–</dd></div>
     <div><dt>Samples</dt><dd id="fact-samples">–</dd></div>
@@ -102,6 +103,14 @@
     <form id="form" novalidate autocomplete="off">
       <fieldset id="fields" disabled>
         <legend class="unseen">Settings of the radio</legend>
+        <div class="field">
+          <label for="connector">Connector</label>
+          <span id="connector-choice">
+            <select id="connector" aria-describedby="connector-hint connector-error"></select>
+            <span class="hint" id="connector-hint"></span>
+          </span>
+          <span class="error" id="connector-error"></span>
+        </div>
         <div class="field" role="radiogroup" aria-labelledby="mode-label">
           <span class="label" id="mode-label">Mode</span>
           <span class="choice">
@@ -230,6 +239,7 @@
     <div id="analysis-choice" hidden>
       <label id="analysis-recordings"><span>Recording</span> <select id="analysis-recording"></select></label>
       <span id="analysis-files" class="choice" role="radiogroup" aria-label="File of this recording"></span>
+      <span id="analysis-connector"></span>
       <span id="analysis-clock"></span>
       <span id="analysis-power-saving"></span>
       <span id="analysis-note"></span>

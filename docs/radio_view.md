@@ -53,6 +53,8 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 - **512 MB for the samples** are more than the view needs. They are for `send_samples` and for recordings. For the view alone 64 MB are enough:
   `--bytes 67108864`.
 - **To record,** the view also needs [places for the files](#recordings), such as `--records "SD card=/recordings,33"`.
+- **With antennas at more than one connector,** `usrp_source` can know which: `--connected A-RX2=GNSS:30 --connected B-RX2=900_MHz:60 --gain 30`. The page then shows
+  these names, and fills in [the gain of an antenna](#the-connector) when its connector or a preset is chosen. At the start the gain is that of `--gain`.
 
 | Option of the view | |
 | --- | --- |
@@ -71,15 +73,15 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 | `--analysis-threads N` | How many processors [an analysis](#what-an-analysis-costs) may use, 1 to 4. If not given, all but one |
 | `--benchmark` | Nothing but a table of what [a zoom costs](#what-a-zoom-costs) on this computer. It takes some seconds, and needs no radio and no other option |
 
-**Without a radio** there is a demonstration. Its samples, position, satellites, voltages, clock correction, power saving and version are all made up, and so are the
-temperatures, but for that of the computer:
+**Without a radio** there is a demonstration. Its samples, antennas, position, satellites, voltages, clock correction, power saving and version are all made up, and so
+are the temperatures, but for that of the computer:
 
 ```
 python3 -m dsp_coproc_python.radio_view_demo_1_0 --listen 127.0.0.1:8080
 ```
 
 In each subchannel, at 31 % of its rate above its center, there are two carriers that are 400 Hz from each other. In the whole spectrum they are one, with any
-number of bins. In a zoom to 100 kHz or less there are two.
+number of bins. In a zoom to 100 kHz or less there are two. With another connector there are carriers at other places.
 
 `--lose 20` loses some samples every 20 s, `--fail 30` lets the radio fail after 30 s and come again after 5, and options of the view such as `--view-only` go
 there. It has two places for recordings in `/var/tmp`, a slow and a fast one, and deletes them when it ends. One recording of 2 s is there from the beginning, with
@@ -98,6 +100,7 @@ packets like those of Z-Wave and with a gap. [Analysis](#analysis) shows what to
   subchannels move along with it.
 - **[Presets](#presets)** fill in all of these at once, for navigation satellites, Z-Wave, Zigbee, and Wi-Fi with Bluetooth. `Apply` sends them too, so the gain
   can be changed before, and `Undo` takes all back.
+- **[`Connector`](#the-connector)** is where the antenna is that the radio listens to. `Apply` sends it too, and a preset leaves it as it is.
 - **When something is not possible,** the page says which values are, and all stays as it was. If the radio refuses a setting, it gets the old ones again, which
   takes some seconds.
 - **The level** should be between -60 and -12 dB. Otherwise there is a hint at the subchannel and at the gain. The page does not see if a signal beside it is too strong
@@ -113,6 +116,20 @@ packets like those of Z-Wave and with a gap. [Analysis](#analysis) shows what to
   one too. `Analysis` needs up to two more while it looks at something. If none is left, `Apply`, `Stop` and `Delete` take 2 s longer: the page gives its own
   back for that. A page that nobody sees, in another tab or on a phone that is locked, does that after 5 s. So its waterfall has a gap then.
 
+### The connector
+
+The radio has two sides, RF A and RF B, with two connectors each, and it takes the samples from one of the four. The list `Connector` has them, with the names of the
+antennas that [`usrp_source --connected`](../software/usrp_source/README.md#the-four-connectors) knows, such as `RF B RX2 (900 MHz)`. `Apply` sends what is chosen, alone
+or together with other settings.
+
+- **The gain:** if `--connected` has one for this antenna, it is filled in, and can be changed before `Apply`. It also goes before that of every preset. Otherwise the
+  gain stays as it is: after an antenna with an amplifier, one without it would keep the low gain. So if one of them has a gain in `--connected`, give all of them one.
+- **In the waterfall** there is a gap where it was changed. With the marker on a line, the page says from which connector it is: `12:03:10 UTC, RF B RX2`. At the same
+  center nothing else tells two antennas apart. `Auto` chooses the colors anew.
+- **`RF B only with Full radio`:** the image of the FPGA is older and makes the subchannels only from RF A. `Apply` does not send that.
+- **If the list is off,** and asks if `usrp_source` is too old, the samples do not say their connector. `usrp_source`, or `send_samples` and `receive_samples` on the
+  way, can be older than this, or the samples are from another program. Everything else works.
+
 ### Presets
 
 | Button | Mode | Center in MHz | Subchannels 0, 1 and 2 in MHz | Gain in dB | What is there |
@@ -124,7 +141,10 @@ packets like those of Z-Wave and with a gap. [Analysis](#analysis) shows what to
 | `Zigbee` | 3 subchannels | 2431 | 2408, 2450, 2425 | 65 | Channels 11 and 12; 20; 15 |
 | `Wi-Fi, Bluetooth` | Full radio | 2437 | | 65 | About 2409 to 2465 MHz, so Wi-Fi channel 6, and most of 1 and 11 |
 
-- **The gain** is for an antenna without an amplifier. An active one for navigation satellites needs less: then change it before `Apply`.
+- **The gain** is for an antenna without an amplifier. An active one for navigation satellites needs less: then change it before `Apply`. If `--connected` has a gain for
+  the antenna, that one is filled in, and beside it is what the preset has: `preset: 50`.
+- **The connector stays,** also one that is chosen but not sent yet, and the page says which one: `Filled in: Z-Wave, on RF B RX2 (900 MHz). Apply sends it to the
+  radio.` If another page has changed it by then, `Apply` brings it back.
 - **Satellites cannot be seen in the spectrum.** They are far below the noise. The presets are for recordings and for the receiver, and to look for disturbances.
 - **Z-Wave, Zigbee and Bluetooth send only some milliseconds at a time.** The mean of a second hides that, so their buttons switch the waterfall of this page to the
   peak, and those for satellites back to the mean.
@@ -168,7 +188,7 @@ goes on that has moved the page already. With `Ctrl` it is left to the browser.
   comes. What is below the mouse stays there.
 - **The waterfall keeps its lines,** each at its frequencies. Those from before a zoom are as coarse as they were. Noise has the same color in all of them, so a
   carrier in an old line can have another color than now. The marker says its real level.
-- **Another center** does not end a zoom, as long as the range is still in the channel. Another subchannel or mode does, and so does loading the page again.
+- **Another center or connector** does not end a zoom, as long as the range is still in the channel. Another subchannel or mode does, and so does loading the page again.
 
 ## Recordings
 
@@ -207,7 +227,7 @@ python3 -m dsp_coproc_python.radio_view_1_0 ... --records "SD card=/recordings,3
 - **While it runs,** a bar at the top shows its time and size, what was lost, and `Stop`, in all tabs and on every page that is open. If the place is too slow for
   the moment, the bar says by how many seconds the files are behind, and from how many on samples are lost. The recording goes on when all pages are closed. There
   is only one at a time.
-- **Tuning ends it,** and so does another mode, because both make new rings. `Apply` asks first. Another gain does not end it.
+- **Tuning ends it,** and so does another mode or connector, because all of them make new rings. `Apply` asks first. Another gain does not end it.
 - **The last 1 GB always stays free,** as the place can be the disk that the computer itself needs. What needs more room is refused, and a recording ends
   when there is no more than that left, also if something else has filled the place. Its files are right then. `record_samples --keep` looks after that itself, every
   2 s.
@@ -229,6 +249,7 @@ The tab `Recordings` has all recordings in all places, the newest first, also th
 - **`clock corrected`, or `clock not corrected`,** says if the samples have [the error of the oscillator](live_samples.md#was-the-clock-corrected). With a mouse on
   it, one sees the ppm. `clock only partly corrected: 0 to −0.4 ppm` began too early: the correction was still on its way to the value. If nothing is there, nobody
   knows. `Analysis` has the same words beside the file.
+- **`RF B RX2 (900 MHz)`** is the connector, and the antenna if `--connected` had its name. Older recordings do not have it. `Analysis` has the same words beside the file.
 - **`with power saving`:** the FPGA was [saving power](../software/usrp_source/README.md#power-saving), so [some weak lines](../software/usrp_source/README.md#power-saving-on-a-real-radio) can come
   from there. It is only there if it was so. Also beside the file in `Analysis`.
 - **`Delete`** asks first. It deletes the samples and `recording.json`, and nobody can bring them back. If there is something else in the folder, that stays.
@@ -255,16 +276,16 @@ from a place that does not answer do not count. One that was interrupted can go 
 One signed byte for I, one for Q, and so on, without a header. This is `sc8`. 16 bits, as `record_samples` can write them, are sent as `sc8` too: the upper 8 of
 them.
 
-**The name says all that it takes to use it:** `2026-12-29_122807Z_1575.420MHz_15.36MSPS.sc8` begins on 2026-12-29 at 12:28:07 UTC, its center is at 1575.42
-MHz, and it has 15.36 million samples a second. The time is that of the first sample, by the clock of the computer with the radio, without the part of a second. All
-files of a recording begin at the same instant.
+**The name says all that it takes to use it:** `2026-12-29_122807Z_1575.420MHz_15.36MSPS_A-RX2.sc8` begins on 2026-12-29 at 12:28:07 UTC, its center is at 1575.42
+MHz, it has 15.36 million samples a second, and it is from the connector RF A RX2. The connector is only there if the recording says it. The time is that of the first
+sample, by the clock of the computer with the radio, without the part of a second. All files of a recording begin at the same instant.
 
 **The time is only as right as that clock.** A Raspberry Pi has none that goes on without power, so away from a network, as in a car, it can be wrong by any amount.
 The list says so if no time server had set it, and [`utc_remark`](live_samples.md#what-is-in-the-folder) how exact it was if one had.
 
 ```
 import numpy as np
-raw = np.fromfile("2026-12-29_122807Z_1575.420MHz_15.36MSPS.sc8", np.int8, count=2 * 15_360_000)     # the first second
+raw = np.fromfile("2026-12-29_122807Z_1575.420MHz_15.36MSPS_A-RX2.sc8", np.int8, count=2 * 15_360_000)     # the first second
 samples = raw.astype(np.float32).view(np.complex64) / 128
 ```
 
@@ -420,7 +441,7 @@ absolute maximum.
 | --- | --- |
 | sees | the spectrum, the settings, the temperatures and which image the FPGA has, and with `--gps` where the antenna is, to some metres, and the satellites |
 | gets, with `--records` | all recordings in these places. **Those of navigation satellites show where the antenna was,** also without `--gps` |
-| can change, but not with `--view-only` | the frequencies, the mode, the gain, the clock correction and power saving. That interrupts the samples for all programs that use them |
+| can change, but not with `--view-only` | the connector, the frequencies, the mode, the gain, the clock correction and power saving. That interrupts the samples for all programs that use them |
 | can do with `--records`, but not with `--view-only` | record, stop a recording of somebody else, and delete recordings |
 | cannot | get other files, see their paths, or see who else looks |
 
@@ -616,6 +637,7 @@ tuned or gets another mode. While it is not in the channel, the spectrum is that
   | --- | --- |
   | `running`, `problem` | Whether samples come, and a text if something is not as it should be. Else `null` |
   | `mode`, `rate`, `bits` | `bands` or `wide`; Hz of the wide stream; bits of the radio for I and for Q each |
+  | `connector` | `now`: `A-TXRX`, `A-RX2`, `B-RX2` or `B-TXRX`, that of the samples. `all`: a list of those that the radio has. `bands_on_b`: whether its FPGA can make the bands from RF B, `null` if nobody knows. `connected`: the antennas, as in `{"A-RX2": {"name": "GNSS", "gain": 30}}`, with `null` for a gain that nobody has given. A `_` in a name is for a space. Without `--control` there is only `now`, `all` is `null` and `connected` is empty. `null` for all of it if the samples do not say their connector, as those of an older `usrp_source`, or if there are none and `usrp_source` does not say it |
   | `center`, `bands`, `gain` | Hz, a list of three Hz, and dB. `null` without `--control`, or if nothing answers there. `bands` is there in both modes |
   | `gain_range`, `center_range` | `[least, most]`, or `null` as above |
   | `control`, `changing` | Whether settings can be changed, and whether a change is on its way |
@@ -625,8 +647,9 @@ tuned or gets another mode. While it is not in the channel, the spectrum is that
   | `seconds` | Of samples since the rings were made |
 
 - **`spectrum`:** the first one [as soon as possible](#the-first-spectrum-of-a-new-range), and then as often as asked for, if there were samples. `channel`,
-  `center`, `rate`, `bins`, `time` (UTC in seconds, when the last sample was read), `seconds` (how much time of samples is in it), and `mean` and `peak` with
-  one byte for each bin, in base64: `low` + `step` x byte is the level in dB.
+  `center`, `rate`, `connector` (of these samples, or `null`), `bins`, `time` (UTC in seconds, when the last sample was read), `seconds` (how much time of samples is
+  in it), and `mean` and `peak` with one byte for each bin, in base64: `low` + `step` x byte is the level in dB. After the first one with another
+  connector, each `radio` names that one too.
 
   In a zoom, `center` and `rate` are the middle and the width of what is shown, and need not be whole numbers. `low` goes down to -150, because there is less
   noise in a narrow bin, and `step` can be up to 0.6 then. Only with `low` and `high` in the request there are
@@ -686,9 +709,9 @@ tuned or gets another mode. While it is not in the channel, the spectrum is that
 curl -H 'Content-Type: application/json' -d '{"center": 1582.5e6, "bands": [null, 1561.098e6, null], "gain": 50}' http://192.0.2.1:8080/set
 ```
 
-All of `mode`, `center`, `bands`, `gain`, `correct` (`off`, `gps` or `fixed`), `ppm` and `power_saving` (`true` or `false`) can be left out or `null`. It answers
-`{"ok": true}` when the new samples come. 400 says that a value is not possible, 403 that nobody may change something, or that another web site asks, and 409 that the
-radio has refused it, does not answer, or is busy with another change.
+All of `connector` (such as `"B-RX2"`), `mode`, `center`, `bands`, `gain`, `correct` (`off`, `gps` or `fixed`), `ppm` and `power_saving` (`true` or `false`) can be left
+out or `null`. It answers `{"ok": true}` when the new samples come. 400 says that a value is not possible, 403 that nobody may change something, or that another web
+site asks, and 409 that the radio has refused it, does not answer, or is busy with another change.
 
 **Recordings,** only with `--records`. The errors are the same, with 404 for what is not there, and 503 for a place that does not answer, too many downloads, or none
 because of a recording:
@@ -696,7 +719,7 @@ because of a recording:
 | | |
 | --- | --- |
 | `POST /record` | `{"place": "NAS", "channels": [0, 1, 2], "seconds": 60}` begins one, and answers with its `folder` when samples come into the files. `seconds` can be `null`. `{"stop": true}` ends it. If it hangs, a second one after 10 s kills it |
-| `GET /recordings` | `recordings`, the newest first, and `away`, the places that are not there. Each recording has `utc`, `clock_set` (`false` if no time server had set it), `seconds`, `state` (also `running`, or `interrupted` after a loss of power), `reason`, `problem`, what is lost, [`clock_correction`](live_samples.md#was-the-clock-corrected) or `null`, [`power_saving`](live_samples.md#what-is-in-the-folder) (`true`, `false` or `null`), and `files` with `channel`, `center`, `rate`, `bytes`, `name` and `url` |
+| `GET /recordings` | `recordings`, the newest first, and `away`, the places that are not there. Each recording has `utc`, `clock_set` (`false` if no time server had set it), `seconds`, `state` (also `running`, or `interrupted` after a loss of power), `reason`, `problem`, what is lost, [`clock_correction`](live_samples.md#was-the-clock-corrected) or `null`, [`power_saving`](live_samples.md#what-is-in-the-folder) (`true`, `false` or `null`), `connector` and `antenna` (such as `B-RX2` and `900_MHz`, or `null`), and `files` with `channel`, `center`, `rate`, `bytes`, `name` and `url` |
 | `GET /recordings/PLACE/FOLDER/FILE` | A file, at the `url` from the list. With `Range` for a part of it. `HEAD` answers the same without the file. The text of an error is in the header `Problem` then, with `%20` and so on |
 | `DELETE /recordings/PLACE/FOLDER` | Deletes a recording. `kept` says if other files are in the folder |
 
@@ -750,6 +773,8 @@ are those of recordings, with 409 for one that still runs, and 503 also if two o
 - programs with a radio that end, fail, are killed and come again, and that change the mode, or have another memory
 - pages that never read, too many of them, wrong requests, other names and other web sites
 - settings that are right, wrong, refused, or not answered, with the radio of the demonstration
+- all four connectors, a radio with only two, an older image, an older program, samples that do not say their connector, and none of `--control`. And when somebody
+  else changes the connector, that no page gets new samples with the old name, also in a zoom
 - zooms in all four channels: carriers up to both ends, strong ones where they would fold, noise, gaps, a ring that is written over, other settings, a slow
   processor, and several at once. And the C code against the same in Python, and with checks of each access to memory
 - the narrowest zoom with all numbers of bins and sizes of the ring, filters that are very slow, and a computer whose speed changes all the time
@@ -788,7 +813,8 @@ all of it, that are older or have an older image, that end while they are asked,
 `python -m unittest software/usrp_source/test_view_1_0.py` runs it with the real `usrp_source`, and a stand-in for UHD that receives a carrier. Whatever is tuned, in
 both modes, the carrier has to be at its own frequency in the spectrum. It also takes a frequency that is not possible, a radio that refuses one, another gain, the
 satellites, temperatures and versions, also of another image after the radio was opened again, and programs that are killed and started again. And it switches the
-correction of the clock and power saving on and off, and looks at what each recording says about them.
+correction of the clock and power saving on and off, and looks at what each recording says about them. With a carrier of its own at each connector, every spectrum has to
+show the one of the connector that it names, before, while and after another one is chosen, in both modes.
 
 The page has no test of its own here. By hand, it has been through all of that in Chrome, with the real programs, on a large screen and as on a phone, with
 two pages at the same time and with seven tabs, and with `send_samples` and `receive_samples` beside it. The zoom was tried in the same way with scripts that
@@ -812,6 +838,10 @@ the fast gear to the slow one, a fixed value, off, the full radio and back, and 
 With `Power saving` and `a little high` it was tried again, in 32 states and ten widths of the window. The change itself was tried at 1440 pixels: applied, refused,
 made by another page, with the arrow keys and Enter, without a connection, with the full radio, and while a recording ran, which the change ended or not. With the
 demonstration too, but not with a real radio.
+
+The choice of the connector was tried in Chrome in the same way, at 1440, 390 and partly 320 pixels: alone, with a preset, with the gain of an antenna, refused, changed by
+somebody else while something was typed here, while a recording ran, and in the waterfall with and without a zoom. With the demonstration, with radios as in the list
+above, and with `usrp_source` and its stand-in. Not with a real radio.
 
 With a real radio on a Raspberry Pi 4, for a few minutes each:
 

@@ -1269,6 +1269,7 @@ const analysis = (() => {
     if (it && recordings.lossText(it)) notes.push(asSentence(recordings.lossText(it)));
     if (it && !it.clock_set) notes.push("No time server had set the clock, so UTC may be wrong");
     setText($("analysis-note"), notes.join(". "));
+    setText($("analysis-connector"), it ? connectorText(it.connector, it.antenna) : "");
     const [clockShort, clockLong] = it ? recordings.clockText(it) : ["", ""];
     setText($("analysis-clock"), clockShort);
     $("analysis-clock").title = clockLong;

@@ -124,7 +124,7 @@ html:has(#recording:not([hidden])) { scroll-padding-top: 80px; }
   body:has(#list-view:not([hidden])) { height: auto; min-height: 100vh; }
   #list-view { display: block; }
   /* The files beside what they belong to */
-  #list > li { grid-template-columns: minmax(0, 1fr) minmax(0, 745px); }
+  #list > li { grid-template-columns: minmax(0, 1fr) minmax(0, 815px); }
   .info, .actions { grid-column: 1; }
   .files { grid-column: 2; grid-row: 1 / span 2; }
   .said, #list-view .question { grid-column: 1 / -1; }
