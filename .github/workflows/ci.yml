@@ -96,7 +96,7 @@ jobs:
       fail-fast: false
       matrix:
         simulator: ${{ fromJSON(inputs.ghdl && '["nvc", "ghdl"]' || '["nvc"]') }}
-        part: [signals, coprocessor, dma, radio, blocks]  # PARTS in run.py
+        part: [signals, coprocessor, dma, power_saving, correction, radio, blocks]  # PARTS in run.py
     container:
       image: ghcr.io/mschiller-source/fpga_docker@sha256:d7d054a518b43d85aab6b1e16d952f46337a1b0e40905378e316d84a45151ffe
       options: --user root --shm-size 512m

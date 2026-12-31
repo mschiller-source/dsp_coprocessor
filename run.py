@@ -30,7 +30,9 @@ from dsp_coproc_python.questa_1_0 import end_stuck_questa  # noqa: E402
 PARTS = {"signals": ("dsp_coproc_1_0.*gps_*", "dsp_coproc_1_0.*lfm_*", "dsp_coproc_1_0.*detected_echoes"),
          "coprocessor": ("dsp_coproc_1_0.*", "dsp_coproc_loopback*"),
          "dma": ("axi_sgdma*",),
-         "radio": ("channelizer*", "clock_correction*", "resampler_stream*", "fpga_sensors*", "fpga_version_registers*"),
+         "power_saving": ("clock_correction*power_saving*",),
+         "correction": ("clock_correction*",),
+         "radio": ("channelizer*", "resampler_stream*", "fpga_sensors*", "fpga_version_registers*"),
          "blocks": ("*",)}
 
 cli = VUnitCLI()

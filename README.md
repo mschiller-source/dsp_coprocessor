@@ -106,7 +106,7 @@ The Python package versions are pinned in `requirements_ci.txt` and `requirement
 VUNIT_SIMULATOR=nvc python run.py --num-threads $(nproc)      # all tests but the long one
 python run.py "*skidbuffer*"                                  # the tests that match a pattern
 python run.py --list                                          # list the tests
-python run.py --part radio                                    # one of the five parts that the CI runs at the same time, see PARTS in run.py
+python run.py --part radio                                    # one of the seven parts that the CI runs at the same time, see PARTS in run.py
 python run.py --long                                          # only the tests that take more than 45 minutes each
 python run.py --known-failures                                # also the tests that show a known, open problem
 python run.py --seed <seed> <test>                            # repeat a run with the seed it printed
@@ -179,7 +179,7 @@ python scripts/generate_timing.py             # draws the .svg files from them
 | `vivado_board` | the bitstream for the KR260. Its artifacts are the reports, and the archive for the board | after `nvc_sim`: for a tag, and when a push to `main` changes something in the folders of the design, the Python code, the build or the board. Otherwise started by hand |
 | `vivado_ooc` | the build of the coprocessor alone, see above. Its artifacts are the reports and the routed design | started by hand |
 
-The jobs with the three simulators are divided into the five `PARTS` of `run.py`, each a job of its own: `signals` has the slow tests of the whole coprocessor at its full size. With GHDL these take 70 to 90 minutes each. They run at the same time, for which that job needs a runner with 16 threads and the tag `fpga-16-threads`.
+The jobs with the three simulators are divided into the seven `PARTS` of `run.py`, each a job of its own: `signals` has the slow tests of the whole coprocessor at its full size. With GHDL these take 70 to 90 minutes each. They run at the same time, for which that job needs a runner with 16 threads and the tag `fpga-16-threads`. With GHDL `correction` needs it too: its tests together are about 20 hours of simulation on a slow computer.
 
 All other jobs have the `fpga` tag. The runners with this tag have the tool installs and the licenses. The jobs of a pipeline that do not wait for each other run at the same time if more than one runner is free. If no runner is on, GitLab gives up after one to three hours, and the pipeline fails.
 

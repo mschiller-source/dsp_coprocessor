@@ -90,7 +90,7 @@ python:
   extends: .sim
   parallel:
     matrix:
-      - PART: [signals, coprocessor, dma, radio, blocks]  # PARTS in run.py
+      - PART: [signals, coprocessor, dma, power_saving, correction, radio, blocks]  # PARTS in run.py
 
 nvc_sim:
   extends: .parts
@@ -109,7 +109,8 @@ nvc_long:
     RUN_ARGS: "--long"
 
 # Each of the ten long tests in "signals" takes 70 to 90 minutes on a fast computer. They need one with 16 threads, where they
-# all run at the same time. With 8 threads the last ones would have to wait for the first ones.
+# all run at the same time. With 8 threads the last ones would have to wait for the first ones. "correction" is 20 hours of
+# simulation on a slow computer, so it needs 16 threads too.
 ghdl_sim:
   extends: .sim
   when: manual
@@ -117,9 +118,9 @@ ghdl_sim:
   timeout: 3h
   parallel:
     matrix:
-      - PART: signals
+      - PART: [signals, correction]
         RUNNER: fpga-16-threads
-      - PART: [coprocessor, dma, radio, blocks]
+      - PART: [coprocessor, dma, power_saving, radio, blocks]
         RUNNER: fpga
   tags:
     - $RUNNER
