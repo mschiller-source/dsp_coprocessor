@@ -764,7 +764,9 @@ class Radio:
 class Page:
     """What a browser does with /events"""
 
-    def __init__(self, port: int, query: str = "channel=0&bins=256&rate=10"):
+    def __init__(self, port: int, query: str = "channel=0&bins=256&rate=10", problems: Callable = str):
+        """problems: gives what the programs have said, for the case that an event does not come"""
+        self.problems = problems
         self.connection = http.client.HTTPConnection("127.0.0.1", port, timeout=LONG)
         self.connection.request("GET", "/events?" + query)
         self.answer = self.connection.getresponse()
@@ -779,7 +781,7 @@ class Page:
         end, kind = time.monotonic() + LONG, None
         while line := self.answer.readline():
             if time.monotonic() > end:
-                raise AssertionError("no such event")
+                raise AssertionError(f"no such event. {self.problems()}")
             name, _, value = line.decode().rstrip("\n").partition(": ")
             if name == "event":
                 kind = value

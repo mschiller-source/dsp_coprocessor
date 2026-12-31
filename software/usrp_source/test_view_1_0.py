@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -24,6 +25,7 @@ from software.usrp_source.test_sensors_1_0 import contents
 FOLDER = Path(__file__).resolve().parent
 CARRIER, LEVEL = 1577.123e6, -40.0      # Hz, and dB of full scale in the wide stream with a gain of 50 dB
 FILTERS = 6.0, 12.0, 6.0                # dB: so much stronger is a carrier in the bands
+RING = 1 << 26                          # bytes, for the wide stream and for each band
 PATIENCE = 60                           # seconds. Only a program that hangs needs them
 # UBX-NAV-SAT: system, number, C/N0, elevation, azimuth, and 8 for those that are used
 SATELLITES = (0, 5, 44, 41, 90, 8), (0, 7, 0, 3, 200, 0), (6, 3, 38, 20, 100, 8), (2, 11, 47, 80, 10, 8), (3, 19, 33, 30, 222, 0)
@@ -31,7 +33,9 @@ SATELLITES = (0, 5, 44, 41, 90, 8), (0, 7, 0, 3, 200, 0), (6, 3, 38, 20, 100, 8)
 
 class Together(unittest.TestCase):
     def setUp(self):
-        for name, parent in (("build", None), ("folder", "/dev/shm")):
+        # A container has only 64 MB of shared memory if nobody asks for more. Then the rings are files on the disk: slower, but nothing here depends on that
+        shared = "/dev/shm" if shutil.disk_usage("/dev/shm").free > 5 * RING else None
+        for name, parent in (("build", None), ("folder", shared)):
             folder = tempfile.TemporaryDirectory(dir=parent)
             self.addCleanup(folder.cleanup)
             setattr(self, name, Path(folder.name))
@@ -49,7 +53,7 @@ class Together(unittest.TestCase):
         return program
 
     def radio(self, **environment) -> subprocess.Popen:
-        return self.start(self.build / "usrp_source", "--channelizer", "--ring", self.folder / "ring", "--memory", self.folder / "memory", "--bytes", 1 << 26,
+        return self.start(self.build / "usrp_source", "--channelizer", "--ring", self.folder / "ring", "--memory", self.folder / "memory", "--bytes", RING,
                           "--control", self.folder / "control", "--gps", self.folder / "radio.nmea", STAND_IN_CARRIER=f"{CARRIER} {LEVEL}",
                           STAND_IN_GPS=f"40 {self.folder / 'sent'}", STAND_IN_SATELLITES=str(self.folder / "sky"), **environment)
 
@@ -63,7 +67,7 @@ class Together(unittest.TestCase):
         return program, int(found[1])
 
     def page(self, channel: int = 0) -> Page:
-        page = Page(self.port, f"channel={channel}&bins=1024&rate=10")
+        page = Page(self.port, f"channel={channel}&bins=1024&rate=10", lambda: f"The programs say:\n{(self.folder / 'problems').read_text()[-3000:]}")
         self.addCleanup(page.close)
         return page
 
