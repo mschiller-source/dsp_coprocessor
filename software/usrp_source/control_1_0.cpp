@@ -26,6 +26,10 @@
 #include <utility>
 #include <vector>
 
+extern "C" {
+#include "../sample_ring/sample_ring_1_0.h"
+}
+
 namespace {
 
 constexpr size_t longest = 1000;        /* bytes in a line, with its end */
@@ -79,7 +83,41 @@ struct named_mode {
 };
 constexpr named_mode correction_modes[] = {{"off", correction_mode::off}, {"gps", correction_mode::gps}, {"fixed", correction_mode::fixed}};
 
+/* last: between the last two */
+std::string joined(const std::vector<uint32_t> &connectors, const std::string &between, const std::string &last) {
+    std::string result;
+    for (size_t n = 0; n < connectors.size(); n++)
+        result += (!n ? "" : n + 1 < connectors.size() ? between : last) + sample_ring_connector_name(connectors[n]);
+    return result;
+}
+
+bool takes_bands_from_b(const radio_settings &what) {
+    return what.bands && sample_ring_connector_name(what.connector)[0] == 'B';
+}
+
 }  // namespace
+
+std::vector<uint32_t> all_connectors() {
+    std::vector<uint32_t> result;
+    for (uint32_t number = 1; sample_ring_connector_name(number); number++)
+        result.push_back(number);
+    return result;
+}
+
+uint32_t connector_called(const std::string &name) {
+    for (const uint32_t number : all_connectors())
+        if (name == sample_ring_connector_name(number))
+            return number;
+    return 0;
+}
+
+std::string names_of(const std::vector<uint32_t> &connectors) {
+    return joined(connectors, ", ", " and ");
+}
+
+std::string no_connector(uint32_t connector, const std::vector<uint32_t> &there) {
+    return std::string("this radio has no connector ") + sample_ring_connector_name(connector) + ". It has " + (there.empty() ? "none of those here" : names_of(there));
+}
 
 control_socket::control_socket(const std::string &where) : path(where) {
     try {
@@ -338,8 +376,8 @@ std::string control_socket::set(client &from, const std::string &line) {
         const std::string key = word.substr(0, equal), value = equal == std::string::npos ? "" : word.substr(equal + 1);
         const int band = key.size() == 5 && !key.compare(0, 4, "band") ? key[4] - '0' : -1;
         double *const place = key == "center" ? &to.center : key == "gain" ? &to.gain : key == "ppm" ? &ppm : band >= 0 && band < 3 ? &to.band[band] : nullptr;
-        if (!place && key != "mode" && key != "correct" && key != "power_saving")
-            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain, correct, ppm and power_saving");
+        if (!place && key != "mode" && key != "connector" && key != "correct" && key != "power_saving")
+            return error(printable(key, 40) + " cannot be set. What can be: mode, center, band0, band1, band2, gain, connector, correct, ppm and power_saving");
         if (!given.insert(key).second)
             return error(key + " is there more than once");
         if (key == "correct") {
@@ -351,6 +389,10 @@ std::string control_socket::set(client &from, const std::string &line) {
             if (value != "on" && value != "off")
                 return error("power_saving is on or off, and not " + printable(value, 40));
             to.power_saving = value == "on";
+        } else if (key == "connector") {
+            to.connector = connector_called(value);
+            if (!to.connector)
+                return error("connector is one of " + names_of(all_connectors()) + ", and not " + printable(value, 40));
         } else if (!place) {
             if (value != "bands" && value != "wide")
                 return error("mode is bands or wide, and not " + printable(value, 40));
@@ -374,11 +416,14 @@ std::string control_socket::set(client &from, const std::string &line) {
     if (given.count("ppm") && to.correct == correction_mode::off)
         return error(given.count("correct") ? "ppm does not go together with correct=off"
                                             : "ppm is for the correction of the clock, and that is off. correct=gps or correct=fixed in the same line switches it on");
+    if (std::find(state.connectors.begin(), state.connectors.end(), to.connector) == state.connectors.end())
+        return error(no_connector(to.connector, state.connectors));
     if (to.bands && !state.no_bands.empty())
         return error(state.no_bands);
     const clock_state clock = clock_reader();
     const bool is_fast = state.correct == correction_mode::gps && clock.fast;
-    bool same = to.bands == state.bands && to.center == state.center && to.correct == state.correct && to.power_saving == state.power_saving;
+    bool same = to.bands == state.bands && to.center == state.center && to.connector == state.connector && to.correct == state.correct &&
+                to.power_saving == state.power_saving;
     if (!std::isnan(ppm)) { /* The fast gear is still looking for the value */
         same = same && clock.ppm == ppm && !is_fast;
     } else if (to.correct == correction_mode::fixed && state.correct != to.correct) { /* It stays as it is, or as GPS says */
@@ -398,10 +443,12 @@ std::string control_socket::set(client &from, const std::string &line) {
         same = same && (!to.bands || to.band[n] == state.band[n]);
     }
     /* Before anything stops for it. The last one, as it can take some time */
-    if ((to.correct != correction_mode::off && to.correct != state.correct) || (to.power_saving && !state.power_saving)) {
+    if ((to.correct != correction_mode::off && to.correct != state.correct) || (to.power_saving && !state.power_saving) ||
+        (takes_bands_from_b(to) && !takes_bands_from_b(state))) {
         const image_abilities found = image_looker(to);
         state.correct_there = found.correct_there;
         state.power_saving_there = found.power_saving_there;
+        state.bands_on_b_there = found.bands_on_b_there;
         if (!found.why_not.empty())
             return error(found.why_not);
     }
@@ -451,5 +498,10 @@ std::string control_socket::tell() const {
     result += state.power_saving ? " power_saving=on" : " power_saving=off";
     if (state.power_saving_there)
         result += *state.power_saving_there ? " power_saving_there=1" : " power_saving_there=0";
+    result += std::string(" connector=") + sample_ring_connector_name(state.connector) + " connectors=" + joined(state.connectors, ",", ",");
+    if (state.bands_on_b_there)
+        result += *state.bands_on_b_there ? " bands_on_b_there=1" : " bands_on_b_there=0";
+    if (!state.connected.empty())
+        result += " connected=" + state.connected;
     return result + " number=" + std::to_string(state.number) + " busy=" + (busy ? "1" : "0");
 }

@@ -138,7 +138,7 @@ class Source(unittest.TestCase):
         self.assertEqual(problems, "")
         self.assertIn("stand-in for UHD: type=b200,num_recv_frames=1000,recv_frame_size=8176,master_clock_rate=1000000\n", output)
         self.assertIn("stand-in for UHD: sc8 to sc16, spp=4080\n", output)
-        self.assertIn("1.000000 MSPS around 1582.500000 MHz, sc8 over USB, gain 50.0 dB, 4080 samples in a packet\n", output)
+        self.assertIn("1.000000 MSPS around 1582.500000 MHz from A-RX2, sc8 over USB, gain 50.0 dB, 4080 samples in a packet\n", output)
         self.assertEqual(output.count(": 0 gaps with 0 samples, 0 of all; 0 overflows, 0 bad packets; level -4.8 dB\n"), 4)
 
     def test_other_formats(self):
@@ -198,8 +198,8 @@ class Source(unittest.TestCase):
                 self.assertEqual((ring.written, ring.state), (5 * 4080, FAILED))
 
     def test_refused_settings(self):
-        for name in ("make", "set_clock_source", "set_rx_rate", "get_rx_rate", "set_rx_freq", "get_rx_freq", "set_rx_antenna", "set_rx_bandwidth",
-                     "set_rx_agc", "set_rx_gain", "get_rx_gain", "get_rx_stream", "issue_stream_cmd"):
+        for name in ("make", "set_clock_source", "get_rx_num_channels", "get_rx_antennas", "set_rx_rate", "get_rx_rate", "set_rx_freq", "get_rx_freq",
+                     "set_rx_antenna", "set_rx_bandwidth", "set_rx_agc", "set_rx_gain", "get_rx_gain", "get_rx_stream", "issue_stream_cmd"):
             with self.subTest(name=name):
                 _, problems = self.run_it(code=1, STAND_IN_REFUSE=name)
                 self.assertIn(f"{name} was refused", problems)
@@ -451,7 +451,7 @@ class Bands(Source):
         self.assertIn("recv_frame_size=8176,master_clock_rate=61440000,enable_user_regs=1\n", output)
         self.assertIn("stand-in for UHD: oscillator in the FPGA at 0.0 Hz\n", output)
         self.assertIn("stand-in for UHD: sc8 to sc16, spp=3840\n", output)
-        self.assertIn("61.440000 MSPS around 1582.500000 MHz, three bands of it, sc8 over USB, gain 50.0 dB, 3840 samples in a packet\n", output)
+        self.assertIn("61.440000 MSPS around 1582.500000 MHz from A-RX2, three bands of it, sc8 over USB, gain 50.0 dB, 3840 samples in a packet\n", output)
         # The second line says it if the thread with the sensors had the registers at the time of the first one
         self.assertRegex(output, "0.[12] s: 0 gaps with 0 samples, .* levels -4.. dB -4.. dB .too large!. -4.. dB\n")
         # The frequencies are those of the model, and it is on before the stream begins

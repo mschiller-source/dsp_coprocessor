@@ -118,8 +118,9 @@ class Switched(control.WithLog):
                 self.assertRegex(client.ask(line), f"^error .*({message})")
                 state = client.state()
                 self.assertEqual((state.pop("correct_there", None), self.inodes()), (there, inodes))
-                state.pop("power_saving_there", None)   # Whoever looks for one sees both
-                self.assertEqual(state, {key: value for key, value in before.items() if key not in ("correct_there", "power_saving_there")})
+                state.pop("power_saving_there", None)   # Whoever looks for one sees all of them
+                state.pop("bands_on_b_there", None)
+                self.assertEqual(state, {key: value for key, value in before.items() if key not in ("correct_there", "power_saving_there", "bands_on_b_there")})
                 self.assertEqual(self.stop(program).count("streams"), 1)
         program = self.start(bands=False, STAND_IN_REFUSE="peek64")     # Then nobody knows it
         client = self.client(program)

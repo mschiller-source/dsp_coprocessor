@@ -95,6 +95,7 @@ struct rx_metadata_t {
     bool more_fragments = false;
     size_t fragment_offset = 0;
     error_code_t error_code = ERROR_CODE_NONE;
+    bool out_of_sequence = false;
 };
 
 class rx_streamer {
@@ -112,8 +113,12 @@ public:
 class wb_iface {
 public:
     using sptr = std::shared_ptr<wb_iface>;
+    explicit wb_iface(size_t its_channel) : channel(its_channel) {}
     void poke32(uint32_t address, uint32_t value);
     uint64_t peek64(uint32_t address);
+
+private:
+    size_t channel;
 };
 
 namespace usrp {
@@ -123,11 +128,13 @@ public:
     static sptr make(const device_addr_t &arguments);
     ~multi_usrp();
     void set_clock_source(const std::string &source, size_t board);
+    size_t get_rx_num_channels();
     void set_rx_rate(double rate, size_t channel);
     double get_rx_rate(size_t channel);
     tune_result_t set_rx_freq(const tune_request_t &request, size_t channel);
     double get_rx_freq(size_t channel);
     meta_range_t get_fe_rx_freq_range(size_t channel);
+    std::vector<std::string> get_rx_antennas(size_t channel);
     void set_rx_antenna(const std::string &antenna, size_t channel);
     void set_rx_bandwidth(double bandwidth, size_t channel);
     void set_rx_agc(bool on, size_t channel);

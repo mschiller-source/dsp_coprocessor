@@ -105,7 +105,7 @@ class PowerSaving(control.WithLog):
                 self.assertRegex(client.ask(line), f"^error .*({message})")
                 state = client.state("set power_saving=off")
                 self.assertEqual((self.look(state), self.inodes()), (("off", "0"), inodes))
-                there = {"correct_there", "power_saving_there"}
+                there = {"correct_there", "power_saving_there", "bands_on_b_there"}
                 self.assertEqual({key: state[key] for key in set(state) - there}, {key: before[key] for key in set(before) - there})
                 self.assertEqual(self.stop(program).count("streams"), 1)
 

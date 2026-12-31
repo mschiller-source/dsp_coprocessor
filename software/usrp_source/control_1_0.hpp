@@ -34,6 +34,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 /* What the radio does about its oscillator, which is a bit too fast or too slow: nothing, what its GPS receiver measures, or a value that stays */
 enum class correction_mode { off, gps, fixed };
@@ -45,6 +46,7 @@ struct radio_settings {
     double center = 0;                      /* Hz */
     double band[number_of_bands] = {};      /* Hz: their centers. Without the mode `bands`, where they would be */
     double gain = 0;                        /* dB */
+    uint32_t connector = 0;                 /* where the samples come in, as in sample_ring_connector_name() */
     correction_mode correct = correction_mode::off;     /* for the bands. Without them it is what comes when they come back */
     bool power_saving = false;              /* Parts of the FPGA stand still while they have nothing to do. For the wide stream too */
 };
@@ -55,11 +57,14 @@ struct radio_state : radio_settings {
     double least_gain = 0, most_gain = 0, least_center = 0, most_center = 0;
     double most_away[number_of_bands] = {}; /* Hz: so far a band may be from the center */
     uint32_t bits = 0;                      /* over USB */
-    std::string antenna;
+    std::string antenna;                    /* the port that UHD has for the connector: RX2 or TX/RX */
+    std::vector<uint32_t> connectors;       /* that this radio has */
+    std::string connected;                  /* the antennas, as the answer to `state` has them, or nothing. That is only for others */
     std::string no_bands;                   /* why the mode `bands` is not possible, or nothing */
     double most_ppm = 0;                    /* so wrong the oscillator may be for the correction of its clock */
     std::optional<bool> correct_there;      /* Whether this radio can correct its clock. Nothing if it did not say what its image can do */
     std::optional<bool> power_saving_there; /* The same for power saving */
+    std::optional<bool> bands_on_b_there;   /* The same for the bands from a connector of side B. All images that have bands make them from side A */
     uint64_t number = 0;                    /* how often rings were made */
 };
 
@@ -80,9 +85,18 @@ struct clock_state {
 
 /* What the image in the FPGA of the radio can do */
 struct image_abilities {
-    std::optional<bool> correct_there, power_saving_there;  /* as in radio_state */
+    std::optional<bool> correct_there, power_saving_there, bands_on_b_there;    /* as in radio_state */
     std::string why_not;                    /* why what was asked for is not possible, or nothing */
 };
+
+/* The number of the connector with this name, or 0 */
+uint32_t connector_called(const std::string &name);
+/* All that a radio can have */
+std::vector<uint32_t> all_connectors();
+/* Such as "A-TXRX, A-RX2 and B-RX2" */
+std::string names_of(const std::vector<uint32_t> &connectors);
+/* Why this connector is not possible, if it is none of those that are there */
+std::string no_connector(uint32_t connector, const std::vector<uint32_t> &there);
 
 class control_socket {
 public:
@@ -94,9 +108,9 @@ public:
     control_socket &operator=(const control_socket &) = delete;
 
     /* set_gain and clock are called by the thread of the socket, as the samples do not have to stop for that. The first one returns the gain that the radio has
-     * made of it. The second one must not wait for anything. look finds out if the radio can do what these settings say about the correction of its clock and about
-     * power saving. It is only called when somebody switches one of them on. others: more requests of one word, and what makes the answers to them, each one line.
-     * That must not wait either */
+     * made of it. The second one must not wait for anything. look finds out if the radio can do what these settings say about the correction of its clock, about
+     * power saving, and about the bands from side B. It is only called when somebody chooses one of them. others: more requests of one word, and what makes the
+     * answers to them, each one line. That must not wait either */
     using requests = std::map<std::string, std::function<std::string()>>;
     void begin(const radio_state &now, std::function<double(double)> set_gain, std::function<clock_state()> clock,
                std::function<image_abilities(const radio_settings &)> look, requests others = {});

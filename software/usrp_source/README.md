@@ -105,14 +105,15 @@ connection. A line to it has at most 1000 bytes with its end, `\n`. An answer ca
 
 | Line | Answer |
 | --- | --- |
-| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=120 known_ppm=-0.73 known_seconds=120 power_saving=off power_saving_there=1 number=1 busy=0` |
+| `state` | `ok mode=bands center=1582500000 rate=61440000 gain=50 least_gain=0 most_gain=76 least_center=50000000 most_center=6000000000 bits=8 antenna=RX2 band0=1575420000 band1=1561098000 band2=1601718750 correct=gps correct_there=1 ppm=-0.73 gear=slow gps_seconds=120 known_ppm=-0.73 known_seconds=120 power_saving=off power_saving_there=1 connector=A-RX2 connectors=A-TXRX,A-RX2,B-RX2,B-TXRX bands_on_b_there=1 connected=A-RX2:GNSS:30 number=1 busy=0` |
 | `set KEY=VALUE`, and more of them | The same with the new settings, as soon as samples come with them. Or `error` and why, and then all is as before |
 | `sensors` | `ok opened=1 radio_there=1 radio=38.50 radio_age=2.1 fpga_there=1 fpga=47.23 ...`: [how warm the radio is](#how-warm-the-radio-is-and-which-image-it-has), and the voltages in its FPGA |
 | `version` | `ok there=1 date=07ea1c0c time=100c2238 ... text=v1.2.3%0A...`: which image the FPGA of the radio has, see there |
 | Anything else | `error` and why |
 
-- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, `gain` in dB, `correct` and `ppm` for the
-  [correction of the clock](#switched-on-and-off-over-the-socket), and [`power_saving`](#power-saving). All of a line happen together, or none.
+- **Keys of `set`:** `mode` (`bands` or `wide`), `center`, `band0`, `band1` and `band2` (the center of each band) in Hz, `gain` in dB,
+  [`connector`](#the-four-connectors), `correct` and `ppm` for the [correction of the clock](#switched-on-and-off-over-the-socket), and [`power_saving`](#power-saving).
+  All of a line happen together, or none.
 - **The bands move with `center`,** but for those that are in the same line. A band has to be inside the wide stream: at most 23.04, 28.16 and 25.6 MHz from the center.
 - **`number`** counts how often there were new rings, and `busy=1` says that a change is on its way. In the mode `wide`, the bands are where they would be.
 - **The gain changes at once,** and the samples go on. So do the bands, `correct` and `ppm` while the mode is `wide`, and what is as asked for already changes nothing.
@@ -123,12 +124,58 @@ connection. A line to it has at most 1000 bytes with its end, `\n`. An answer ca
   receiver in the radio could stay off after a frequency that did not work, and nothing would say so. If this does not work either, the program ends as after any other error of
   the radio.
 - **Only one change at a time.** The next one waits for it, also if it is from somebody else. `state`, `sensors` and `version` do not wait for it. Only the look for the
-  correction and power saving, up to four registers of the FPGA, comes before everybody's next answer.
+  correction, power saving and the bands of RF B, up to five registers of the FPGA, comes before everybody's next answer.
 - **A program that says nothing, or does not read its answers,** disturbs nobody. There can be 16 connections. Then a new one takes the place of the one that was silent for the
   longest time.
 - **The mode `bands` needs** 61.44 MSPS and the channelizer in the FPGA, also here.
 
 The socket is removed at the end. If a program was killed, the next one replaces it.
+
+## The four connectors
+
+A B210 has two sides, RF A and RF B, with two connectors each that can receive. The samples come from one of the four at a time. So there can be antennas for several
+frequencies, and nobody has to change the plugs:
+
+```
+build/software/usrp_source --channelizer --antenna A-RX2 --gain 30 --connected A-RX2=GNSS:30 --connected B-RX2=900_MHz:60 --memory /dev/shm/bands \
+    --bytes 536870912 --control /dev/shm/radio-control --device type=b200,fpga=b210_k7.bin
+```
+
+| Name | On the front | For UHD |
+| --- | --- | --- |
+| `A-TXRX` | RF A, TX/RX | Channel 0, `TX/RX` |
+| `A-RX2` | RF A, RX2 | Channel 0, `RX2` |
+| `B-RX2` | RF B, RX2 | Channel 1, `RX2` |
+| `B-TXRX` | RF B, TX/RX | Channel 1, `TX/RX` |
+
+- **`--antenna`** says which one it is at the start. `RX2`, which it is if nobody says anything, and `TX/RX` are those of RF A.
+- **`set connector=B-RX2`** over the [socket](#other-settings-while-samples-come) changes it, alone or together with other keys. That always begins new rings, also from one
+  connector of a side to the other. So a ring has samples of one connector only, and its header says of which one. `record_samples` writes that down.
+- **`--connected`** is the name of an antenna, once for each, and if wanted the gain in dB that it needs. A name has up to 20 letters, digits, `.`, `-` and `_`, which is
+  for a space. This program does nothing with either, and begins with the gain of `--gain`: other programs get both in the answer to `state`, and
+  `record_samples --control` writes the name down.
+- **The gain stays as it is** if only the connector changes, also if the next antenna needs another one. [The page](../../docs/radio_view.md#the-connector) sends both
+  together if `--connected` has a gain for each antenna. The [correction of the clock](#as-if-the-oscillator-had-been-right) goes on with its value, because both sides
+  have the same oscillator. Power saving and the file of `--gps` go on too.
+- **The bands from RF B need an image that can make them.** It has the name `CHAB` in register 105. Older ones make them only from RF A, and RF B only has the wide
+  stream there. If somebody wants its bands all the same, `--channelizer` ends the program at the start, and `set` answers `error` before the samples stop.
+- **With `TX/RX` the first 15360 samples of the radio are left out,** 0.25 ms at 61.44 MSPS, after each start and after each overflow. While no stream runs, the switch
+  of a side is at RX2, so the first samples can come from there. In a simulation of the FPGA those were up to 0.13 ms. After a start the rings begin behind them, and after
+  an overflow they count as missing. If only packets have got lost at USB, the radio has not stopped, and nothing more is left out. With `RX2` this is not needed.
+- **An antenna with an amplifier** is better at RX2. This program never transmits, but another one that does would send into it at TX/RX.
+- **A radio with one side,** such as a B200, has only the first two. `connectors` in the answer to `state` says it.
+
+| In the answer to `state` | |
+| --- | --- |
+| `connector` | The one that is chosen. As long as `busy` is 1, that is the one before the change |
+| `connectors` | Those that this radio has |
+| `bands_on_b_there` | 1 if the image of the FPGA makes the bands from RF B too, and 0 if not. Missing if nobody knows, as with `correct_there` |
+| `connected` | The antennas, each as CONNECTOR:NAME or CONNECTOR:NAME:GAIN. Missing if there is no `--connected` |
+| `antenna` | `RX2` or `TX/RX`: what UHD calls this connector at its side. Not the name of an antenna |
+
+**On a real radio** this program has only been tried with `A-RX2` yet. A small test program that makes the same calls of UHD has changed 100 times between RF A and RF B,
+with a B210 clone with a Kintex-7 on a Raspberry Pi 4: 0.11 s each, the time never went back, and the level of each side stayed within 0.6 dB. RF B alone gave 61.44 MSPS
+without a gap. Not measured yet: if each connector of this board is what its name says, how strong its signals are at the others, and the bands from RF B.
 
 ## How warm the radio is, and which image it has
 
@@ -550,14 +597,20 @@ UHD gives each packet the time of its first sample, by the clock of the radio. T
 number of samples that it has. If the time is later, samples are missing: as many zeros go into the ring, and the gap gets into its list. So a sample is always
 at the place of its time, also when UHD says nothing about a loss.
 
-It ends with the state "failed" if the radio sends nothing for a second, if UHD reports an error, or if the time goes back.
+It ends with the state "failed" if the radio sends nothing for a second, if UHD reports an error, or if the time goes back. And with `TX/RX`, if the next overflow
+always comes while [samples are left out](#the-four-connectors), so that none has counted for a second.
+
+Before each start it waits for 1 ms, because the radio chip comes back with some samples of full scale when a side is switched on. Then it throws away what is
+there already. That can be packets for the program that had the radio before: the time of a radio went back once at its first packets, and this is the likely reason,
+but nobody has seen these packets. Some of them could also come only when the stream runs. UHD then says that the numbers of the packets do not go on, and the first
+15360 samples of the radio are left out, with each connector. That is room for 2 packets of the bands, or 4 of the wide stream.
 
 ## Test
 
 `python -m unittest software/usrp_source/test_usrp_source_1_0.py`, and the same with `test_control_1_0.py` for the settings that change,
-`test_switched_correction_1_0.py` for the correction that is switched on and off, `test_power_saving_1_0.py` for power saving,
-`test_satellites_1_0.py` for the satellites, and `test_sensors_1_0.py` for the temperatures and the version of the image. `test_view_1_0.py` runs the program
-together with the [view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in [stand_in](stand_in/uhd_1_0.cpp), which can also be a radio with a
-GPS receiver, one that receives a carrier, one with
+`test_connector_1_0.py` for the connectors, `test_switched_correction_1_0.py` for the correction that is switched on and off,
+`test_power_saving_1_0.py` for power saving, `test_satellites_1_0.py` for the satellites, and `test_sensors_1_0.py` for the temperatures and the version of the image.
+`test_view_1_0.py` runs the program together with the [view in a web browser](../../docs/radio_view.md). They use the stand-in for UHD in
+[stand_in](stand_in/uhd_1_0.cpp). It is a radio with two sides, and can also be one with a single side, one with a GPS receiver, one that receives a carrier, one with
 [sensors and a version](stand_in/fpga_blocks_1_0.hpp), or one with a [clock that is wrong](stand_in/clock_correction_1_0.hpp). To compile it for that:
 `make -C software/usrp_source UHD=stand_in`.

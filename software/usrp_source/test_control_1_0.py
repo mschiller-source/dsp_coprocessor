@@ -30,7 +30,8 @@ FOLDER = Path(__file__).resolve().parent
 CHANNELIZER = gnss_channelizer()
 CENTERS = [round(band.center) for band in BANDS]
 KEYS = ["mode", "center", "rate", "gain", "least_gain", "most_gain", "least_center", "most_center", "bits", "antenna",
-        "band0", "band1", "band2", "correct", "correct_there", "power_saving", "power_saving_there", "number", "busy"]
+        "band0", "band1", "band2", "correct", "correct_there", "power_saving", "power_saving_there",
+        "connector", "connectors", "bands_on_b_there", "number", "busy"]
 PATIENCE = 60       # seconds. Only a program that hangs needs them
 
 
@@ -188,7 +189,8 @@ class Control(Program):
         client = self.client(program)
         state = client.state()
         self.assertEqual(list(state), KEYS)
-        self.assertEqual(state, dict(zip(KEYS, map(str, ("bands", 1582500000, 61440000, 42, 0, 76, 50000000, 6000000000, 8, "RX2", *CENTERS, "off", 1, "off", 1, 1, 0)))))
+        self.assertEqual(state, dict(zip(KEYS, map(str, ("bands", 1582500000, 61440000, 42, 0, 76, 50000000, 6000000000, 8, "RX2", *CENTERS, "off", 1, "off", 1,
+                                                               "A-RX2", "A-TXRX,A-RX2,B-RX2,B-TXRX", 1, 1, 0)))))
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertTrue(stat.S_ISSOCK(self.path.stat().st_mode))
         self.assertEqual(client.state(), state)
@@ -246,7 +248,7 @@ class Control(Program):
         self.assertEqual(client.state("set center=100e6")["gain"], "33")    # It stays
         output = self.stop(program)
         self.assertIn("\ngain 33.0 dB\n", output)
-        self.assertIn("around 100.000000 MHz, three bands of it, sc8 over USB, gain 33.0 dB", output)
+        self.assertIn("around 100.000000 MHz from A-RX2, three bands of it, sc8 over USB, gain 33.0 dB", output)
 
     def test_nothing_new(self):
         """Then nobody loses samples for it. Without the channelizer, that is also so for the bands"""
@@ -907,7 +909,8 @@ class Corrected(WithLog):
     def test_state(self):
         program = self.start()
         state = self.client(program).state()
-        self.assertEqual(list(state), [*KEYS[:-4], "ppm", "gear", "gps_seconds", *KEYS[-4:]])
+        place = KEYS.index("power_saving")
+        self.assertEqual(list(state), [*KEYS[:place], "ppm", "gear", "gps_seconds", *KEYS[place:]])
         self.assertEqual([state[key] for key in ("correct", "correct_there", "ppm", "gear", "gps_seconds")], ["fixed", "1", "-0.73", "fixed", "0"])
         self.stop(program)
 

@@ -29,6 +29,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -72,7 +73,10 @@ void on_signal(int) {
                "  --center HZ        1582.5e6 if not given: L1 of GPS, Galileo, BeiDou and GLONASS. The bands of the channelizer move with it\n"
                "  --gain DB          50 if not given. The level should be about -30 dB, so that also 8 bits are enough and there is room for disturbances\n"
                "  --format sc8       over USB: sc8, sc12 or sc16, the bits for I and for Q each. sc8 if not given\n"
-               "  --antenna NAME     RX2 if not given, or TX/RX\n"
+               "  --antenna NAME     the connector of the radio: A-TXRX, A-RX2, B-RX2 or B-TXRX, as RF A and RF B are on its front. RX2 and TX/RX are those of\n"
+               "                     RF A. RX2 if not given\n"
+               "  --connected CONNECTOR=NAME[:GAIN]   once for each antenna: its name, such as 900_MHz, and if wanted the gain in dB that it needs. This program\n"
+               "                     does nothing with it, but says it to those who ask at --control. The name has up to 20 letters, digits, '.', '-' and '_'\n"
                "  --clock SOURCE     internal if not given, or external for 10 MHz at the input REF\n"
                "  --device ARGS      for UHD, type=b200 if not given. fpga=FILE is the image of the FPGA. For a b200, num_recv_frames=1000 is added if it is\n"
                "                     not there, and recv_frame_size=8176 for sc8 or 16360 for the others\n"
@@ -90,8 +94,8 @@ void on_signal(int) {
                "                     of the B210 with a Kintex-7 goes up, so off is safer for it. on is for when its FPGA gets too warm. It can make weak lines\n"
                "                     in the spectrum\n"
                "  --control PATH     makes a Unix socket there, over which other programs of the same user can ask for the settings and change them while\n"
-               "                     samples come: the center, that of each band, the gain, wide or --channelizer, and what --correct and --power-saving say.\n"
-               "                     Not with --cached. See README.md\n"
+               "                     samples come: the center, that of each band, the gain, the connector, wide or --channelizer, and what --correct and\n"
+               "                     --power-saving say. Not with --cached. See README.md\n"
                "  --seconds X        stop after so much time. Without it, it runs until SIGINT or SIGTERM\n"
                "  --report X         seconds between two lines about losses and level: 10 if not given\n",
                code ? stderr : stdout);
@@ -244,8 +248,27 @@ constexpr size_t number_of_bands = sizeof bands / sizeof bands[0];
 constexpr double rate = 61.44e6;                     /* that its filters are made for */
 constexpr uint32_t period = 7680, samples = 3840;    /* in a block: of the wide stream, and of all bands */
 constexpr uint32_t name = 0x4348414E, major = 1;     /* "CHAN" */
-enum : uint32_t { ON = 96, SATURATED = 97, STEPS = 98, SIZE = 104 };
+constexpr uint32_t name_of_sides = 0x43484142, major_of_sides = 1;     /* "CHAB" */
+enum : uint32_t { ON = 96, SATURATED = 97, STEPS = 98, SIZE = 104, SIDES = 105 };
 }  // namespace channelizer
+
+/* Where UHD has the connectors, in the order of their numbers in sample_ring_connector_name() */
+struct place_in_uhd {
+    size_t channel;     /* 0 is RF A, and 1 RF B */
+    const char *port;
+};
+constexpr place_in_uhd places[] = {{0, "TX/RX"}, {0, "RX2"}, {1, "RX2"}, {1, "TX/RX"}};
+
+const place_in_uhd &place_of(uint32_t connector) {
+    return places[connector - 1];
+}
+
+/* So many samples of the radio are left out after each start and each overflow with a connector TX/RX, because the first ones can come from RX2 of the same side: the
+ * switch between these two is at TX/RX only while a stream runs. The channelizer works before that too, so its first block can begin up to 8124 samples earlier. In
+ * a simulation all of this block and a part of the next one were from RX2. And with each connector, when a stream begins with packets of another program */
+constexpr uint64_t samples_to_leave_out = 2 * channelizer::period;
+
+constexpr int most_old_packets = 10000;     /* of another program. There is room for 1000 in the buffers of UHD, and for some in the radio */
 
 /* The additions to the FPGA of the radio for its GPS receiver, a u-blox M10: docs/registers.md of the project with that FPGA. The receiver sends NMEA
  * sentences, and the FPGA keeps the last bytes of them. So this needs nothing of UHD, which only looks for a GPS receiver when it begins */
@@ -359,9 +382,11 @@ struct error_of_clock {
 
 struct settings {
     double rate = 61.44e6, center = channelizer::usual_center, gain = 50, seconds = INFINITY, report = 10, repeat = 65536, bytes = 0;
-    std::string format = "sc8", antenna = "RX2", clock = "internal", stream, memory, ring, gps, control, correction_log, correction_memory;
+    std::string format = "sc8", clock = "internal", stream, memory, ring, gps, control, correction_log, correction_memory;
     std::string device = "type=b200";
     uint32_t bits = 8;
+    uint32_t connector = connector_called("A-RX2");
+    std::map<uint32_t, std::string> connected;  /* the antennas at the connectors: NAME or NAME:GAIN */
     bool cached = false, channelizer = false, has_stream = false;
     bool correct = false, correct_with_gps = false;     /* for the bands. The wide stream is as the radio takes it */
     bool power_saving = false;  /* in the FPGA. For the wide stream too */
@@ -413,6 +438,7 @@ public:
     double rate, center;     /* of the wide stream. The rate is the one that UHD counts the time with. The rings get the one that was asked for */
     double gain;
     size_t most;             /* samples in a packet */
+    std::vector<int16_t> nowhere;   /* room for a packet that nobody gets */
     uhd::rx_streamer::sptr streamer;
 
     explicit radio(const settings &wanted) {
@@ -425,16 +451,23 @@ public:
     /* set() has to follow. Also for a radio that is open, if nobody else uses it: that takes some seconds, but UHD begins with all of its chips anew */
     void open(const settings &wanted) {
         close();
-        correction_there = power_saving_there = unknown;    /* There can be another image in the FPGA */
+        correction_there = power_saving_there = bands_on_b_there = unknown;     /* There can be another image in the FPGA */
         /* Then a sample is one period of its clock, and nothing in the radio changes the rate */
         const std::string arguments = wanted.device + (wanted.device.empty() ? "" : ",") + text("master_clock_rate=%.0f", wanted.rate) +
                                       (wanted.can_use_registers() ? ",enable_user_regs=1" : "");
         usrp = doing("open the radio", [&] { return uhd::usrp::multi_usrp::make(uhd::device_addr_t(arguments)); });
         doing("set the clock", [&] { usrp->set_clock_source(wanted.clock, 0); });
+        find_connectors();
     }
 
-    /* Everything but the clock, and a new stream, which does not run yet. For a radio that has just been opened, and after end_stream() */
+    /* Everything but the clock, and a new stream, which does not run yet. For a radio that has just been opened, and after end_stream().
+     * With the new stream UHD switches to its side of the radio chip. The old stream has to be gone then: with two of them UHD would halve the clock */
     void set(const settings &wanted) {
+        if (std::find(connectors.begin(), connectors.end(), wanted.connector) == connectors.end())
+            throw failure(no_connector(wanted.connector, connectors));
+        channel = place_of(wanted.connector).channel;
+        is_tx_rx = std::strcmp(place_of(wanted.connector).port, "RX2") != 0;
+        raw = wanted.channelizer ? channelizer::period / channelizer::samples : 1;
         const double stream_rate = wanted.channelizer ? wanted.rate * channelizer::samples / channelizer::period : wanted.rate;
         corrects = wanted.channelizer && wanted.correct;
         for (size_t n = 0; n < channelizer::number_of_bands; n++)
@@ -442,27 +475,27 @@ public:
         if (wanted.channelizer && wanted.most_in_a_frame() && wanted.most_in_a_frame() < channelizer::samples)
             throw failure(text("a block of the bands has %u samples, and only %u fit into recv_frame_size of --device", channelizer::samples,
                                wanted.most_in_a_frame()));
-        doing("set the rate", [&] { usrp->set_rx_rate(stream_rate, 0); });
-        rate = doing("read the rate", [&] { return usrp->get_rx_rate(0); }) * (wanted.rate / stream_rate);
+        doing("set the rate", [&] { usrp->set_rx_rate(stream_rate, channel); });
+        rate = doing("read the rate", [&] { return usrp->get_rx_rate(channel); }) * (wanted.rate / stream_rate);
         uhd::tune_request_t tune(wanted.center);
         if (wanted.channelizer) { /* It takes the samples in front of UHD's oscillator, so all of the frequency has to come from the analog part */
             tune.dsp_freq_policy = uhd::tune_request_t::POLICY_MANUAL;
             tune.dsp_freq = 0;
         }
-        doing("set the frequency", [&] { usrp->set_rx_freq(tune, 0); });
-        center = doing("read the frequency", [&] { return usrp->get_rx_freq(0); });
-        doing("choose the antenna", [&] { usrp->set_rx_antenna(wanted.antenna, 0); });
-        doing("set the bandwidth", [&] { usrp->set_rx_bandwidth(std::min(wanted.rate, 56e6), 0); });
-        doing("switch the automatic gain off", [&] { usrp->set_rx_agc(false, 0); });
-        doing("set the gain", [&] { usrp->set_rx_gain(wanted.gain, 0); });
-        gain = doing("read the gain", [&] { return usrp->get_rx_gain(0); });
+        doing("set the frequency", [&] { usrp->set_rx_freq(tune, channel); });
+        center = doing("read the frequency", [&] { return usrp->get_rx_freq(channel); });
+        doing("choose the antenna", [&] { usrp->set_rx_antenna(place_of(wanted.connector).port, channel); });
+        doing("set the bandwidth", [&] { usrp->set_rx_bandwidth(std::min(wanted.rate, 56e6), channel); });
+        doing("switch the automatic gain off", [&] { usrp->set_rx_agc(false, channel); });
+        doing("set the gain", [&] { usrp->set_rx_gain(wanted.gain, channel); });
+        gain = doing("read the gain", [&] { return usrp->get_rx_gain(channel); });
         /* The PLL of the AD9361 makes its clock in steps of 1.2 Hz: 61.44 MHz are 61440000.048 Hz. UHD counts the time with that.
          * For the readers of the rings it is as if the oscillator was wrong by 0.0008 ppm more, and they get a whole number of samples in a millisecond */
         if (std::fabs(rate - wanted.rate) > 1 || std::fabs(center - wanted.center) > 100)
             throw failure(text("the radio has a rate of %.3f Hz and a frequency of %.3f Hz, and not what was asked for", rate, center));
         if (!registers && wanted.can_use_registers()) { /* Later another thread may use them */
             const bool needed = wanted.channelizer || wanted.power_saving || !wanted.gps.empty();   /* and not only for the version and the sensors of the FPGA */
-            try {
+            try { /* Side B has none */
                 registers = doing("get to the registers of the radio", [&] { return usrp->get_user_settings_iface(0); });
             } catch (const failure &) {
                 if (needed)
@@ -480,33 +513,57 @@ public:
         else if (registers && power_saving_there == unknown) {
             /* Nobody has asked for anything of it, so a radio that does not answer is no reason to end. Then the next one who wants something looks */
             try {
-                find_correction();
+                find_abilities();
             } catch (const failure &) {
             }
         }
         uhd::stream_args_t stream("sc16", wanted.format);
         stream.args = uhd::device_addr_t(wanted.stream_arguments());
-        stream.channels = {0};
+        stream.channels = {channel};
         streamer = doing("open the stream", [&] { return usrp->get_rx_stream(stream); });
-        if (corrects) {
-            /* For that the radio chip goes off and on, and comes back with a few samples of full scale. Nobody gets them, so they are no reason to
-             * say that something is too large. The last one is through after 0.3 ms */
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        /* For that the radio chip goes off and on, and comes back with a few samples of full scale. The last one is through after 0.3 ms */
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (corrects) /* They are no reason to say that something is too large */
             write(correction::CLEAR, 1);
-        }
         most = streamer->get_max_num_samps();
         if (wanted.channelizer && most != channelizer::samples)
             throw failure(text("UHD makes packets of %zu samples, and a block has %u", most, channelizer::samples));
-        say("%.6f MSPS around %.6f MHz%s, %s over USB, gain %.1f dB, %zu samples in a packet", rate / 1e6, center / 1e6,
-                    wanted.channelizer ? ", three bands of it" : "", wanted.format.c_str(), gain, most);
+        nowhere.resize(2 * most);
+        forget_old_packets();
+        say("%.6f MSPS around %.6f MHz from %s%s, %s over USB, gain %.1f dB, %zu samples in a packet", rate / 1e6, center / 1e6,
+                    sample_ring_connector_name(wanted.connector), wanted.channelizer ? ", three bands of it" : "", wanted.format.c_str(), gain, most);
     }
 
     void start() {
         uhd::stream_cmd_t command(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
         command.stream_now = true;
         started = true; /* Also if that fails, because nobody knows then */
+        to_leave_out = 0;
+        begins();
         doing("start the stream", [&] { streamer->issue_stream_cmd(command); });
     }
+
+    /* The stream does, also when UHD has started it again after an overflow */
+    void begins() {
+        if (is_tx_rx)
+            leave_out();
+    }
+
+    /* The next samples. If an overflow always comes before that is done, no sample would ever count, and nobody would know why */
+    void leave_out() {
+        const auto now = std::chrono::steady_clock::now();
+        if (!to_leave_out)
+            leaves_out_since = now;
+        else if (now - leaves_out_since > std::chrono::seconds(1))
+            throw failure(text("the radio loses samples all the time: for a second there were never %" PRIu64 " without a gap", samples_to_leave_out));
+        to_leave_out = samples_to_leave_out;
+    }
+
+    /* The next packet goes nowhere */
+    bool leaves_out() const { return to_leave_out; }
+
+    /* So many samples went there */
+    void left_out(size_t samples) { to_leave_out -= std::min<uint64_t>(to_leave_out, samples * raw); }
 
     /* Before set(). When this returns, nothing of the stream is on its way any more: up to 0.13 s of samples are in the buffers of UHD, and they would be
      * the first ones of the next stream. The channelizer and the correction of the clock are off then. Their next "on" is a reset, so they begin with a new
@@ -517,7 +574,6 @@ public:
             command.stream_now = true;
             doing("stop the stream", [&] { streamer->issue_stream_cmd(command); });
             started = false;
-            std::vector<int16_t> nowhere(2 * most);
             uhd::rx_metadata_t metadata;
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             do {
@@ -537,8 +593,8 @@ public:
 
     /* While samples come, from another thread than theirs: UHD allows that. The gain that the radio has made of it */
     double set_gain(double wanted) {
-        doing("set the gain", [&] { usrp->set_rx_gain(wanted, 0); });
-        const double result = doing("read the gain", [&] { return usrp->get_rx_gain(0); });
+        doing("set the gain", [&] { usrp->set_rx_gain(wanted, channel); });
+        const double result = doing("read the gain", [&] { return usrp->get_rx_gain(channel); });
         say("gain %.1f dB", result);
         return result;
     }
@@ -546,8 +602,8 @@ public:
     /* For other programs. number: how often there were rings */
     radio_state state(const settings &now, uint64_t number) const {
         radio_state result;
-        const auto gains = doing("read the range of the gain", [&] { return usrp->get_rx_gain_range(0); });
-        const auto centers = doing("read the range of the frequency", [&] { return usrp->get_fe_rx_freq_range(0); });
+        const auto gains = doing("read the range of the gain", [&] { return usrp->get_rx_gain_range(channel); });
+        const auto centers = doing("read the range of the frequency", [&] { return usrp->get_fe_rx_freq_range(channel); });
         result.bands = now.channelizer;
         result.center = now.center;
         result.gain = gain;
@@ -561,29 +617,37 @@ public:
             result.most_away[n] = channelizer::rate / 2 - channelizer::rate / channelizer::bands[n].decimation / 2;
         }
         result.bits = now.bits;
-        result.antenna = now.antenna;
+        result.connector = now.connector;
+        result.antenna = place_of(now.connector).port;
+        result.connectors = connectors;
+        for (const auto &[connector, antenna] : now.connected)
+            result.connected += std::string(result.connected.empty() ? "" : ",") + sample_ring_connector_name(connector) + ":" + antenna;
         result.correct = !now.correct ? correction_mode::off : now.correct_with_gps ? correction_mode::gps : correction_mode::fixed;
         result.most_ppm = correction::limit;
         result.correct_there = can_correct(now);
         result.power_saving = now.power_saving;
-        result.power_saving_there = can_save_power();
+        result.power_saving_there = if_known(power_saving_there);
+        result.bands_on_b_there = if_known(bands_on_b_there);
         result.no_bands = now.rate == channelizer::rate ? "" : "the mode bands is only for --rate 61.44e6";
         result.number = number;
         return result;
     }
 
-    /* For somebody who wants to switch the correction of the clock or power saving on: whether that is possible, before the samples stop for it. From any thread, but
-     * not from that of the samples, as it can take some time. If the radio did not answer when it was set, nobody has looked at the image before */
+    /* For somebody who wants to switch the correction of the clock or power saving on, or wants the bands from side B: whether that is possible, before the samples stop
+     * for it. From any thread, but not from that of the samples, as it can take some time. If the radio did not answer when it was set, nobody has looked before */
     image_abilities look_at_image(const settings &now, const radio_settings &wish) {
         if (wish.correct != correction_mode::off && now.rate != channelizer::rate)
-            return {false, can_save_power(), "the correction of the clock is only for the bands, and those are only for --rate 61.44e6"};
+            return {false, if_known(power_saving_there), if_known(bands_on_b_there),
+                    "the correction of the clock is only for the bands, and those are only for --rate 61.44e6"};
         std::string why_not;
         try {
             if (!registers)
-                return {false, false, "this version of UHD has no way to the registers of the radio"};
+                return {false, false, false, "this version of UHD has no way to the registers of the radio"};
             if (correction_there == unknown)
-                find_correction();
-            if (wish.correct != correction_mode::off && !correction_there)
+                find_abilities();
+            if (wish.bands && place_of(wish.connector).channel && !bands_on_b_there)
+                why_not = no_bands_on_b;
+            else if (wish.correct != correction_mode::off && !correction_there)
                 why_not = no_correction;
             else if (wish.power_saving && !power_saving_there)
                 why_not = no_power_saving;
@@ -592,7 +656,7 @@ public:
         } catch (const failure &problem) {
             why_not = problem.what();
         }
-        return {can_correct(now), can_save_power(), why_not};
+        return {can_correct(now), if_known(power_saving_there), if_known(bands_on_b_there), why_not};
     }
 
     /* A register that somebody added to the FPGA. From any thread */
@@ -615,7 +679,7 @@ public:
 
     bool has_registers() const { return registers != nullptr; }
 
-    /* The sensor of the AD9361. From any thread, as set_gain(), while nobody opens the radio or sets it */
+    /* The sensor of the AD9361, which has one for both sides. From any thread, as set_gain(), while nobody opens the radio or sets it */
     bool has_temperature() const {
         const std::vector<std::string> names = doing("ask for the sensors of the radio", [&] { return usrp->get_rx_sensor_names(0); });
         return std::find(names.begin(), names.end(), "temp") != names.end();
@@ -693,22 +757,52 @@ private:
         "the FPGA of this radio has no correction of the clock of version 1, so --correct is not possible. The image of the FPGA is fpga= in --device";
     static constexpr const char *no_power_saving =
         "the FPGA of this radio has no power saving, so --power-saving on is not possible. The image of the FPGA is fpga= in --device";
+    static constexpr const char *no_bands_on_b = "the FPGA of this radio makes the bands only from RF A. The wide stream works with this connector too, and the bands with "
+                                                 "another image: fpga= in --device";
 
-    bool has_channelizer() {
-        const uint64_t found = read(channelizer::ON);
-        return found >> 32 == channelizer::name && (found >> 16 & 0xFFFF) == channelizer::major;
+    /* A register with the name of a block, the version that we know, and its minor version. Others have 0 there */
+    bool has_block(uint32_t number, uint32_t name, uint32_t major) {
+        const uint64_t found = read(number);
+        return found >> 32 == name && (found >> 16 & 0xFFFF) == major;
     }
 
-    bool has_correction() {
-        const uint64_t found = read(correction::NAME);
-        return found >> 32 == correction::name && (found >> 16 & 0xFFFF) == correction::major;
-    }
+    bool has_channelizer() { return has_block(channelizer::ON, channelizer::name, channelizer::major); }
 
-    /* And whether it can save power. That is not only in its version: an image can be made without it */
-    void find_correction() {
-        const bool corrects_clock = has_channelizer() && has_correction(), saves_power = corrects_clock && (read(correction::STATE) & correction::CAN_SAVE_POWER);
+    /* What the image can do. Whether it can save power is not only in the version of the correction: an image can be made without it */
+    void find_abilities() {
+        const bool bands = has_channelizer(), corrects_clock = bands && has_block(correction::NAME, correction::name, correction::major);
+        const bool saves_power = corrects_clock && (read(correction::STATE) & correction::CAN_SAVE_POWER);
+        const bool both_sides = has_block(channelizer::SIDES, channelizer::name_of_sides, channelizer::major_of_sides);
         correction_there = corrects_clock;
         power_saving_there = saves_power;
+        bands_on_b_there = both_sides;
+    }
+
+    /* Those that UHD says the radio has. A B200 or a B205mini has only side A */
+    void find_connectors() {
+        connectors.clear();
+        const size_t channels = doing("ask for the sides of the radio", [&] { return usrp->get_rx_num_channels(); });
+        for (const uint32_t connector : all_connectors()) {
+            const place_in_uhd &place = place_of(connector);
+            if (place.channel >= channels)
+                continue;
+            const std::vector<std::string> ports = doing("ask for the connectors of the radio", [&] { return usrp->get_rx_antennas(place.channel); });
+            if (std::find(ports.begin(), ports.end(), place.port) != ports.end())
+                connectors.push_back(connector);
+        }
+    }
+
+    /* When a radio is opened right after another program had used it, there may still be packets of the old stream on the way. Their time has nothing to do with ours,
+     * and the program would end because it goes back. A radio has done that once, and this is the likely cause. Our own stream sends nothing before its start.
+     * Those that only come with our stream are for receive() */
+    void forget_old_packets() {
+        uhd::rx_metadata_t metadata;
+        for (int packets = 0; packets < most_old_packets; packets++) {
+            doing("receive old samples", [&] { return streamer->recv(nowhere.data(), most, metadata, 0, true); });
+            if (metadata.error_code == uhd::rx_metadata_t::ERROR_CODE_TIMEOUT)
+                return;
+        }
+        throw failure("the radio sends samples although no stream has begun");
     }
 
     bool has_receiver() {
@@ -718,14 +812,10 @@ private:
 
     /* Nothing as long as nobody knows what the image can do, and the same for the next one */
     std::optional<bool> can_correct(const settings &now) const {
-        const int there = correction_there;
-        return now.rate != channelizer::rate ? std::optional<bool>(false) : there == unknown ? std::nullopt : std::optional<bool>(there);
+        return now.rate != channelizer::rate ? std::optional<bool>(false) : if_known(correction_there);
     }
 
-    std::optional<bool> can_save_power() const {
-        const int there = power_saving_there;
-        return there == unknown ? std::nullopt : std::optional<bool>(there);
-    }
+    static std::optional<bool> if_known(int there) { return there == unknown ? std::nullopt : std::optional<bool>(there); }
 
     /* With registers_in_use */
     uint32_t take_saturated() {
@@ -739,8 +829,14 @@ private:
     uhd::wb_iface::sptr registers;
     std::mutex registers_in_use;
     bool started = false, channelizes = false, corrects = false;
+    std::vector<uint32_t> connectors;       /* that are there */
+    size_t channel = 0;                     /* of UHD: the side that receives */
+    bool is_tx_rx = false;                  /* its connector */
+    uint32_t raw = 1;                       /* samples of the radio for one that comes over USB */
+    uint64_t to_leave_out = 0;              /* of the next samples of the radio */
+    std::chrono::steady_clock::time_point leaves_out_since;     /* without a sample that has counted */
     static constexpr int unknown = -1;
-    std::atomic<int> correction_there{unknown}, power_saving_there{unknown};    /* in the FPGA, or 0 */
+    std::atomic<int> correction_there{unknown}, power_saving_there{unknown}, bands_on_b_there{unknown};     /* in the FPGA, or 0 */
     double band_centers[channelizer::number_of_bands] = {};
     off_switch correction_off{*this};   /* the last one, as it needs the others */
 
@@ -789,7 +885,7 @@ private:
 
     /* For the wide stream. With the bands it is switched on together with them */
     void save_power() {
-        find_correction();
+        find_abilities();
         if (!power_saving_there)
             throw failure(no_power_saving);
         correction_off.needed = true;
@@ -819,7 +915,9 @@ private:
             throw failure("the FPGA of this radio has no channelizer of version 1. The image of the FPGA is fpga= in --device");
         if (read(SIZE) != (static_cast<uint64_t>(period) << 32 | samples))
             throw failure("the channelizer of this radio has blocks of another size");
-        find_correction();
+        find_abilities();
+        if (channel && !bands_on_b_there) /* Otherwise the wide stream would come in packets of the same size, and nothing would say so */
+            throw failure(no_bands_on_b);
         if (wanted.correct && !correction_there)
             throw failure(no_correction);
         if (wanted.power_saving && !power_saving_there)
@@ -1866,6 +1964,7 @@ struct progress {
     bool known = false, said = false;    /* said: to the correction of the clock */
     uhd::time_spec_t first{0.0};
     uint64_t overflows = 0, bad = 0;
+    int jumps = 0;           /* in the numbers of the packets, before the first sample */
 };
 
 struct ring_closer {
@@ -1873,14 +1972,27 @@ struct ring_closer {
 };
 using ring_pointer = std::unique_ptr<sample_ring, ring_closer>;
 
-/* One packet or a part of it. 0 samples if there are none, but it can go on */
+/* One packet or a part of it. 0 samples if there are none that count, but it can go on. A start or an overflow is never in the middle of a packet, so those that are
+ * left out are whole. After an overflow they count as missing, because the next packet has a later time.
+ * UHD counts the packets, and calls it an overflow too if one is not there. Then the radio has not stopped. But our stream begins with number 0: if that is not
+ * the first one, there may be some of another program, and after the last one of them it says it a second time. So nothing before that gets into a ring */
 size_t receive(radio &usrp, void *place, size_t room, uhd::rx_metadata_t &metadata, progress &state) {
-    const size_t count = doing("receive samples", [&] { return usrp.streamer->recv(place, room, metadata, 1.0, true); });
+    const bool leaves_out = usrp.leaves_out();
+    const size_t count = doing("receive samples", [&] {
+        return usrp.streamer->recv(leaves_out ? usrp.nowhere.data() : place, leaves_out ? usrp.most : room, metadata, 1.0, true);
+    });
     switch (metadata.error_code) {
     case uhd::rx_metadata_t::ERROR_CODE_NONE:
-        return count;
-    case uhd::rx_metadata_t::ERROR_CODE_OVERFLOW: /* UHD starts the stream again. The time of the next packet says how many are missing */
-        state.overflows++;
+        if (!leaves_out)
+            return count;
+        usrp.left_out(count);
+        return 0;
+    case uhd::rx_metadata_t::ERROR_CODE_OVERFLOW: /* The time of the next packet says how many samples are missing. Before the first one that counts there are none */
+        state.overflows += state.known;
+        if (!metadata.out_of_sequence)
+            usrp.begins();      /* because UHD starts the stream again */
+        else if (!state.known && state.jumps++ < 2)
+            usrp.leave_out();
         return 0;
     case uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET:
         state.bad++;
@@ -1965,7 +2077,7 @@ ring_pointer make_ring(const std::string &file, const sample_ring_memory &memory
 class wide_stream : public output {
 public:
     wide_stream(const radio &usrp, const settings &wanted, const sample_memory &memory)
-        : ring(make_ring(wanted.ring_file(), memory.ring, {wanted.rate, usrp.center, static_cast<uint32_t>(wanted.repeat), wanted.bits, 0})),
+        : ring(make_ring(wanted.ring_file(), memory.ring, {wanted.rate, usrp.center, static_cast<uint32_t>(wanted.repeat), wanted.bits, 0, wanted.connector})),
           spare(2 * usrp.most) {}
 
     void take(radio &usrp, progress &state) override {
@@ -2017,7 +2129,7 @@ public:
             const double band_rate = wanted.rate / band.decimation;
             const auto repeat = static_cast<uint32_t>(std::ceil(band_rate * 0.020 / 64) * 64);
             const sample_ring_memory place = {static_cast<char *>(memory.ring.data) + offset, part, memory.ring.address + offset, nullptr, nullptr};
-            rings.push_back(make_ring(wanted.ring_file() + "-" + std::to_string(n), place, {band_rate, wanted.band(n), repeat, wanted.bits, 0}));
+            rings.push_back(make_ring(wanted.ring_file() + "-" + std::to_string(n), place, {band_rate, wanted.band(n), repeat, wanted.bits, 0, wanted.connector}));
             counts.push_back(count);
             offset += part;
         }
@@ -2184,6 +2296,33 @@ bool read_power_saving(const char *value) {
     return !std::strcmp(value, "on");
 }
 
+/* --antenna. The names of UHD alone mean side A */
+uint32_t read_connector(const char *value) {
+    if (const uint32_t connector = connector_called(value))
+        return connector;
+    for (const uint32_t connector : all_connectors())
+        if (!place_of(connector).channel && !std::strcmp(place_of(connector).port, value))
+            return connector;
+    std::fprintf(stderr, "usrp_source: --antenna is one of %s, or RX2 or TX/RX for side A, and not %s\n", names_of(all_connectors()).c_str(), value);
+    std::exit(2);
+}
+
+/* --connected: CONNECTOR=NAME or CONNECTOR=NAME:GAIN. In names there is nothing that has a meaning in the answers on the control socket, or in a file */
+void read_antenna(const std::string &value, std::map<uint32_t, std::string> &connected) {
+    constexpr size_t longest = 20;
+    const size_t equal = std::min(value.find('='), value.size()), begin = std::min(equal + 1, value.size()), colon = std::min(value.find(':', begin), value.size());
+    const std::string name = value.substr(begin, colon - begin);
+    const double gain = colon < value.size() ? number_in(value.substr(colon + 1)) : 0;
+    const uint32_t connector = connector_called(value.substr(0, equal));
+    if (!connector || name.empty() || name.size() > longest || !std::isfinite(gain) || gain < 0 ||
+        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_") != std::string::npos ||
+        !connected.emplace(connector, name + (colon < value.size() ? ":" + shortest(gain) : "")).second) {
+        std::fprintf(stderr, "usrp_source: --connected %s is not CONNECTOR=NAME or CONNECTOR=NAME:GAIN, once for each of %s. A name has up to %zu letters, digits, "
+                     "'.', '-' and '_'\n", value.c_str(), names_of(all_connectors()).c_str(), longest);
+        std::exit(2);
+    }
+}
+
 /* Whether both are names of one file, which may not be there yet */
 bool same_file(const std::string &a, const std::string &b) {
     if (a.empty() || b.empty())
@@ -2201,7 +2340,7 @@ settings read_options(int argc, char **argv) {
                                      {"stream", 1, nullptr, 's'}, {"seconds", 1, nullptr, 'S'}, {"report", 1, nullptr, 'e'}, {"channelizer", 0, nullptr, 'n'},
                                      {"gps", 1, nullptr, 'G'},    {"help", 0, nullptr, 'h'},    {"control", 1, nullptr, 'O'}, {"correct", 1, nullptr, 'o'},
                                      {"correction-log", 1, nullptr, 'l'}, {"correction-memory", 1, nullptr, 'M'}, {"power-saving", 1, nullptr, 'P'},
-                                     {nullptr, 0, nullptr, 0}};
+                                     {"connected", 1, nullptr, 'N'}, {nullptr, 0, nullptr, 0}};
     settings wanted;
     bool has_repeat = false;
     for (int found; (found = getopt_long(argc, argv, "", options, nullptr)) != -1;) {
@@ -2216,7 +2355,7 @@ settings read_options(int argc, char **argv) {
         case 'C': wanted.center = number(optarg, "center"); break;
         case 'g': wanted.gain = number(optarg, "gain"); break;
         case 'f': wanted.format = optarg; break;
-        case 'a': wanted.antenna = optarg; break;
+        case 'a': wanted.connector = read_connector(optarg); break;
         case 'k': wanted.clock = optarg; break;
         case 'd': wanted.device = optarg; break;
         case 's': wanted.stream = optarg; wanted.has_stream = true; break;
@@ -2228,6 +2367,7 @@ settings read_options(int argc, char **argv) {
         case 'l': wanted.correction_log = optarg; break;
         case 'M': wanted.correction_memory = optarg; break;
         case 'P': wanted.power_saving = read_power_saving(optarg); break;
+        case 'N': read_antenna(optarg, wanted.connected); break;
         case 'h': usage(0);
         default: usage(2);
         }
@@ -2272,6 +2412,7 @@ settings with(settings result, const radio_settings &wish) {
     result.channelizer = wish.bands;
     result.center = wish.center;
     result.gain = wish.gain;
+    result.connector = wish.connector;
     for (size_t n = 0; n < channelizer::number_of_bands; n++)
         result.away[n] = wish.band[n] - wish.center;
     result.correct = wish.correct != correction_mode::off;
@@ -2371,7 +2512,8 @@ std::string change(radio &usrp, const change_of_radio &wish, settings &now, cons
     }
     const settings before = with(now, wish.from);
     settings wanted = with(now, wish.to);
-    if (!before.channelizer && !wanted.channelizer && before.center == wanted.center && before.power_saving == wanted.power_saving) {
+    if (!before.channelizer && !wanted.channelizer && before.center == wanted.center && before.connector == wanted.connector &&
+        before.power_saving == wanted.power_saving) {
         usrp.gain = before.gain;    /* The control socket may have changed it */
         try {
             if (wanted.gain != before.gain)

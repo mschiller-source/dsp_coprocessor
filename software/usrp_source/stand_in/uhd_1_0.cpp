@@ -4,22 +4,35 @@
  * A radio that is not there, for tests of usrp_source_1_0.cpp. It sends as fast as it is asked, and what the environment says goes wrong:
  *
  *     STAND_IN_REFUSE   the name of a function that fails, such as set_rx_rate. Behind it can be which calls fail: "set_rx_freq 2 3" is the second and
- *                       the third one. switch_correction_off: the register that does that, when it is on. read_pulse_7: the number of the pulse, after
- *                       start 7 of the correction
+ *                       the third one. "set_rx_freq:B 1 1" is the first one for RF B, and so for all that have a channel, and for issue_stream_cmd.
+ *                       switch_correction_off: the register that does that, when it is on. read_pulse_7: the number of the pulse, after
+ *                       start 7 of the correction. For recv there are the events below
  *     STAND_IN_SLOW     "set_rx_freq 500": from the second call on, this function takes 500 ms. With the name of a file in place of the number it takes as long as
  *                       this file is there. So a test decides when that is over, however slow the computer is. A number in it is how many ms it takes
  *     STAND_IN_CHANGE   what the radio makes of a setting: "rate 1.5" or "freq -200", in Hz, is added
  *     STAND_IN_CARRIER  "1577e6 -30": in place of the numbers below, the samples come as fast as those of a radio, and have what it would receive from a
  *                       carrier at this frequency, with -30 dB of full scale if the gain is 50 dB, and noise of -41 dB. Also through the channelizer, if
- *                       that is on
+ *                       that is on. This carrier is on all connectors. "1577e6 -30 A-RX2,1580e6 -20 B-TXRX": there is one on each of these two, and none on
+ *                       the others
+ *     STAND_IN_SIDES    1: the radio has only RF A, as a B200. Otherwise it has RF A and RF B, which are channel 0 and 1
+ *     STAND_IN_FULL_SCALE "1": for so many ms after a stream was opened, the samples are of full scale. A program that waits for 1 ms before the start gets none of
+ *                       them, however busy the computer is
+ *     STAND_IN_OLD_PACKETS "3 12.5": each time that the radio is opened, the first stream gets 3 packets of another program before its own. They come 0.5 ms after it
+ *                       was opened, also when it does not run yet. Their time begins at 12.5 s, and all their bytes are 0x55. "3 12.5 late": they only come
+ *                       when it runs. Before the first one and before the first one of the stream itself, UHD says that packets are missing, as the numbers do
+ *                       not go on
  *     STAND_IN_FPGA     none: the FPGA has no channelizer. size: one with other blocks. stuck: its registers do not keep what is written.
  *                       old: it does not measure the oscillator. uncorrected: it has no correction of the clock
  *                       first: one of version 1.0, from before there was power saving. wasteful: a later one that was made without it
  *                       left: somebody has left the correction switched on, with power saving. saving: only that
+ *                       only_a: it makes the bands only from RF A, and has no register 105. When the channelizer is on, a stream of RF B is the wide one all
+ *                       the same, in packets of the size that the program asks for. So it is with none, old, uncorrected and first
  *     STAND_IN_CLOCK    what the oscillator and the correction of the clock do, see clock_correction_1_0.hpp
  *     STAND_IN_EVENTS   "8180 overflow 500,20000 jump 7": at sample 8180, or at the next packet after it, UHD says that there was an overflow, and
  *                       500 samples are missing. In their order. The others are
- *                       jump: the same without a word. bad: a bad packet. back: the time goes back. to: goes on with this sample.
+ *                       lost: packets have got lost at USB, and UHD sees that by their numbers. The radio has not stopped, and says nothing
+ *                       again: from here on there is an overflow after so many packets each time, and no sample is missing
+ *                       jump: the same as overflow without a word. bad: a bad packet. back: the time goes back. to: goes on with this sample.
  *                       short: this packet has only so many samples, and the next one comes in its time
  *                       timeout, ended and usb: nothing comes any more
  *                       notime: the samples have no time
@@ -31,7 +44,8 @@
  *     STAND_IN_SENSORS and STAND_IN_VERSION: temperatures, voltages and what is in the FPGA. See fpga_blocks_1_0.hpp. For STAND_IN_REFUSE and STAND_IN_SLOW, reading
  *                       them is get_rx_sensor, read_sensors (how many values there were) and read_version (a word)
  *
- * Sample n is n * 2654435761 modulo 2^32, with the lowest bit set. The first one is taken 5.25 seconds after the radio has started its clock.
+ * Sample n is n * 2654435761 + (c - 2) * 2^30 modulo 2^32, with the lowest bit set. c is the connector: 1 A-TXRX, 2 A-RX2, 3 B-RX2, 4 B-TXRX, as in the rings.
+ * The first one is taken 5.25 seconds after the radio has started its clock.
  * Each packet has the 4090 samples, or how many the program asks for with spp=. What does not fit comes with the next call, as with UHD.
  * With the correction of the clock the time is the number of the corrected sample, from the next block on when the stream begins. The samples, and the bands
  * of STAND_IN_CARRIER, know nothing of the correction.
@@ -39,6 +53,15 @@
  * When a stream is stopped, 5 packets of it are still on their way. The next stream begins with sample 0 again, but its time is a second later or more. It
  * says "too early" if the program sets the radio while a stream runs or its packets are still on their way. A real radio would not say so, but mix them. It says it
  * too if somebody asks for the version or a temperature while the radio is set, that is from the end of one stream until the next one is made: its clock may stop
+ *
+ * Each side has its own rate, port and gain, which is 0 dB after opening. The frequency is that of both, as they have one oscillator. If somebody opens a stream
+ * of a side that has not got all of its settings since the radio was opened, or has wrong ones that the samples do not show, it says "too early" too. The registers
+ * are only at channel 0: at channel 1 all of them are 0, nothing keeps what is written, and it says "RF B has no registers". A second stream while there is one is
+ * refused.
+ *
+ * With the port TX/RX, the first 8124 samples that the radio takes, 0.13 ms at 61.44 MSPS, come from RX2 of the same side, after each start and after each
+ * overflow. In the bands these are all of the first block and the beginning of each band in the second one. The switch of a real radio is only at TX/RX while a
+ * stream runs, and the channelizer begins its first block before that
  *
  * If it refuses set_rx_freq, all samples are 0 until it is opened again, as with an AD9361 whose PLL has not locked. It can only be opened once at a time
  */
@@ -56,6 +79,8 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -68,9 +93,20 @@
 
 namespace {
 
-struct {
-    double rate, frequency;
+struct side {
+    double rate;
     std::atomic<double> gain;       /* can be set by another thread than the rest */
+    bool takes_tx_rx;               /* its port. Otherwise RX2 */
+    double bandwidth;
+    bool automatic_gain, shifts;    /* shifts: UHD may take a part of the frequency from the oscillator in its FPGA, where the channelizer does not see it */
+} sides[2];
+
+constexpr const char *connectors[] = {"A-TXRX", "A-RX2", "B-RX2", "B-TXRX"};
+
+struct {
+    double frequency;
+    double clock;                   /* of the converters, in Hz */
+    size_t there, side;             /* how many sides there are, and from which one the stream comes */
     size_t packet, length, offset;  /* samples: in a packet, in this one, and of this one that were taken before */
     uint64_t next;                  /* the first sample of this packet */
     const char *events;
@@ -82,8 +118,15 @@ struct {
     bool open, runs, has_run;
     bool deaf;                      /* no signal gets to its converters */
     int on_their_way;               /* packets of a stream that has been stopped */
+    int old;                        /* packets of another program */
+    size_t old_offset;
+    double old_time;
+    bool old_is_late, old_was_last; /* old_was_last: the last packet was one of these */
+    uint64_t again, since;          /* packets between two overflows, or 0, and those after the last one */
+    bool sends_bands;               /* this stream */
+    uint64_t from_rx2, full_scale;  /* The samples before these are from the other port, or of full scale. Numbers of raw samples, see raw() */
     std::atomic<int> streamers;     /* Other threads look if there is one */
-    std::chrono::steady_clock::time_point begun;    /* the stream that runs */
+    std::chrono::steady_clock::time_point begun, opened;    /* the stream that runs, and the last one that was made */
 } radio;
 
 /* The registers are for more than one thread */
@@ -99,6 +142,7 @@ const char *environment(const char *name) {
 
 std::mutex counting;
 std::map<std::string, int> calls;
+std::set<std::string> calls_since_open;     /* those for one side */
 
 /* time: of STAND_IN_SLOW */
 void take_long(const char *name, const char *time) {
@@ -128,6 +172,23 @@ void answer(const char *name) {
         throw uhd::exception(std::string(name) + " was refused");
 }
 
+/* For something that has a channel. Behind its name is the side */
+void answer(const char *name, size_t channel) {
+    const std::string of_side = std::string(name) + (channel ? ":B" : ":A");
+    {
+        const std::lock_guard<std::mutex> lock(counting);
+        calls_since_open.insert(of_side);
+    }
+    answer(name);
+    answer(of_side.c_str());
+}
+
+side &side_of(size_t channel) {
+    if (channel >= radio.there)
+        throw uhd::exception("this radio has no channel " + std::to_string(channel));
+    return sides[channel];
+}
+
 /* At the end. If nobody takes the lines, these two would have no room either, and the program could not end. Like the program, this waits for a second */
 bool somebody_listens() {
     pollfd output = {STDOUT_FILENO, POLLOUT, 0};
@@ -145,10 +206,37 @@ void must_be_set(const char *what) {
         std::printf("stand-in for UHD: %s too early\n", what);
 }
 
+/* For a program that has set the other side by mistake, or something else than it should. With some of these nothing in the samples would show it.
+ * bands: of the channelizer */
+void must_have_settings(size_t channel, bool bands) {
+    const auto complain = [&](const char *problem) { std::printf("stand-in for UHD: a stream of RF %c too early, %s\n", channel ? 'B' : 'A', problem); };
+    const side &chosen = sides[channel];
+    if (chosen.automatic_gain)
+        complain("with the automatic gain");
+    if (std::fabs(chosen.bandwidth - std::min(radio.clock, 56e6)) > 1)
+        complain("with another bandwidth");
+    if (bands && chosen.shifts)
+        complain("with an oscillator behind the channelizer");
+    const std::lock_guard<std::mutex> lock(counting);
+    for (const char *name : {"set_rx_rate", "set_rx_freq", "set_rx_antenna", "set_rx_bandwidth", "set_rx_agc", "set_rx_gain"})
+        if (!calls_since_open.count(std::string(name) + (channel ? ":B" : ":A")))
+            complain((std::string("without ") + name).c_str());
+}
+
 double change(const char *name) {
     const char *text = environment("STAND_IN_CHANGE");
     const size_t length = std::strlen(name);
     return !std::strncmp(text, name, length) ? std::strtod(text + length, nullptr) : 0;
+}
+
+/* The bands have half as many samples as the radio takes */
+uint64_t raw(uint64_t sample) {
+    return radio.sends_bands ? 2 * sample : sample;
+}
+
+/* When the radio begins to send, with this sample */
+void switch_port(uint64_t sample) {
+    radio.from_rx2 = sides[radio.side].takes_tx_rx ? raw(sample) + 8124 : 0;
 }
 
 /* What happens at this packet. If it is something else than samples, it is in the metadata */
@@ -156,6 +244,12 @@ void event(uhd::rx_metadata_t &metadata) {
     char kind[16];
     uint64_t sample, amount = 0;
     int length = 0;
+    if (radio.again && radio.since++ == radio.again) {
+        radio.since = 0;
+        metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
+        switch_port(radio.next);
+        return;
+    }
     if (!radio.events || std::sscanf(radio.events, "%" SCNu64 " %15[a-z] %" SCNu64 "%n", &sample, kind, &amount, &length) < 3 || radio.next < sample)
         return;
     const auto is = [&](const char *name) { return !std::strcmp(kind, name); };
@@ -170,10 +264,18 @@ void event(uhd::rx_metadata_t &metadata) {
     radio.no_time = is("notime");
     if (is("short"))
         radio.length = amount;
+    else if (is("again"))
+        radio.again = amount;
     else
         radio.next = is("back") ? radio.next - amount : is("to") ? amount : radio.next + amount;
-    if (is("overflow"))
+    if (is("overflow")) { /* The radio has stopped, and UHD starts it again */
         metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
+        switch_port(radio.next);
+    }
+    if (is("lost")) {
+        metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_OVERFLOW;
+        metadata.out_of_sequence = true;
+    }
     if (is("bad"))
         metadata.error_code = uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET;
 }
@@ -195,7 +297,7 @@ void wait_for_answer() {
 /* For STAND_IN_CARRIER. ip/channelizer/docs/channelizer_1_0.md has the order of the bands in a block, the steps of their oscillators and their levels */
 struct {
     bool there, channelizes;
-    double frequency, level;
+    double frequency[4], level[4];  /* at each connector */
     double away[3];                 /* Hz: the centers of the bands from that of the radio */
     uint32_t noise = 1;
     int smallest = 1;               /* step of a sample, as USB has only 8 bits for sc8 and 12 for sc12 */
@@ -203,7 +305,26 @@ struct {
 } carrier;
 
 void find_carrier() {
-    carrier.there = std::sscanf(environment("STAND_IN_CARRIER"), "%lf %lf", &carrier.frequency, &carrier.level) == 2;
+    const char *text = environment("STAND_IN_CARRIER");
+    double frequency, level;
+    carrier.there = false;
+    std::fill_n(carrier.level, 4, -INFINITY);
+    for (int length = 0; std::sscanf(text, "%lf %lf%n", &frequency, &level, &length) == 2; text += *text == ',') {
+        char name[16] = "";
+        text += length;
+        length = 0;
+        std::sscanf(text, " %15[^,]%n", name, &length);
+        text += length;
+        if (*name && std::none_of(connectors, connectors + 4, [&](const char *each) { return !std::strcmp(each, name); }))
+            throw uhd::exception(std::string("STAND_IN_CARRIER has no connector ") + name);
+        for (size_t n = 0; n < 4; n++) {
+            if (*name && std::strcmp(connectors[n], name))
+                continue;
+            carrier.frequency[n] = frequency;
+            carrier.level[n] = level;
+        }
+        carrier.there = true;
+    }
     for (int n = 0; n < 4096; n++)
         for (int k = 0; k < 2; k++)
             carrier.wave[n][k] = static_cast<float>(32767 * std::cos(2 * M_PI * (n / 4096.0 - k / 4.0)));
@@ -218,10 +339,19 @@ void find_bands(bool on) {
     }
 }
 
-/* first: the number of the first of these samples in its band. away: of this band. filter: how much larger the samples get in it */
-void receive_carrier(int16_t *samples, uint64_t first, size_t count, double rate, double away, double filter) {
-    const double offset = carrier.frequency - radio.frequency - away;
-    const auto strength = static_cast<float>(std::fabs(offset) < rate / 2 ? filter * std::pow(10, (carrier.level + radio.gain - 50) / 20) : 0);
+/* The wide stream, or one of the bands */
+struct part_of_packet {
+    size_t begin, size;
+    uint32_t decimation;
+    double away, filter;            /* Hz from the center, and how much larger the samples get in it */
+};
+
+/* first: the number of the first of these samples in its band */
+void receive_carrier(int16_t *samples, uint64_t first, size_t count, const part_of_packet &part, size_t connector) {
+    const double rate = radio.sends_bands ? 61.44e6 / part.decimation : sides[radio.side].rate;
+    const double offset = carrier.frequency[connector] - radio.frequency - part.away;
+    const double level = carrier.level[connector] + sides[radio.side].gain - 50;
+    const auto strength = static_cast<float>(std::fabs(offset) < rate / 2 ? part.filter * std::pow(10, level / 20) : 0);
     const auto step = static_cast<uint32_t>(std::llround(offset / rate * 0x1p32));  /* 2^32 is a turn */
     auto phase = static_cast<uint32_t>(first * step);
     for (size_t n = 0; n < count; n++, phase += step) {
@@ -235,18 +365,43 @@ void receive_carrier(int16_t *samples, uint64_t first, size_t count, double rate
     }
 }
 
+/* Numbers that say which sample of the stream it is, and from which connector. offset: in this packet */
+void receive_numbers(int16_t *samples, size_t offset, size_t count, size_t connector) {
+    const uint32_t first = static_cast<uint32_t>(radio.next + offset) * 2654435761u + (static_cast<uint32_t>(connector + 1) - 2) * (1u << 30);
+    for (size_t n = 0; n < count; n++) {
+        const uint32_t both = (first + static_cast<uint32_t>(n) * 2654435761u) | 1;
+        std::memcpy(samples + 2 * n, &both, sizeof both);
+    }
+}
+
 /* Samples of this packet, from this one on */
-void receive_carrier(int16_t *samples, size_t offset, size_t count) {
-    if (!carrier.channelizes)
-        return receive_carrier(samples, radio.next + offset, count, radio.rate, 0, 1);
-    constexpr size_t sizes[] = {1920, 640, 1280}, block = 3840;
-    constexpr double decimations[] = {4, 12, 6}, filters[] = {2, 4, 2};
-    size_t begin = 0;
-    for (size_t band = 0; band < 3; begin += sizes[band++]) {
-        const size_t from = std::max(offset, begin), to = std::min(offset + count, begin + sizes[band]);
-        if (from < to)
-            receive_carrier(samples + 2 * (from - offset), radio.next / block * sizes[band] + from - begin, to - from, 61.44e6 / decimations[band],
-                            carrier.away[band], filters[band]);
+void receive_samples(int16_t *samples, size_t offset, size_t count) {
+    const part_of_packet wide[] = {{0, SIZE_MAX, 1, 0, 1}};
+    const part_of_packet bands[] = {{0, 1920, 4, carrier.away[0], 2}, {1920, 640, 12, carrier.away[1], 4}, {2560, 1280, 6, carrier.away[2], 2}};
+    const size_t rx2 = 1 + radio.side, connector = !sides[radio.side].takes_tx_rx ? rx2 : radio.side ? 3 : 0;
+    for (size_t place = offset, n = 0; place < offset + count && n < (radio.sends_bands ? 3 : 1); n++) {
+        const part_of_packet &part = radio.sends_bands ? bands[n] : wide[0];
+        if (place - part.begin >= part.size)
+            continue;
+        const size_t in_part = place - part.begin, size = std::min(offset + count - place, part.size - in_part);
+        const uint64_t first = (radio.sends_bands ? radio.next / 3840 * part.size : radio.next) + in_part;
+        /* How many of them are before this raw sample */
+        const auto before = [&](uint64_t end) {
+            const uint64_t begin = raw(radio.next) + in_part * part.decimation;
+            return end <= begin ? 0 : static_cast<size_t>(std::min<uint64_t>(size, (end - begin + part.decimation - 1) / part.decimation));
+        };
+        const auto take = [&](size_t from, size_t to, size_t which) {
+            if (carrier.there)
+                receive_carrier(samples + 2 * from, first + from, to - from, part, which);
+            else
+                receive_numbers(samples + 2 * from, place + from, to - from, which);
+        };
+        const size_t switched = before(radio.from_rx2);
+        take(0, switched, rx2);
+        take(switched, size, connector);
+        std::fill_n(samples, 2 * before(radio.full_scale), static_cast<int16_t>(INT16_MAX & -carrier.smallest));
+        samples += 2 * size;
+        place += size;
     }
 }
 
@@ -309,6 +464,34 @@ uint64_t gps_register(uint32_t number) {
     }
 }
 
+/* Whether the FPGA makes the bands from the side that receives. Older images make them only from RF A */
+bool bands_follow() {
+    const auto is = [](const char *name) { return !std::strcmp(environment("STAND_IN_FPGA"), name); };
+    return !is("only_a") && !is("none") && !is("old") && !is("uncorrected") && !is("first");
+}
+
+/* Whether the next packet is one of another program, which was still in the radio or in the USB driver */
+bool has_old_packet() {
+    return radio.old && !radio.offset && (radio.old_is_late ? radio.runs : std::chrono::steady_clock::now() - radio.opened > std::chrono::microseconds(500));
+}
+
+/* This packet, or a part of it */
+size_t receive_old(void *buffer, size_t room, uhd::rx_metadata_t &metadata) {
+    const size_t count = std::min(room, radio.packet - radio.old_offset);
+    std::memset(buffer, 0x55, 4 * count);
+    metadata.has_time_spec = true;
+    metadata.time_spec = uhd::time_spec_t(radio.old_time);
+    metadata.fragment_offset = radio.old_offset;
+    radio.old_offset += count;
+    metadata.more_fragments = radio.old_offset < radio.packet;
+    if (!metadata.more_fragments) {
+        radio.old--;
+        radio.old_offset = 0;
+        radio.old_time += static_cast<double>(radio.packet) / sides[radio.side].rate;
+    }
+    return count;
+}
+
 /* While samples come. With the correction the oscillators wait for APPLY, and it can always be switched off, as for the end */
 bool does_harm(uint32_t number, uint32_t value) {
     if (number == 96)
@@ -329,8 +512,7 @@ size_t rx_streamer::get_max_num_samps() const {
 }
 
 rx_streamer::rx_streamer() {
-    if (radio.streamers++)
-        std::puts("stand-in for UHD: another streamer too early");
+    radio.streamers++;
 }
 
 rx_streamer::~rx_streamer() {
@@ -346,7 +528,7 @@ void rx_streamer::issue_stream_cmd(const stream_cmd_t &command) {
         must_not_run("the next stream");
         radio.events = radio.events ? std::strchr(radio.events, ';') : nullptr;
         radio.events += radio.events != nullptr;
-        const auto rate = static_cast<uint64_t>(radio.rate);
+        const auto rate = static_cast<uint64_t>(sides[radio.side].rate);
         radio.second += (radio.next + rate / 4) / rate + 1;
         radio.next = radio.offset = 0;
         radio.length = radio.packet;
@@ -355,13 +537,20 @@ void rx_streamer::issue_stream_cmd(const stream_cmd_t &command) {
         radio.on_their_way = radio.runs ? 5 : 0;
     }
     radio.has_run |= streams;
+    radio.again = radio.since = 0;
     radio.begun = std::chrono::steady_clock::now();
+    if (streams) {
+        radio.sends_bands = carrier.channelizes && (!radio.side || bands_follow());
+        switch_port(0);
+        const double missing = std::atof(environment("STAND_IN_FULL_SCALE")) / 1000 - std::chrono::duration<double>(radio.begun - radio.opened).count();
+        radio.full_scale = raw(static_cast<uint64_t>(std::max(missing, 0.0) * sides[radio.side].rate));
+    }
     {
         const std::lock_guard<std::mutex> lock(in_use);
         radio.runs = streams;
         const uint64_t first = clock_block.run(streams);
         if (streams) {
-            radio.corrected = clock_block.corrects() ? first : 0;
+            radio.corrected = clock_block.corrects() && (radio.sends_bands || !radio.side) ? first : 0;
             if (radio.corrected)
                 std::printf("stand-in for UHD: the first corrected sample is %" PRIu64 "\n", first);
             radio.start = clock_block.number_of_starts();
@@ -371,16 +560,26 @@ void rx_streamer::issue_stream_cmd(const stream_cmd_t &command) {
     if (streams || somebody_listens())
         std::printf("stand-in for UHD: %s\n", streams ? "streams" : "stopped");
     std::fflush(stdout);
-    answer("issue_stream_cmd");
+    answer("issue_stream_cmd", radio.side);
 }
 
 size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, double timeout, bool) {
     metadata = rx_metadata_t();
-    if (!radio.runs && !radio.on_their_way) {
+    const double its_rate = sides[radio.side].rate;
+    const bool old = has_old_packet();
+    if (!old && !radio.runs && !radio.on_their_way) {
         std::this_thread::sleep_for(std::chrono::duration<double>(timeout));
         metadata.error_code = rx_metadata_t::ERROR_CODE_TIMEOUT;
         return 0;
     }
+    if (old != radio.old_was_last) { /* UHD keeps this packet for the next call */
+        radio.old_was_last = old;
+        metadata.error_code = rx_metadata_t::ERROR_CODE_OVERFLOW;
+        metadata.out_of_sequence = true;
+        return 0;
+    }
+    if (old)
+        return receive_old(buffer, room, metadata);
     if (!radio.offset && radio.runs)
         event(metadata);
     if (radio.corrected) {
@@ -397,24 +596,21 @@ size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, dou
     }
     if (metadata.error_code != rx_metadata_t::ERROR_CODE_NONE)
         return 0;
-    auto *samples = static_cast<uint32_t *>(buffer);
     const size_t left = radio.length - radio.offset, count = room < left ? room : left;
     if (carrier.there) {
-        const auto due = radio.begun + std::chrono::duration<double>(static_cast<double>(radio.next) / radio.rate);
+        const auto due = radio.begun + std::chrono::duration<double>(static_cast<double>(radio.next) / its_rate);
         if (radio.runs && due > std::chrono::steady_clock::now() + std::chrono::milliseconds(2))    /* not for each packet */
             std::this_thread::sleep_until(due);
-        receive_carrier(static_cast<int16_t *>(buffer), radio.offset, count);
     }
-    for (size_t n = 0; !carrier.there && n < count; n++)
-        samples[n] = static_cast<uint32_t>((radio.next + radio.offset + n) * 2654435761u) | 1;
+    receive_samples(static_cast<int16_t *>(buffer), radio.offset, count);
     if (radio.deaf)
-        std::fill_n(samples, count, 0);
-    const auto rate = static_cast<uint64_t>(radio.rate);
+        std::memset(buffer, 0, 4 * count);
+    const auto rate = static_cast<uint64_t>(its_rate);
     const uint64_t time = radio.next + radio.second * rate + rate / 4;
     metadata.has_time_spec = !radio.no_time;
-    metadata.time_spec = time_spec_t(static_cast<int64_t>(time / rate), static_cast<double>(time % rate) / radio.rate);
+    metadata.time_spec = time_spec_t(static_cast<int64_t>(time / rate), static_cast<double>(time % rate) / its_rate);
     if (radio.corrected) { /* Two of them for each sample of the bands, and UHD divides by what it takes for the rate of the radio */
-        const long double seconds = static_cast<long double>(radio.corrected + 2 * radio.next) / (2 * static_cast<long double>(radio.rate));
+        const long double seconds = static_cast<long double>(radio.corrected + 2 * radio.next) / (2 * static_cast<long double>(its_rate));
         metadata.time_spec = time_spec_t(static_cast<int64_t>(seconds), static_cast<double>(seconds - std::floor(seconds)));
     }
     metadata.fragment_offset = radio.offset;
@@ -432,6 +628,8 @@ size_t rx_streamer::recv(void *buffer, size_t room, rx_metadata_t &metadata, dou
 /* Registers of 32 bits to write at multiples of 4, and of 64 bits to read at multiples of 8: the channelizer's from 96 on */
 void wb_iface::poke32(uint32_t address, uint32_t value) {
     answer("poke32");
+    if (channel)
+        return static_cast<void>(std::puts("stand-in for UHD: RF B has no registers"));
     if (address / 4 == 128)
         must_be_set("a word of the version");
     wait_for_answer();
@@ -456,6 +654,10 @@ void wb_iface::poke32(uint32_t address, uint32_t value) {
 uint64_t wb_iface::peek64(uint32_t address) {
     const uint32_t number = address / 8;
     answer("peek64");
+    if (channel) {
+        std::puts("stand-in for UHD: RF B has no registers");
+        return 0;
+    }
     if (number == 129 || number == 140)
         answer(number == 129 ? "read_version" : "read_sensors");
     wait_for_answer();
@@ -469,6 +671,8 @@ uint64_t wb_iface::peek64(uint32_t address) {
         return 0;
     if (number == 104 && !std::strcmp(fpga, "size"))
         return uint64_t{7680} << 32 | 1920;
+    if (number == 105)
+        return bands_follow() ? uint64_t{0x43484142} << 32 | 1 << 16 : 0;
     if ((gps.there || has_clock) && number < 48)
         return gps_register(number);
     const uint64_t value = clock_block.read(number);
@@ -480,13 +684,32 @@ uint64_t wb_iface::peek64(uint32_t address) {
 namespace usrp {
 
 multi_usrp::sptr multi_usrp::make(const device_addr_t &arguments) {
-    std::printf("stand-in for UHD: %s\n", arguments.to_string().c_str());
+    const std::string text = arguments.to_string();
+    const size_t clock = text.find("master_clock_rate=");
+    std::printf("stand-in for UHD: %s\n", text.c_str());
     answer("make");
     if (radio.open)
         throw uhd::exception("the radio is in use");
     radio.open = true;
     radio.deaf = radio.runs = false;
-    radio.on_their_way = 0;
+    radio.on_their_way = radio.old = 0;
+    radio.old_offset = 0;
+    char late[8] = "";
+    std::sscanf(environment("STAND_IN_OLD_PACKETS"), "%d %lf %7s", &radio.old, &radio.old_time, late);
+    radio.old_is_late = !std::strcmp(late, "late");
+    radio.clock = clock == std::string::npos ? 32e6 : std::strtod(text.c_str() + clock + std::strlen("master_clock_rate="), nullptr);
+    radio.there = std::strcmp(environment("STAND_IN_SIDES"), "1") ? 2 : 1;
+    for (side &each : sides) {
+        each.rate = 1e5;    /* that nobody wants */
+        each.gain = 0;
+        each.takes_tx_rx = false;
+        each.bandwidth = 0;
+        each.automatic_gain = each.shifts = true;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(counting);
+        calls_since_open.clear();
+    }
     find_gps();
     find_carrier();
     blocks.set(environment("STAND_IN_SENSORS"), environment("STAND_IN_VERSION"));
@@ -514,77 +737,108 @@ void multi_usrp::set_clock_source(const std::string &, size_t) {
     answer("set_clock_source");
 }
 
-void multi_usrp::set_rx_rate(double rate, size_t) {
+size_t multi_usrp::get_rx_num_channels() {
+    answer("get_rx_num_channels");
+    return radio.there;
+}
+
+void multi_usrp::set_rx_rate(double rate, size_t channel) {
     must_not_run("another rate");
-    radio.rate = rate + change("rate ");
-    clock_block.raw_rate = 2 * radio.rate; /* if that is the rate of the bands */
-    answer("set_rx_rate");
+    side &chosen = side_of(channel);
+    chosen.rate = rate + change("rate ");
+    clock_block.raw_rate = 2 * chosen.rate; /* if that is the rate of the bands */
+    answer("set_rx_rate", channel);
 }
 
-double multi_usrp::get_rx_rate(size_t) {
-    answer("get_rx_rate");
-    return radio.rate;
+double multi_usrp::get_rx_rate(size_t channel) {
+    const side &chosen = side_of(channel);
+    answer("get_rx_rate", channel);
+    return chosen.rate;
 }
 
-tune_result_t multi_usrp::set_rx_freq(const tune_request_t &request, size_t) {
+tune_result_t multi_usrp::set_rx_freq(const tune_request_t &request, size_t channel) {
+    side_of(channel).shifts = request.dsp_freq_policy != tune_request_t::POLICY_MANUAL || std::fabs(request.dsp_freq) > 0;
     if (request.dsp_freq_policy == tune_request_t::POLICY_MANUAL)
         std::printf("stand-in for UHD: oscillator in the FPGA at %.1f Hz\n", request.dsp_freq);
     must_not_run("another frequency");
     radio.frequency = request.target_freq + change("freq ");
     const bool was_deaf = radio.deaf;
     radio.deaf = true;
-    answer("set_rx_freq");
+    answer("set_rx_freq", channel);
     radio.deaf = was_deaf;
     return {radio.frequency, 0};
 }
 
-double multi_usrp::get_rx_freq(size_t) {
-    answer("get_rx_freq");
+double multi_usrp::get_rx_freq(size_t channel) {
+    side_of(channel);
+    answer("get_rx_freq", channel);
     return radio.frequency;
 }
 
-meta_range_t multi_usrp::get_fe_rx_freq_range(size_t) {
+meta_range_t multi_usrp::get_fe_rx_freq_range(size_t channel) {
+    side_of(channel);
+    answer("get_fe_rx_freq_range", channel);
     return {50e6, 6e9};
 }
 
-void multi_usrp::set_rx_antenna(const std::string &, size_t) {
-    answer("set_rx_antenna");
+std::vector<std::string> multi_usrp::get_rx_antennas(size_t channel) {
+    side_of(channel);
+    answer("get_rx_antennas", channel);
+    return {"TX/RX", "RX2"};
 }
 
-void multi_usrp::set_rx_bandwidth(double, size_t) {
-    answer("set_rx_bandwidth");
+void multi_usrp::set_rx_antenna(const std::string &antenna, size_t channel) {
+    must_not_run("another antenna");
+    side &chosen = side_of(channel);
+    if (antenna != "RX2" && antenna != "TX/RX")
+        throw uhd::exception("there is no antenna " + antenna);
+    answer("set_rx_antenna", channel);
+    chosen.takes_tx_rx = antenna == "TX/RX";
 }
 
-void multi_usrp::set_rx_agc(bool, size_t) {
-    answer("set_rx_agc");
+void multi_usrp::set_rx_bandwidth(double bandwidth, size_t channel) {
+    side_of(channel).bandwidth = bandwidth;
+    answer("set_rx_bandwidth", channel);
 }
 
-void multi_usrp::set_rx_gain(double gain, size_t) {
-    answer("set_rx_gain");
-    radio.gain = std::round(std::clamp(gain, 0.0, 76.0));
+void multi_usrp::set_rx_agc(bool on, size_t channel) {
+    side_of(channel).automatic_gain = on;
+    answer("set_rx_agc", channel);
 }
 
-double multi_usrp::get_rx_gain(size_t) {
-    answer("get_rx_gain");
-    return radio.gain;
+void multi_usrp::set_rx_gain(double gain, size_t channel) {
+    side &chosen = side_of(channel);
+    answer("set_rx_gain", channel);
+    chosen.gain = std::round(std::clamp(gain, 0.0, 76.0));
 }
 
-meta_range_t multi_usrp::get_rx_gain_range(size_t) {
+double multi_usrp::get_rx_gain(size_t channel) {
+    const side &chosen = side_of(channel);
+    answer("get_rx_gain", channel);
+    return chosen.gain;
+}
+
+meta_range_t multi_usrp::get_rx_gain_range(size_t channel) {
+    side_of(channel);
+    answer("get_rx_gain_range", channel);
     return {0, 76, 1};
 }
 
-std::vector<std::string> multi_usrp::get_rx_sensor_names(size_t) {
+std::vector<std::string> multi_usrp::get_rx_sensor_names(size_t channel) {
+    side_of(channel);
+    answer("get_rx_sensor_names", channel);
     return blocks.has_temperature() ? std::vector<std::string>{"temp", "rssi", "lo_locked"} : std::vector<std::string>{"rssi"};
 }
 
-sensor_value_t multi_usrp::get_rx_sensor(const std::string &name, size_t) {
+sensor_value_t multi_usrp::get_rx_sensor(const std::string &name, size_t channel) {
+    side_of(channel);
     must_be_set("a sensor");
     {
         const std::lock_guard<std::mutex> lock(in_use);
         if (radio.runs && radio.thread == std::this_thread::get_id())
             std::puts("stand-in for UHD: the samples wait for a sensor");
     }
-    answer("get_rx_sensor");
+    answer("get_rx_sensor", channel);
     if (name != "temp" || !blocks.has_temperature())
         throw uhd::exception("there is no sensor " + name);
     return {name, blocks.temperature(), "C"};
@@ -592,21 +846,31 @@ sensor_value_t multi_usrp::get_rx_sensor(const std::string &name, size_t) {
 
 rx_streamer::sptr multi_usrp::get_rx_stream(const stream_args_t &arguments) {
     const std::string text = arguments.args.to_string();
-    const size_t size = text.find("spp=");
+    const size_t size = text.find("spp="), channel = arguments.channels.empty() ? 0 : arguments.channels[0];
     std::printf("stand-in for UHD: %s to %s, %s\n", arguments.otw_format.c_str(), arguments.cpu_format.c_str(), text.c_str());
+    if (radio.streamers || arguments.channels.size() > 1) { /* UHD would allow it, and take half of the clock for both of them */
+        std::puts("stand-in for UHD: another streamer too early");
+        throw uhd::exception("two streams at the same time");
+    }
+    side_of(channel);
+    must_have_settings(channel, carrier.channelizes);
+    radio.side = channel;
+    radio.old_was_last = false;     /* The numbers of its packets begin at 0 */
     carrier.smallest = arguments.otw_format == "sc8" ? 256 : arguments.otw_format == "sc12" ? 16 : 1;
     radio.packet = size == std::string::npos ? 4090 : std::strtoul(text.c_str() + size + 4, nullptr, 10);
-    answer("get_rx_stream");
+    answer("get_rx_stream", channel);
     {
         const std::lock_guard<std::mutex> lock(in_use);
         clock_block.stream_opens();
     }
+    radio.opened = std::chrono::steady_clock::now();
     return std::make_shared<rx_streamer>();
 }
 
-wb_iface::sptr multi_usrp::get_user_settings_iface(size_t) {
-    answer("get_user_settings_iface");
-    return std::make_shared<wb_iface>();
+wb_iface::sptr multi_usrp::get_user_settings_iface(size_t channel) {
+    side_of(channel);
+    answer("get_user_settings_iface", channel);
+    return std::make_shared<wb_iface>(channel);
 }
 
 }  // namespace usrp
