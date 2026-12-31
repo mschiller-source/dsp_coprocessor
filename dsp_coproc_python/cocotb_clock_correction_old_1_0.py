@@ -70,8 +70,8 @@ async def against_the_old_one(dut, starts: int, most_blocks: int, power_saving: 
         await bench.write(ON, 0)
         await bench.next(2 * DELAY)
         new, old = bench.found[found:], bench.old[old:]
-        count = min(len(new), len(old)) // bench.samples * bench.samples
-        assert count and abs(len(new) - len(old)) < bench.samples // 2
+        count = min(len(new), len(old))  # not whole blocks: with power saving the last samples of a block may come too late for the end
+        assert count > bench.samples // 2 and abs(len(new) - len(old)) < bench.samples // 2, f"{len(new)} samples, and {len(old)} of the old block"
         for (_, sample, time), (clock, old_sample, old_time) in zip(new[:count], old):
             assert (sample, time) == (old_sample, old_time), f"start {number}: {sample:x} with the time {time}, and not {old_sample:x} with {old_time}"
         assert old[0][0] == begin + bench.period + bench.model.delay
