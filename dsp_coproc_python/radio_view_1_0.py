@@ -40,6 +40,7 @@ import numpy as np
 from dsp_coproc_python import analysis_1_0 as analysis
 from dsp_coproc_python.c_library_1_0 import compiled
 from dsp_coproc_python.gnss.nmea_1_0 import NEWEST, Latest
+from dsp_coproc_python.radio_lease_1_0 import Leases
 from dsp_coproc_python.radio_status_1_0 import Status
 from dsp_coproc_python.radio_status_1_0 import number as said_number
 from dsp_coproc_python.recordings_1_0 import ANTENNA, Recordings, RecordingsHandler, Refused
@@ -685,6 +686,15 @@ class Control:
         if now != before:
             self.changed()
 
+    def settings(self) -> Optional[dict]:
+        """Asked now, in the words of change(). None if no radio answers"""
+        try:
+            state = State.of(self.ask("state", STATE_TIME))
+        except (OSError, ValueError, TypeError):
+            return None
+        return {"mode": state.mode, "center": state.center, "bands": state.bands, "gain": state.gain,
+                **({"connector": state.connector.now} if state.connector else {})}
+
     def change(self, wanted: dict) -> None:
         """What POST /set gets. Refused if it does not work"""
         if self.path is None:
@@ -883,6 +893,8 @@ class View:
         self.analyses = analysis.Analyses(recordings, arguments.analysis_threads) if recordings else None
         self.wake = {name: threading.Event() for name in ("samples", "control", "gps", "ask", "status")}
         self.control = Control(arguments.control, self.wake["samples"].set)
+        self.leases = Leases(self.control.change, self.control.settings, lambda: recordings is not None and (recordings.job is not None or recordings.others), Refused,
+                             lambda content: self.publish("lease", event("lease", content)), arguments.leases) if arguments.leases else None
         self.random = np.random.default_rng()
         self.looked, self.owed = -math.inf, 0.0     # when it looked at the samples the last time, and what zooms have used in advance until now
         self._close()
@@ -894,6 +906,8 @@ class View:
         self.status = Status(arguments.control)
         for name, function in (("ask", self.status.ask), ("status", lambda: self.status.tell(list(self.viewers), self._send_status))):
             self.threads.append(threading.Thread(target=self._every_second, args=(name, function), daemon=True))
+        if self.leases:
+            self.threads.append(threading.Thread(target=self._leases, daemon=True))
         for thread in self.threads:
             thread.start()
         if recordings:
@@ -938,6 +952,8 @@ class View:
         self._wake_all()
         if self.recordings:
             self.recordings.greet(lambda content: viewer.put("recording", event("recording", content)))
+        if self.leases:
+            viewer.put("lease", event("lease", self.leases.for_pages()))
         return viewer
 
     def leave(self, viewer: Viewer) -> None:
@@ -951,6 +967,15 @@ class View:
                 viewers = list(self.viewers)
         for viewer in viewers:
             viewer.put(kind, data)
+
+    def _leases(self) -> None:
+        """Also while nobody looks"""
+        while not self.ended:
+            try:
+                self.leases.look()
+            except Exception:   # as in _every_second()
+                traceback.print_exc()
+            time.sleep(1)
 
     def _every_second(self, name: str, function: Callable) -> None:
         """While somebody looks. Files and sockets can keep one waiting, so each has a thread"""
@@ -1171,8 +1196,10 @@ class Handler(RecordingsHandler, analysis.AnalysisHandler, BaseHTTPRequestHandle
             self.send_recordings(path)
         elif path.startswith("/analysis/"):
             self.send_analysis(path, self.parts.query)
+        elif path == "/leases" and self.server.view.leases:
+            self.answer(200, "application/json", json.dumps(self.server.view.leases.describe(), separators=(",", ":")).encode())
         else:
-            self.send_error(405 if path in ("/set", "/events", "/record") else 404)
+            self.send_error(405 if path in ("/set", "/events", "/record", "/lease", "/take-back") else 404)
 
     do_HEAD = do_GET
 
@@ -1184,7 +1211,8 @@ class Handler(RecordingsHandler, analysis.AnalysisHandler, BaseHTTPRequestHandle
         if not 0 <= length <= LONGEST:
             return self.send_error(413 if length > 0 else 400)
         body, answer = self.rfile.read(length), {"ok": True}
-        if self.parts.path != "/set" and not (self.parts.path == "/record" and self.server.view.recordings):
+        path, leases = self.parts.path, self.server.view.leases
+        if not (path == "/set" or path == "/record" and self.server.view.recordings or path in ("/lease", "/take-back") and leases):
             return self.send_error(404)
         if self.headers.get_content_type() != "application/json" or "Content-Type" not in self.headers:
             return self.send_error(415, "the settings have to come as application/json")
@@ -1197,10 +1225,16 @@ class Handler(RecordingsHandler, analysis.AnalysisHandler, BaseHTTPRequestHandle
         if not isinstance(wanted, dict):
             return self.send_error(400, "the settings are not JSON")
         try:
-            if self.parts.path == "/record":
-                answer = self.server.view.recordings.record(wanted)
+            if path == "/lease":
+                answer = leases.ask(wanted)
+            elif path == "/take-back":
+                leases.take_back()
             else:
-                self.server.view.control.change(wanted)
+                with leases.page("set the radio" if path == "/set" else "used the recorder") if leases else contextlib.nullcontext():
+                    if path == "/record":
+                        answer = self.server.view.recordings.record(wanted)
+                    else:
+                        self.server.view.control.change(wanted)
         except Refused as problem:
             return self.send_error(problem.code, str(problem))
         self.answer(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
@@ -1309,6 +1343,7 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
     parser.add_argument("--wide", default="/dev/shm/dsp-coproc-samples", metavar="FILE", help="the ring of the wide stream. Default: %(default)s")
     parser.add_argument("--gps", metavar="FILE", help="that usrp_source --gps writes")
     parser.add_argument("--control", metavar="PATH", help="the socket of usrp_source --control. Without it, the settings cannot be changed")
+    parser.add_argument("--leases", metavar="FILE", help="let other programs borrow the radio, see radio_lease_1_0.py. This file keeps what it goes back to")
     parser.add_argument("--view-only", action="store_true", help="nobody can change the settings here, but they are shown")
     parser.add_argument("--name", action="append", default=[], metavar="NAME", help="another name of this computer for browsers. More than once if needed")
     parser.add_argument("--benchmark", action=Benchmark, nargs=0, help="only measure what a zoom costs on this computer, which takes some seconds")
@@ -1323,6 +1358,8 @@ def read_arguments(words: Optional[list] = None) -> argparse.Namespace:
         parser.error(f"{arguments.listen} is no ADDRESS:PORT, such as 192.0.2.1:8080")
     if not 0 <= arguments.port < 65536 or not 0 < arguments.share <= 1 or not 0 <= arguments.download_rate <= 1e6:
         parser.error("the port is from 0 to 65535, the share from 0 to 1, and --download-rate a number from 0 on")
+    if arguments.leases and not arguments.control:
+        parser.error("--leases needs --control")
     if arguments.recorder_buffer is not None and not 0 <= arguments.recorder_buffer <= 1e6:
         parser.error("--recorder-buffer is a number of MB from 0 on")
     return arguments

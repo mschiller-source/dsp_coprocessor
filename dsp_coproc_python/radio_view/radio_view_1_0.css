@@ -87,6 +87,8 @@ header {
 [data-state="lost"] .lamp { border-width: 5px; border-radius: 0; border-color: var(--critical); }
 #facts { display: flex; flex-wrap: wrap; gap: 0 16px; }
 #facts div { display: flex; gap: 5px; white-space: nowrap; }
+#lease { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--warning); }
+#lease[hidden], #lease-back[hidden] { display: none; }
 #notice { flex-basis: 100%; padding-left: 8px; border-left: 3px solid var(--warning); }
 
 /* One column: the plots first */

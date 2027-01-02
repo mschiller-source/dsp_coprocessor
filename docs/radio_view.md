@@ -63,6 +63,7 @@ python3 -m dsp_coproc_python.radio_view_1_0 --listen 192.0.2.1:8080 --memory /de
 | `--rings FILE`, `--wide FILE` | The files of the rings, if `usrp_source` has a `--ring`. Then both are what is given there |
 | `--gps FILE` | What `usrp_source --gps` writes. Without it the page has no position and no satellites |
 | `--control PATH` | The socket of `usrp_source --control`. Without it nobody can change the settings, and the page does not know the gain |
+| `--leases FILE` | Other programs can [borrow the radio](#borrow-the-radio). The file keeps the settings that it goes back to, also over a power cut. Needs `--control` |
 | `--view-only` | Nobody can change the settings, but the page shows them |
 | `--name NAME` | [Another name](#who-can-use-it) of this computer. More than once if needed |
 | `--share X` | How much of [one core](#how-much-it-costs) it may take: 0.12 if not given |
@@ -441,7 +442,7 @@ absolute maximum.
 | --- | --- |
 | sees | the spectrum, the settings, the temperatures and which image the FPGA has, and with `--gps` where the antenna is, to some metres, and the satellites |
 | gets, with `--records` | all recordings in these places. **Those of navigation satellites show where the antenna was,** also without `--gps` |
-| can change, but not with `--view-only` | the connector, the frequencies, the mode, the gain, the clock correction and power saving. That interrupts the samples for all programs that use them |
+| can change, but not with `--view-only` | the connector, the frequencies, the mode, the gain, the clock correction and power saving, and borrow the radio with `--leases`. That interrupts the samples for all programs that use them |
 | can do with `--records`, but not with `--view-only` | record, stop a recording of somebody else, and delete recordings |
 | cannot | get other files, see their paths, or see who else looks |
 
@@ -763,6 +764,39 @@ If a row is not longer than half an FFT, there is one FFT for each row, around i
 overlaps half of the next one. Between two gaps they begin anew. At both ends of such a piece there is one more FFT of a quarter of the samples, and a piece that
 is shorter than an FFT has one of its own length. All of them have the same level for noise. One row that is as long as one FFT gets only this one. The errors
 are those of recordings, with 409 for one that still runs, and 503 also if two others are on their way.
+
+## Borrow the radio
+
+With `--leases FILE`, another program can take the radio for a while, and afterwards it goes back to what it was. So a program that waits for one packet
+a day does not need a radio of its own. `POST /lease` asks for it, with `Content-Type: application/json`:
+
+```
+curl -H 'Content-Type: application/json' http://192.0.2.1:8080/lease -d '{"name": "packets", "priority": 10, "seconds": 30,
+    "settings": {"center": 868e6, "bands": [865e6, 868.3e6, 872e6], "gain": 60}}'
+```
+
+| | |
+|---|---|
+| `name` | of the program. The page shows it. A program with the same name takes the place of the old one |
+| `priority` | 1 to 99. The highest has the radio, and of two with the same number the one that came first |
+| `seconds` | 5 to 3600: how long this request counts. **Ask again before that**: a program that has ended gives the radio back that way |
+| `settings` | some of `mode`, `connector`, `center`, `bands` and `gain`, as for `POST /set`. All others are those of before |
+
+The answer has the `state`: `active` (the radio is set) or `waiting`, and `why`. A program that waits gets the radio by itself as soon as it can, and
+one that had to give it up gets it again. `{"name": "packets", "release": true}` ends it. `GET /leases` shows all of them.
+
+**Whoever uses the page comes before every number.** A change of a setting, or anything with the recorder, takes the radio from the program at once. It
+can have it again 30 minutes after the last time. Nothing is taken or put back while a recording runs. An open page alone does not keep others away, but
+it shows who has the radio, and the button **Take the radio back** brings back the settings of before. If you have interrupted a program, the page says so.
+
+A change over the control socket of `usrp_source`, past this program, counts as done on purpose: it stays, and the lease is interrupted.
+
+In Python, `Borrowed` in [radio_lease_1_0.py](../dsp_coproc_python/radio_lease_1_0.py) asks again by itself:
+
+```python
+with Borrowed("http://192.0.2.1:8080", "packets", 10, {"center": 868e6, "gain": 60}) as radio:
+    radio.wait(3600)          # True as soon as the radio is set. radio.active says whether it still is
+```
 
 ## What has been tried
 

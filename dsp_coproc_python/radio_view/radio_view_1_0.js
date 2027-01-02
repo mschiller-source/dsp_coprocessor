@@ -121,6 +121,7 @@ function connect() {
   on("gps", radioStatus.takeGps);
   on("status", radioStatus.take);
   on("recording", recordings.take);
+  on("lease", takeLease);
   opened = performance.now();
   mine.onerror = () => {
     if (mine !== source) return;
@@ -129,6 +130,30 @@ function connect() {
     disconnected(refused ? "The server refused the connection. It takes at most 8 viewers at a time" : "No connection to the server");
   };
 }
+
+// Another program has the radio, or somebody has interrupted it. See radio_lease_1_0.py
+function takeLease(event) {
+  const {active, interrupted, waiting} = event;
+  document.getElementById("lease").hidden = !active && !interrupted;
+  document.getElementById("lease-back").hidden = !active;
+  const again = interrupted && waiting.includes(interrupted.name) ? " It gets the radio again 30 minutes after the last change or recording here." : "";
+  setText(document.getElementById("lease-text"), active ? `“${active}” has borrowed the radio. You come first: change anything, and it is yours.`
+    : interrupted ? `“${interrupted.name}” was interrupted at ${clock(interrupted.utc)} UTC: ${interrupted.why}.${again}` : "");
+}
+
+async function takeBack() {
+  const button = document.getElementById("lease-back");
+  button.disabled = true;
+  try {
+    const reply = await fetch("/take-back", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    if (!reply.ok) say((await reply.json()).error);
+  } catch {
+    say("No connection to the server");
+  }
+  button.disabled = false;
+}
+
+document.getElementById("lease-back").addEventListener("click", takeBack);
 
 function disconnected(why) {
   source.close();
